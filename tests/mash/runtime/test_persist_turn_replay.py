@@ -31,7 +31,6 @@ class PersistTurnReplayTests(unittest.IsolatedAsyncioTestCase):
             session_id="s-1",
             response=_response("tr-1"),
             signals={},
-            compaction_payload={},
             context_tokens=context_tokens,
         )
 

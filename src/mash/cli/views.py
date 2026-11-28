@@ -1,8 +1,7 @@
 """What the REPL knows about each request it follows, and how events change it.
 
 ``RequestView`` is the state behind one row of the live area: a foreground
-request, one of the companion's children, or a request brought back from the
-background. ``reduce`` applies one stream event to a view and returns what
+request, or a request brought back from the background. ``reduce`` applies one stream event to a view and returns what
 that event finished, as ``Output`` values the renderer prints once. Nothing
 here prints or reads a clock: the caller passes ``now``.
 """
@@ -21,9 +20,6 @@ COMPLETED = "completed"
 FAILED = "failed"
 CANCELLED = "cancelled"
 ENDED = frozenset({COMPLETED, FAILED, CANCELLED})
-
-RUN_SUBAGENTS = "RunSubAgents"
-
 
 @dataclass
 class ToolCall:
@@ -45,14 +41,8 @@ class RequestView:
     agent_id: str
     request_id: str
     started_at: float
-    # The event the request runs for: set on a message's own request, not on
-    # a child's.
+    # The event the request runs for.
     event_id: str | None = None
-    # What was asked: the user's message, or the brief the companion wrote.
-    brief: str = ""
-    parent: "RequestView | None" = None
-    # A child that continues an earlier session of its agent.
-    continued: bool = False
     status: str = RUNNING
     # What it is doing now: starting, thinking, answering, tool or waiting.
     phase: str = "starting"
@@ -64,7 +54,6 @@ class RequestView:
     running_tools: dict[str, ToolCall] = field(default_factory=dict)
     # The tool calls of the last model turn: what an approval is about.
     pending_tool_calls: list[dict[str, Any]] = field(default_factory=list)
-    children: list["RequestView"] = field(default_factory=list)
     # Seq of the last event applied; a reconnect or a watcher starts after it.
     cursor: int = 0
     session_id: str | None = None
@@ -93,12 +82,6 @@ class RequestView:
         if not self.running_tools:
             return None
         return max(self.running_tools.values(), key=lambda tool: tool.started_at)
-
-    def total_tokens(self) -> int:
-        return self.tokens + sum(child.total_tokens() for child in self.children)
-
-    def total_tools(self) -> int:
-        return self.tool_count + sum(child.total_tools() for child in self.children)
 
 
 @dataclass(frozen=True)
@@ -135,14 +118,6 @@ class Tool:
 
 
 @dataclass(frozen=True)
-class Children:
-    """A ``RunSubAgents`` call started these child requests."""
-
-    view: RequestView
-    children: tuple[RequestView, ...]
-
-
-@dataclass(frozen=True)
 class Interaction:
     """The request waits on the user."""
 
@@ -165,7 +140,7 @@ class End:
     view: RequestView
 
 
-Output = Text | Step | Tool | Children | Interaction | Ack | End
+Output = Text | Step | Tool | Interaction | Ack | End
 
 
 def split_complete_markdown(buffer: str) -> tuple[str, str]:
@@ -250,38 +225,6 @@ def _flush_tail(view: RequestView) -> list[Output]:
     return [Text(view, tail)] if tail.strip() else []
 
 
-def _child_views(
-    view: RequestView, payload: Mapping[str, Any], now: float
-) -> tuple[RequestView, ...]:
-    """The children a ``RunSubAgents`` start event lists, with their briefs."""
-    listed = payload.get("subagents")
-    if not isinstance(listed, list):
-        return ()
-    arguments = payload.get("arguments")
-    items = arguments.get("requests") if isinstance(arguments, Mapping) else None
-    items = items if isinstance(items, list) else []
-    children: list[RequestView] = []
-    for index, entry in enumerate(listed):
-        if not isinstance(entry, Mapping):
-            continue
-        agent_id = str(entry.get("agent_id") or "").strip()
-        request_id = str(entry.get("request_id") or "").strip()
-        if not (agent_id and request_id):
-            continue
-        item = items[index] if index < len(items) and isinstance(items[index], Mapping) else {}
-        children.append(
-            RequestView(
-                agent_id=agent_id,
-                request_id=request_id,
-                started_at=now,
-                brief=str(item.get("prompt") or ""),
-                parent=view,
-                continued=bool(item.get("session_id")),
-            )
-        )
-    return tuple(children)
-
-
 def _reduce_trace(view: RequestView, data: Mapping[str, Any], now: float) -> list[Output]:
     event_type = str(data.get("event_type") or "")
     payload = data.get("payload")
@@ -352,11 +295,6 @@ def _reduce_trace(view: RequestView, data: Mapping[str, Any], now: float) -> lis
         )
         view.running_tools[call.call_id] = call
         view.phase = "tool"
-        if call.name == RUN_SUBAGENTS:
-            children = _child_views(view, payload, now)
-            if children:
-                view.children.extend(children)
-                return [Children(view, children)]
         return []
 
     if event_type == RuntimeEventType.EXECUTE_TOOL_END.value:

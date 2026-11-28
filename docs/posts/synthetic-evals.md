@@ -25,7 +25,7 @@ The system lives entirely inside Mash, opt-in per pool with `HostBuilder.enable_
 
 ### Host
 
-A host is a named composition of agents and workflows. It is the unit of deployment and the unit of evaluation. When a user request arrives, the built-in companion takes it and routes it to the host's agents with the `RunSubAgents` tool.
+A host is a named composition of agents and workflows. It is the unit of deployment and the unit of evaluation. When a user request arrives, the built-in companion classifies it and routes it to one of the host's agents or workflows.
 
 ```
 Host: travel-assistant

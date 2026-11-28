@@ -10,7 +10,7 @@ tags:
 
 # The Durable Agent Loop
 
-The agent loop in Mash is a think/act/observe cycle. Almost everything the agent does flows through tool calls — skills, child requests, remote tools, memory — and the loop runs the same way regardless of which of those is happening.
+The agent loop in Mash is a think/act/observe cycle. Almost everything the agent does flows through tool calls (skills, the board, remote tools, memory), and the loop runs the same way regardless of which of those is happening.
 
 A trace spans one user message through the full loop run to the final response, written as one row in `memory_turns` on completion. Within a trace, each iteration of the loop is a turn — one think/act/observe cycle.
 
@@ -40,11 +40,11 @@ for step in range(self.config.max_steps):
 
 The LLM emits tool calls during `plan_step`. The `act` phase executes them. What those calls do covers a wide range:
 
-- **Skills** — a `Skill` meta-tool fetches the relevant markdown instruction bundle and surfaces it back to the LLM as a tool result
-- **Routing**: the companion's `RunSubAgents` sends one or more requests to the host's agents, runs them at the same time and streams back their output
-- **Web search and fetch** — `web_search` and `web_fetch` are registered tools when a web search provider is configured
-- **Remote MCP tools** — tools registered from MCP servers (GitHub, databases, custom servers) are called the same way as local tools
-- **Memory** — `memory_search` and `memory_store` read and write to the agent's memory store
+- **Skills**: a `Skill` meta-tool fetches the relevant markdown instruction bundle and surfaces it back to the LLM as a tool result
+- **The board**: `read_board` and `search_board` read the conversation's earlier entries, for a request the companion routed
+- **Web search and fetch**: `web_search` and `web_fetch` are registered tools when a web search provider is configured
+- **Remote MCP tools**: tools registered from MCP servers (GitHub, databases, custom servers) are called the same way as local tools
+- **Memory**: `search_conversations` and `get_full_turn_message` search the agent's stored turns and expand a hit
 
 From the loop's perspective, these are all tool calls. The routing happens inside `act`.
 
@@ -66,7 +66,7 @@ while not state.get("done"):
     state = await commit_request_step(...)
 ```
 
-The rebuild applies the events with the same functions the running loop uses, `apply_plan` for a `chat.end` and `commit_state` for a committed step, so it arrives at the state the loop held. `mash.context_load.end` records the system prompt as rendered and the turns the request replayed, so the rebuilt context is the one the request first saw. In a parallel batch each call has its own `execute_tool.end`, so only the calls without one run again.
+The rebuild applies the events with the same functions the running loop uses, `apply_plan` for a `chat.end` and `commit_state` for a committed step, so it arrives at the state the loop held. `mash.context_load.end` records the system prompt as rendered and, for a request the companion routed, the last board entry it read, so the rebuilt context is the one the request first saw. In a parallel batch each call has its own `execute_tool.end`, so only the calls without one run again.
 
 ```mermaid
 flowchart TD
@@ -101,7 +101,7 @@ Nothing here is written to `memory_turns` until the trace completes. Partial pro
 
 ## Cancel
 
-A request runs until it ends or someone cancels its event: `POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`. The host cancels the event's request on the companion and every `RunSubAgents` child still running under it, each through its own agent.
+A request runs until it ends or someone cancels its event: `POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`. The host cancels the event's request on the companion and the request it routed the message to, each through its own agent.
 
 Cancel stops a running request at the next step boundary. The step in flight finishes and appends its events first, so a tool call that already started completes and its result is recorded. A request parked on an approval or `AskUser` has that interaction acked as cancelled and the tool call terminated.
 

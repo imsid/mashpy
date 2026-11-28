@@ -44,7 +44,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/sessions/s-7/events \
 
 The host is the trust boundary. The application authenticates to it with the API key and asserts the app, and the host passes `app_id` to the companion's process unchanged. It is stored on the request and on every turn the request saves, and it is never shown to the model. An application that wants separate memory for each of its users posts each user's events under an app id of their own.
 
-The companion's calls to the host's agents are where an agent could try to act for another app. The companion starts each child through the host's `/h2a` relay, and the relay looks up the parent request before forwarding anything:
+The companion's routed requests are where an agent could try to act for another app. The companion starts the routed request through the host's `/h2a` relay, and the relay looks up the parent request before forwarding anything:
 
 ```python
 # src/mash/api/routes/h2a.py
@@ -62,7 +62,7 @@ for key in ("app_id", "policy_id", "policy"):
         )
 ```
 
-The forwarded request gets `identity.app_id`, read from `runtime_request`, which records each request's agent, app and policy from its accepted event. The child works for the same app as the companion request that started it.
+The forwarded request gets `identity.app_id`, read from `runtime_request`, which records each request's agent, app and policy from its accepted event. The routed request works for the same app as the companion request that started it.
 
 ## What an agent sees
 
@@ -125,7 +125,7 @@ flowchart LR
     W -->|"one transaction,\nversion check"| U
 ```
 
-**collect** loads the app's Cortex and its turns since `built_through`. `MemoryStore.list_app_turns` takes turns across every agent and session, oldest first, and leaves out workflow turns and child turns: the child's message is the companion's brief, and what the child did already shows in the companion's trace. For each turn, collect reads the tools it ran from the event log. Arguments come from each `execute_tool.start` event and results from its `execute_tool.end`. It clips messages to 4000 characters, arguments to 500 and results to 1000, keeps 20 tool calls per turn, and stops adding turns at 60000 characters. The rest wait for the next run. Results of `search_cortex` itself are dropped, so memory is never built from memory.
+**collect** loads the app's Cortex and its turns since `built_through`. `MemoryStore.list_app_turns` takes turns across every agent and session, oldest first, and leaves out workflow turns and failed requests. In a conversation those are the board's entries, each with the user's own message and the reply of the agent that answered it. For each turn, collect reads the tools it ran from the event log. Arguments come from each `execute_tool.start` event and results from its `execute_tool.end`. It clips messages to 4000 characters, arguments to 500 and results to 1000, keeps 20 tool calls per turn, and stops adding turns at 60000 characters. The rest wait for the next run. Results of `search_cortex` itself are dropped, so memory is never built from memory.
 
 **curate** sends the bundle to `cortex-agent`, a tool-less agent whose structured output is a new `profile`, a list of `upserts` and a list of `deletes`. With no new turns it passes the bundle through and the model never runs. Its prompt tells it to keep facts the user stated or confirmed, merge duplicates, delete build entries the new turns contradict, and cite each entry's sources.
 

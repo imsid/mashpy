@@ -150,43 +150,7 @@ class _FakeClient:
         return {"request_id": request_id, "agent_id": agent_id, "status": "running"}
 
     def stream_request(self, agent_id: str, request_id: str):
-        if request_id == "sub-1":
-            # The RunSubAgents child's own stream.
-            yield {
-                "event": "agent.trace",
-                "data": {
-                    "event_type": "chat.end",
-                    "trace_id": "trace-sub-1",
-                    "session_id": "s-1",
-                    "loop_index": 0,
-                    "created_at": 10.0,
-                    "payload": {
-                        "duration_ms": 7,
-                        "action_type": "tool_call",
-                        "assistant_text": "checking cli flow",
-                        "tool_calls": [{"name": "bash", "arguments": {"command": "pwd"}}],
-                        "attributes": {"gen_ai.usage.input_tokens": 1, "gen_ai.usage.output_tokens": 1},
-                    },
-                },
-            }
-            yield {"event": "request.completed", "data": {"status": "ok"}}
-            return
         del agent_id
-        yield {
-            "event": "agent.trace",
-            "data": {
-                "event_type": "execute_tool.start",
-                "trace_id": "trace-1",
-                "session_id": "s-1",
-                "loop_index": 0,
-                "created_at": 99.0,
-                "payload": {
-                    "arguments": {"requests": [{"agent_id": "research", "prompt": "x"}]},
-                    "attributes": {"gen_ai.tool.name": "RunSubAgents", "gen_ai.tool.call.id": "c1"},
-                    "subagents": [{"agent_id": "research", "request_id": "sub-1"}],
-                },
-            },
-        }
         yield {
             "event": "agent.trace",
             "data": {
@@ -306,7 +270,7 @@ class DefaultCommandTests(unittest.TestCase):
             names,
             {
                 "new", "resume", "compact", "usage", "copy",
-                "subagent", "retry", "trace",
+                "retry", "trace",
                 "agents", "tools", "workflow", "memory", "browser",
                 "help", "keys", "feedback", "clear", "exit",
             },

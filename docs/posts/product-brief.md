@@ -77,9 +77,9 @@ sites the user has signed in to, such as downloading a bill or checking an
 order. Mash never sees the password, and the sandbox holds no secrets.
 
 A host puts several agents and workflows behind one conversation. A built-in
-companion reads each message, sends the work to the agents that fit it,
-running them side by side when the parts are independent, and writes one
-answer. Workflows cover the work that should run the same way every time, as
+companion reads each message and hands it to the agent or workflow that fits
+it, and every agent in the conversation reads what was said before, whichever
+agent said it. Workflows cover the work that should run the same way every time, as
 typed steps in code with agents where they are needed.
 
 ## Running Mash

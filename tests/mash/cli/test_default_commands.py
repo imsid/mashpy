@@ -156,12 +156,12 @@ def test_tools_says_when_there_are_none() -> None:
 # --- /usage --------------------------------------------------------------------
 
 
-def test_usage_shows_each_agent_and_the_subagents_it_ran() -> None:
+def test_usage_shows_each_agent_and_the_agents_it_routed_to() -> None:
     host = FakeHost()
     host.session = {
         "usage": {
             "request_count": 2,
-            "subagent_count": 3,
+            "routed_count": 3,
             "total_tokens": 61_800,
             "input_tokens": 58_000,
             "output_tokens": 3800,
@@ -169,10 +169,10 @@ def test_usage_shows_each_agent_and_the_subagents_it_ran() -> None:
             "cache_write_tokens": 900,
             "agents": [
                 {"agent_id": "companion", "models": ["claude-haiku-4-5"],
-                 "request_count": 2, "subagent_count": 0, "input_tokens": 8000,
+                 "request_count": 2, "routed_count": 0, "input_tokens": 8000,
                  "output_tokens": 800, "cache_read_tokens": 6000, "cache_write_tokens": 0},
                 {"agent_id": "research", "models": ["claude-sonnet-4-6"],
-                 "request_count": 0, "subagent_count": 3, "input_tokens": 50_000,
+                 "request_count": 0, "routed_count": 3, "input_tokens": 50_000,
                  "output_tokens": 3000, "cache_read_tokens": 24_000,
                  "cache_write_tokens": 900},
             ],
@@ -180,7 +180,7 @@ def test_usage_shows_each_agent_and_the_subagents_it_ran() -> None:
     }
     out, _ = say("/usage", host=host)
     lines = [line.strip() for line in out.splitlines() if line.strip()]
-    assert "2 requests · 3 subagent runs · 62k tokens" in lines
+    assert "2 requests · 3 routed requests · 62k tokens" in lines
     assert any(
         line.split() == ["companion", "claude-haiku-4-5", "2", "8.0k", "800", "6.0k", "0"]
         for line in lines
@@ -199,17 +199,17 @@ def test_usage_of_one_agent_has_no_total_row() -> None:
     host = FakeHost()
     host.session = {
         "usage": {
-            "request_count": 1, "subagent_count": 0, "total_tokens": 1200,
+            "request_count": 1, "routed_count": 0, "total_tokens": 1200,
             "agents": [
                 {"agent_id": "primary", "models": ["gpt-5"], "request_count": 1,
-                 "subagent_count": 0, "input_tokens": 1000, "output_tokens": 200,
+                 "routed_count": 0, "input_tokens": 1000, "output_tokens": 200,
                  "cache_read_tokens": 0, "cache_write_tokens": 0},
             ],
         }
     }
     out, _ = say("/usage", host=host)
     assert "1 request · 1.2k tokens" in out
-    assert "subagent" not in out
+    assert "routed" not in out
     assert "Total" not in out
 
 
@@ -427,9 +427,7 @@ def test_a_command_the_host_refuses_is_reported() -> None:
 # --- argument menus ---------------------------------------------------------------
 
 
-def test_the_argument_menu_offers_subcommands_and_subagent_numbers() -> None:
-    from mash.cli.views import RequestView
-
+def test_the_argument_menu_offers_subcommands() -> None:
     host = FakeHost()
 
     async def script(d: ReplDriver) -> None:
@@ -439,17 +437,6 @@ def test_the_argument_menu_offers_subcommands_and_subagent_numbers() -> None:
         ]
         assert [word for word, _ in repl._argument_menu("copy", [])] == ["code"]
         assert repl._argument_menu("nope", []) == []
-        assert repl._argument_menu("subagent", []) == []
-        parent = RequestView(agent_id="companion", request_id="r", started_at=0.0)
-        done = RequestView(agent_id="energy", request_id="c-0", started_at=0.0,
-                           brief="usage", parent=parent, status="completed", ended_at=1.0)
-        going = RequestView(agent_id="review", request_id="c-1", started_at=0.0,
-                            brief="bills", parent=parent)
-        parent.children.extend([done, going])
-        repl.last_parent = parent
-        assert repl._argument_menu("subagent", []) == [
-            ("1", "energy: usage"), ("2", "review: bills"),
-        ]
         assert repl._argument_menu("bg", []) == []
 
     run(script, host)

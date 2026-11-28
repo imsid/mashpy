@@ -126,3 +126,27 @@ class InteractionErrorTests(unittest.IsolatedAsyncioTestCase):
             await self._answer(400, "INVALID_RESPONSE")
         with self.assertRaises(InteractionClosedError):
             await self._answer(409, "INTERACTION_CLOSED")
+
+
+class CompactRefusedTests(unittest.IsolatedAsyncioTestCase):
+    async def test_an_agent_with_no_history_refuses_with_its_reason(self) -> None:
+        from mash.runtime.client import AgentRequestRefusedError
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                400,
+                json={"error": {"code": "INVALID_REQUEST",
+                                "message": "agent 'agent-a' has no history to compact"}},
+            )
+
+        client_patch = patch(
+            "mash.runtime.client.httpx.AsyncClient",
+            functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handler)),
+        )
+        client_patch.start()
+        self.addCleanup(client_patch.stop)
+        client = AgentClient("http://agent", "agent-a", token="tok-1")
+
+        with self.assertRaises(AgentRequestRefusedError) as raised:
+            await client.compact_session("s-1")
+        self.assertIn("no history to compact", str(raised.exception))

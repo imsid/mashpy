@@ -17,7 +17,7 @@ from .events.types import usage_totals
 async def session_usage(
     runtime_store: RuntimeStore | None, session_id: str
 ) -> dict[str, Any]:
-    """Tokens a session used, its subagent runs included, by agent."""
+    """Tokens a session used, its routed requests included, by agent."""
     if runtime_store is None:
         return usage_totals([])
     return await runtime_store.session_usage(session_id)
@@ -57,9 +57,8 @@ async def session_info(
     max_steps: Any,
 ) -> dict[str, Any]:
     # total_tokens is the true spend recorded in the event log: every agent's
-    # requests in the session and the subagent runs they started, in sessions
-    # of their own. context_tokens is the size of the latest turn's context,
-    # which the session compacts on.
+    # requests in the session. context_tokens is the size of the latest
+    # turn's context; on the companion, the board's size, which it compacts on.
     usage = await session_usage(runtime_store, session_id)
     return {
         "agent_id": agent_id,
@@ -101,7 +100,6 @@ async def history_turns(
         {
             **entry,
             "context_tokens": entry["board_tokens"],
-            "replayable": True,
             "signals": {},
         }
         for entry in entries

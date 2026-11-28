@@ -240,18 +240,18 @@ class RequestEngineTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(deadlines[request_id], opened.created_at + expected)
                 await runtime.cancel_request(request_id)
 
-    async def test_a_child_asks_the_user_under_a_derived_id(self) -> None:
+    async def test_a_routed_request_asks_the_user_under_a_derived_id(self) -> None:
         runtime = await self._runtime(self._ask_spec())
         accepted = await runtime.submit_request(
             message="ask",
             session_id="s-1",
             **TEST_IDENTITY,
             parent={
-                "kind": "subagent",
+                "kind": "conversation",
                 "request_id": "parent-1",
-                "agent_id": "engine-app",
+                "agent_id": "companion",
                 "session_id": "s-1",
-                "started_by": "engine-app",
+                "started_by": "companion",
                 "parent_request_id": "parent-1",
             },
         )

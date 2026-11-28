@@ -36,10 +36,7 @@ from .views import (
     CANCELLED,
     COMPLETED,
     FAILED,
-    RUN_SUBAGENTS,
     WAITING,
-    Children,
-    End,
     Output,
     RequestView,
     Step,
@@ -67,7 +64,6 @@ SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 OK_MARK = "✓"
 ERROR_MARK = "✗"
 CANCEL_MARK = "–"
-CONTINUED_MARK = "↺"
 
 
 # Rich's Markdown defaults put inline code on a black background, color
@@ -608,7 +604,7 @@ class OutputPrinter:
     ``detail`` is read on every call, so the level can change mid-request.
     At the default level a request shows its answer and one line per tool
     call. The detail level adds each model turn's tokens, time and thinking,
-    tool results, and the tool calls of child requests.
+    and tool results.
     """
 
     def __init__(
@@ -625,36 +621,23 @@ class OutputPrinter:
     def _print(self, line: str) -> None:
         self._renderer.print(line, soft_wrap=True, highlight=False)
 
-    @staticmethod
-    def _prefix(view: RequestView) -> str:
-        """Indent, and for a child the agent it belongs to."""
-        if view.parent is None:
-            return "  "
-        return f"  [agent]{escape(view.agent_id)}[/agent] [muted]│[/muted] "
-
     def print(self, output: Output, now: float) -> None:
+        del now
         if isinstance(output, Text):
-            # A child's answer goes to the companion, which writes the reply.
-            if output.view.parent is None:
-                self._renderer.markdown(output.markdown)
+            self._renderer.markdown(output.markdown)
         elif isinstance(output, Step):
             self._step(output)
         elif isinstance(output, Tool):
             self._tool(output)
-        elif isinstance(output, Children):
-            self._children(output)
-        elif isinstance(output, End) and output.view.parent is not None:
-            self.child_end(output.view, now)
 
     def _step(self, step: Step) -> None:
-        view = step.view
         if self._detail():
             tokens = f"{fmt_tokens(step.input_tokens)} in / {fmt_tokens(step.output_tokens)} out"
             if step.reasoning_tokens:
                 tokens += f" / {fmt_tokens(step.reasoning_tokens)} reasoning"
             what = ", ".join(step.tool_names) if step.tool_names else step.action
             self._print(
-                f"{self._prefix(view)}[muted]step {step.number} · {escape(what)} · "
+                f"  [muted]step {step.number} · {escape(what)} · "
                 f"{tokens} · {fmt_seconds(step.duration_ms / 1000)}[/muted]"
             )
             if step.thinking:
@@ -663,20 +646,15 @@ class OutputPrinter:
                 grid.add_column()
                 grid.add_row("    ", RichText(step.thinking, style="dim italic"))
                 self._renderer.print(grid)
-        if step.preamble and view.parent is None:
+        if step.preamble:
             self._renderer.markdown(step.preamble)
 
     def _tool(self, tool: Tool) -> None:
-        view, call = tool.view, tool.call
-        # A RunSubAgents call is shown by its children's lines.
-        if call.name == RUN_SUBAGENTS and view.children:
-            return
-        if view.parent is not None and not self._detail():
-            return
+        call = tool.call
         line = escape(tool_display(call, self._tool_lines))
         seconds = (call.duration_ms or 0) / 1000
         timing = f" [muted]{fmt_seconds(seconds)}[/muted]" if seconds >= 1 else ""
-        prefix = self._prefix(view)
+        prefix = "  "
         if call.is_error:
             reason = escape(clip(_error_line(call.result), 160))
             self._print(f"{prefix}[error]{ERROR_MARK}[/error] {line}{timing}")
@@ -687,43 +665,14 @@ class OutputPrinter:
         if self._detail() and call.result.strip():
             self._print(f"{prefix}  [muted]{escape(clip(call.result, 200))}[/muted]")
 
-    def _children(self, started: Children) -> None:
-        names = ", ".join(escape(child.agent_id) for child in started.children)
-        count = len(started.children)
-        noun = "agent" if count == 1 else "agents"
-        self._print(f"  [accent]●[/accent] Asking {count} {noun}: {names}")
-        if self._detail():
-            for child in started.children:
-                mark = f" {CONTINUED_MARK}" if child.continued else ""
-                self._print(
-                    f"    [agent]{escape(child.agent_id)}[/agent]{mark} "
-                    f"[muted]{escape(clip(child.brief, 160))}[/muted]"
-                )
-
-    def child_end(self, view: RequestView, now: float) -> None:
-        """One line for a child that ended."""
-        mark, style = _mark(view)
-        continued = f" {CONTINUED_MARK}" if view.continued else ""
-        tools = f"{view.tool_count} tool" + ("" if view.tool_count == 1 else "s")
-        line = (
-            f"    [{style}]{mark}[/{style}] [agent]{escape(view.agent_id)}[/agent]"
-            f"{continued} [muted]· {tools} · {_stats(view, now)}[/muted]"
-        )
-        if view.status == FAILED:
-            line += f" [muted]·[/muted] [error]failed: {escape(clip(view.error or '', 160))}[/error]"
-        elif view.status == CANCELLED:
-            line += " [muted]· cancelled[/muted]"
-        self._print(line)
-
     def summary(self, view: RequestView, now: float) -> None:
         """The detail level's closing line: steps, tools, tokens and time."""
         if not self._detail():
             return
         steps = f"{view.steps} step" + ("" if view.steps == 1 else "s")
-        tool_total = view.total_tools()
-        tools = f"{tool_total} tool" + ("" if tool_total == 1 else "s")
+        tools = f"{view.tool_count} tool" + ("" if view.tool_count == 1 else "s")
         self._print(
-            f"  [muted]{steps} · {tools} · {fmt_tokens(view.total_tokens())} tokens · "
+            f"  [muted]{steps} · {tools} · {fmt_tokens(view.tokens)} tokens · "
             f"{fmt_seconds(view.elapsed(now))}[/muted]"
         )
 
@@ -740,11 +689,7 @@ def _activity(
         return "waiting on you"
     tool = view.current_tool()
     if tool is not None:
-        if tool.name == RUN_SUBAGENTS and view.children:
-            running = sum(1 for child in view.children if not child.ended)
-            return f"waiting on {running} agent" + ("" if running == 1 else "s")
-        display = tool_display(tool, tool_lines)
-        return display
+        return tool_display(tool, tool_lines)
     if view.phase in ("answering", "starting", "finishing"):
         return view.phase
     return "thinking"
@@ -755,20 +700,11 @@ def _row(
     now: float,
     width: int,
     tool_lines: Mapping[str, ToolLine] | None,
-    *,
-    lead: str,
-    name_width: int,
 ) -> Fragments:
-    """One live row: lead, name, spinner or mark, activity, time and tokens."""
+    """One live row: spinner or mark, activity, time and tokens."""
     stats = _stats(view, now)
-    fragments: Fragments = [("class:live.muted", lead)]
-    used = len(lead)
-    if view.parent is not None:
-        name = view.agent_id.ljust(name_width)
-        mark = f" {CONTINUED_MARK}" if view.continued else ""
-        fragments.append(("class:live.agent", name))
-        fragments.append(("class:live.muted", mark + " "))
-        used += len(name) + len(mark) + 1
+    fragments: Fragments = []
+    used = 0
     if view.ended:
         mark, style = _mark(view)
         fragments.append((f"class:live.{style}", mark + " "))
@@ -797,30 +733,17 @@ def live_rows(
     queued: list[str] | None = None,
     tool_lines: Mapping[str, ToolLine] | None = None,
 ) -> Fragments:
-    """The live area above the input: the running request and its children.
+    """The live area above the input: the running request and the queue.
 
     Empty when nothing runs and nothing is queued. Rows are clipped to
     ``width`` so each stays on one line and redraws in place.
     """
     fragments: Fragments = []
     if view is not None and not view.ended:
-        fragments.extend(_row(view, now, width, tool_lines, lead="", name_width=0))
-        children = [child for child in view.children if _show_child(view, child)]
-        name_width = max((len(child.agent_id) for child in children), default=0)
-        for index, child in enumerate(children):
-            lead = "  └ " if index == len(children) - 1 else "  ├ "
-            fragments.extend(
-                _row(child, now, width, tool_lines, lead=lead, name_width=name_width)
-            )
+        fragments.extend(_row(view, now, width, tool_lines))
     for message in queued or []:
         fragments.append(("class:live.muted", f"  queued: {clip(message, width - 12)}\n"))
     return fragments
-
-
-def _show_child(parent: RequestView, child: RequestView) -> bool:
-    """A child stays in the live area while its RunSubAgents call runs."""
-    tool = parent.current_tool()
-    return (tool is not None and tool.name == RUN_SUBAGENTS) or not child.ended
 
 
 def status_bar(parts: list[str], width: int) -> Fragments:

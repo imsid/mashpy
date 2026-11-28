@@ -39,11 +39,11 @@ Each group of endpoints projects one subsystem from earlier in the series.
 | GET | `/sessions/{session_id}/events/{event_id}` | the event's status, open interactions, and its response or error |
 | GET | `/sessions/{session_id}/events` | the session's ledger in arrival order |
 | GET | `/hosts/{host_id}/events` | the same across every session on the host |
-| POST | `/sessions/{session_id}/events/{event_id}/cancel` | cancel a queued event, or a running one's request and its children |
+| POST | `/sessions/{session_id}/events/{event_id}/cancel` | cancel a queued event, or a running one's request and the request it routed to |
 
 Events in a session run one at a time, in arrival order, each as one request on the host's built-in companion, which routes it among the host's agents and workflows. Posting an `event_id` the session already has returns the existing row, so a retried POST runs once.
 
-**Requests.** Requests start only from a session's queue, and their routes read: `GET /agent/{agent_id}/request/{request_id}/events` streams any request, a companion's child included, `.../status` reports its recorded status, and `GET /agent/{agent_id}/sessions/{session_id}/requests` lists a session's requests.
+**Requests.** Requests start only from a session's queue, and their routes read: `GET /agent/{agent_id}/request/{request_id}/events` streams any request, the one the companion routed included, `.../status` reports its recorded status, and `GET /agent/{agent_id}/sessions/{session_id}/requests` lists a session's requests.
 
 **Hosts.** Host compositions are managed through their own group:
 
@@ -96,7 +96,6 @@ The `mash` CLI is built entirely on this client. Nothing in it has a private pat
 |---|---|
 | `/new`, `/resume` | start a new session, or pick an earlier one to go on in |
 | `/agents`, `/tools` | the host's agents, and their tools and skills |
-| `/subagent [n]` | the last request's children, or one child's steps |
 | `/retry` | send the last message again as a new event |
 | `/trace [N]` | trace analysis for recent traces |
 | `/feedback <message>` | record a note or bug report for the session |

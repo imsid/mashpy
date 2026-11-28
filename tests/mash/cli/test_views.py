@@ -11,7 +11,6 @@ from mash.cli.views import (
     RUNNING,
     WAITING,
     Ack,
-    Children,
     End,
     Interaction,
     RequestView,
@@ -211,48 +210,6 @@ def test_a_tool_result_made_of_blocks_is_read_as_text() -> None:
     ]
     (output,) = apply(v, event)
     assert output.call.result == "one\ntwo"
-
-
-def _run_subagents() -> dict[str, Any]:
-    return tool_start(
-        "t1",
-        "RunSubAgents",
-        {
-            "requests": [
-                {"agent_id": "energy", "prompt": "March usage by hour"},
-                {"agent_id": "review", "prompt": "Bills in March", "session_id": "s-old"},
-            ]
-        },
-        subagents=[
-            {"agent_id": "energy", "request_id": "r-1-0"},
-            {"agent_id": "review", "request_id": "r-1-1"},
-        ],
-    )
-
-
-def test_run_subagents_lists_its_children_with_their_briefs() -> None:
-    v = view()
-    (output,) = apply(v, _run_subagents(), now=110.0)
-    assert isinstance(output, Children)
-    energy, review = output.children
-    assert (energy.agent_id, energy.request_id, energy.brief) == ("energy", "r-1-0", "March usage by hour")
-    assert (review.agent_id, review.request_id, review.brief) == ("review", "r-1-1", "Bills in March")
-    assert energy.parent is v and review.parent is v
-    assert (energy.continued, review.continued) == (False, True)
-    assert energy.started_at == 110.0
-    assert v.children == [energy, review]
-
-
-def test_totals_include_the_children() -> None:
-    v = view()
-    (output,) = apply(v, _run_subagents())
-    energy, review = output.children
-    apply(v, chat_end("response", input_tokens=100, output_tokens=10))
-    apply(energy, chat_end("response", input_tokens=1000, output_tokens=50))
-    apply(energy, tool_start("c1", "run_code"), tool_end("c1", "run_code"))
-    apply(review, chat_end("response", input_tokens=500, output_tokens=5))
-    assert v.total_tokens() == 110 + 1050 + 505
-    assert v.total_tools() == 1
 
 
 def test_an_interaction_waits_and_its_ack_resumes() -> None:

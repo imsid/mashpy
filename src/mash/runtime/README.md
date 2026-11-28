@@ -166,7 +166,7 @@ The `RuntimeStore` boundary is intentionally small:
 
 This is the replay/observation boundary. It should not know how a request is executed internally. It only records what happened.
 
-A request's lifecycle state is one such record, not an inference: the events that move a request between states carry a `lifecycle` marker, and the store projects it onto a `runtime_request` row in the same transaction as the event. `read_request_stream(...)` is what the streaming path uses — it returns a request's new events and its terminality together, with terminality scoped to the events it just returned, so a caller that stops on `done` has necessarily been handed the terminal event. The row also records the request's `agent_id`, `app_id` and `policy_id` from its accepted event; the host's `/h2a` relay reads them to check a child request's parent and copy its app and policy. The accepted event also writes `session_id`, `started_by` (`user`, or the agent whose `RunSubAgents` call started the request), `started_at` and `parent_request_id`. `list_session_requests(...)` and `list_child_requests(...)` read them. The table is a projection of the log, written in the same transaction as each lifecycle event. The feedback pair is the one part written by a person rather than the engine: `/feedback` in the REPL appends a `runtime_feedback` row with the host, agent, session, and request id, and `GET /api/v1/feedback` reads it back for app developers.
+A request's lifecycle state is one such record, not an inference: the events that move a request between states carry a `lifecycle` marker, and the store projects it onto a `runtime_request` row in the same transaction as the event. `read_request_stream(...)` is what the streaming path uses — it returns a request's new events and its terminality together, with terminality scoped to the events it just returned, so a caller that stops on `done` has necessarily been handed the terminal event. The row also records the request's `agent_id`, `app_id` and `policy_id` from its accepted event; the host's `/h2a` relay reads them to check a routed request's parent and copy its app and policy. The accepted event also writes `session_id`, `started_by` (`user`, or `companion` for a request it routed), `started_at` and `parent_request_id`. `list_session_requests(...)` and `list_child_requests(...)` read them. The table is a projection of the log, written in the same transaction as each lifecycle event. The feedback pair is the one part written by a person rather than the engine: `/feedback` in the REPL appends a `runtime_feedback` row with the host, agent, session, and request id, and `GET /api/v1/feedback` reads it back for app developers.
 
 ### Runtime Durability
 
@@ -304,10 +304,8 @@ lifecycle.
   - the board's summary when its last entry's `board_tokens` reaches the
     companion's `compaction_token_threshold` (`compact_board_if_full`), and
     `/compact` on a conversation
-  - history loading for an agent's own session: the text of the last
-    `AgentConfig.conversation_history_turns` turns, each user message and
-    reply; compaction once the latest turn's `context_tokens` reaches the
-    agent's `compaction_token_threshold`
+  - the context of any other request (`build_request_context`): its system
+    prompt and message, with no history; only the companion compacts
   - context serialization/deserialization
   - action/result payload conversion; a tool result over
     `tool_result_context_chars` that the request saved to its sandbox
@@ -354,7 +352,7 @@ lifecycle.
 ### `engine/`
 
 - [`engine/engine.py`](./engine/engine.py)
-  - `RequestEngine`: starts, recovers, cancels and continues requests, stores interaction answers; works on at most `MASH_AGENT_MAX_RUNNING` requests at once (default 32), and a request gives its slot back while it waits on an interaction or on its `RunSubAgents` children
+  - `RequestEngine`: starts, recovers, cancels and continues requests, stores interaction answers; works on at most `MASH_AGENT_MAX_RUNNING` requests at once (default 32), and a request gives its slot back while it waits on an interaction
 
 - [`engine/loop.py`](./engine/loop.py)
   - `RequestRun`: the request loop; on the companion it runs the route instead
@@ -380,16 +378,15 @@ lifecycle.
   - event store protocol and Postgres implementation
 
 - [`../otel/projection.py`](../otel/projection.py)
-  - the OpenTelemetry projection: `project_request(events, children=...)` pairs each
+  - the OpenTelemetry projection: `project_request(events)` pairs each
     start with its end and returns spans and log records with GenAI names and
     attributes; the admin UI reads it and the exporter sends it
   - open spans come back with `end_time` None, so running requests show
-  - RunSubAgents children nest under the call that started them
 
 - [`events/analysis.py`](./events/analysis.py)
   - deterministic trace analysis over the projection
   - `analyze_projection(projection)` computes timing breakdown, token aggregation, per-tool stats, per-step breakdown, and slowest operations
-  - `TraceAnalysis` includes: timing (cold start, context load, chat, tool, subagent, idle), token counts, tool stats, step breakdown, and each child's own analysis
+  - `TraceAnalysis` includes: timing (cold start, context load, chat, tool, idle), token counts, tool stats and step breakdown
   - all computation is pure: no DB access, no LLM inference
 
 ### `host/`
@@ -399,7 +396,7 @@ lifecycle.
   - agent registrations, one `AgentClient` per enabled agent (from the configured `AgentProvider` at `start()`), the host (composition) registry, and the `SandboxManager` when the host has sandboxes. The pool runs no agent runtimes
   - `enable_agent` / `disable_agent`: start or stop one agent's process on a running pool. Disable raises `AgentInUseError` while a host or workflow names the agent; `get_client` raises `AgentDisabledError` for a disabled one. The enabled set is in memory
   - the `EventService` (`mash.sessions.service`), started by `start_events()` once workflow recovery has run. It takes new events, dequeues each session's oldest queued event onto the companion with `submit_host_request(..., request_id=, policy=)`, and keeps one watcher per started event that follows the companion's request, then the request it routed to, and copies the outcome onto the event. On start it watches every started event and dequeues every session with queued events; `define_host` dequeues the sessions waiting on that host
-  - `cancel_with_children(agent_id, request_id)`: cancels a request and its running children: the request the companion routed to, or a `RunSubAgents` call's
+  - `cancel_with_children(agent_id, request_id)`: cancels a request and its running children: the request the companion routed to
 
 - `host/builder.py`
   - `HostBuilder`
@@ -428,11 +425,12 @@ At a high level, one request flows like this:
 2. `AgentRuntime` validates the required session id and appends `request.accepted`.
    A caller-supplied `request_id` that already exists for the agent returns the
    existing accepted payload instead (`AgentServer` answers `200`, not `202`).
-   A `parent` object (`kind: "subagent"` or `"workflow"`) is mapped onto the
-   request metadata keys the engine reads (`subagent_id`, `workflow_id`,
-   `workflow_run_id`, `task_id`). The submit's `app_id`, `policy_id` and
-   policy snapshot go into the request metadata, and a `subagent` parent's
-   `started_by` and `parent_request_id` into the accepted event's payload.
+   A `parent` object (`kind: "conversation"` or `"workflow"`) is mapped onto
+   the request metadata keys the engine reads (`parent`, `route`,
+   `workflow_id`, `workflow_run_id`, `task_id`). The submit's `app_id`,
+   `policy_id` and policy snapshot go into the request metadata, and a
+   `conversation` parent's `started_by` and `parent_request_id` into the
+   accepted event's payload.
 3. `AgentRuntime` delegates execution start to the configured `RequestEngine`.
 4. The request engine runs the loop in `engine/loop.py` over the steps in `engine/steps.py`; each step appends its output as events.
 5. Those steps load/build context, run think/tool phases, persist turns, and append `RuntimeEvent`s.
@@ -678,7 +676,7 @@ There are three layers of failure handling, each covering a different scenario:
 | Failure type | Handled by | Developer action |
 |---|---|---|
 | Transient error (rate limit, timeout, network) | `retry_transient()` — in-process, immediate, with backoff | None — automatic |
-| Retries exhausted or terminal error | `REQUEST_FAILED` emitted; the event closes `failed`. A request with no parent saves its message as a failed turn, which the next request replays with the error | Post the message again as a new event |
+| Retries exhausted or terminal error | `REQUEST_FAILED` emitted; the event closes `failed`. The companion's request, or the one it routed, saves its message as a failed board entry, which the next request reads with the error | Post the message again as a new event |
 | Cancelled | `REQUEST_CANCELLED` emitted; the event closes `cancelled` | Post the message again as a new event |
 | Step budget exhausted (`max_steps`) | `REQUEST_FAILED` with `error_code=max_steps_exhausted`, `stop_reason=max_steps` | Raise `max_steps` or narrow the task |
 | Process crash (OOM, kill, hardware) | The restarted process continues it from its events | None; after 10 recoveries it fails with `error_type=recovery_limit` |

@@ -13,7 +13,6 @@ import pytest
 
 from conftest import build_test_stores
 from mash.runtime import AgentRuntime
-from mash.runtime.engine import loop as engine_loop
 from mash.runtime.engine.engine import (
     DEFAULT_AGENT_MAX_RUNNING,
     MASH_AGENT_MAX_RUNNING_ENV,
@@ -186,26 +185,6 @@ class SlotHandoffTests(unittest.IsolatedAsyncioTestCase):
         )
         run.trace_id = "trace-1"
         return run
-
-    async def test_run_subagents_gives_the_slot_back_while_children_run(self) -> None:
-        slots = asyncio.Semaphore(1)
-        run = self._run(slots)
-        await run._take_slot()
-        seen: dict[str, bool] = {}
-
-        async def _tool_call(*args: Any) -> dict:
-            seen[args[-1]["name"]] = slots.locked()
-            return {}
-
-        with patch.object(engine_loop, "run_step_tool_call", _tool_call):
-            for name in ("RunSubAgents", "work"):
-                await run._tool_call(
-                    {}, loop_index=0, call_index=0,
-                    tool_call={"id": "c", "name": name, "arguments": {}},
-                )
-
-        self.assertEqual(seen, {"RunSubAgents": False, "work": True})
-        self.assertTrue(slots.locked())
 
     async def test_a_cancel_while_taking_the_slot_back_cancels_the_request(self) -> None:
         slots = asyncio.Semaphore(1)

@@ -215,47 +215,6 @@ class RunningRequestTests(unittest.TestCase):
 
 
 
-class SubagentTests(unittest.TestCase):
-    def test_children_nest_under_the_call_that_started_them(self) -> None:
-        parent = (
-            RequestEvents("parent")
-            .accepted(100.0)
-            .chat(0, 100.1, 100.2, tool_calls=[{"id": "c1", "name": "RunSubAgents"}])
-            .tool(
-                0, "c1", "RunSubAgents", 100.3, 102.0,
-                subagents=[
-                    {"agent_id": "research", "request_id": "child-a"},
-                    {"agent_id": "assistant", "request_id": "child-b"},
-                ],
-            )
-            .step_end(0, 102.1)
-            .end(102.2)
-        )
-        child_a = (
-            RequestEvents("child-a", agent_id="research", trace_id="99999999-0000-0000-0000-000000000000",
-                          parent_request_id="parent")
-            .accepted(100.4).chat(0, 100.5, 101.0).step_end(0, 101.1).end(101.2)
-        )
-        child_b = (
-            RequestEvents("child-b", trace_id="88888888-0000-0000-0000-000000000000",
-                          parent_request_id="parent")
-            .accepted(100.4).chat(0, 100.5, 101.5).step_end(0, 101.6).end(101.7)
-        )
-        projection = project_request(
-            parent.events,
-            children={"child-a": child_a.events, "child-b": child_b.events},
-            capture_content=False,
-        )
-        call = _by_name(projection)["execute_tool RunSubAgents"]
-        children = [s for s in projection.spans if s.parent_span_id == call.span_id]
-        self.assertEqual(
-            sorted(s.name for s in children),
-            ["invoke_agent assistant", "invoke_agent research"],
-        )
-        # One trace: the children take the root's trace id, not their own.
-        self.assertEqual({s.trace_id for s in projection.spans}, {projection.trace_id})
-
-
 class TraceParentTests(unittest.TestCase):
     def test_a_stored_traceparent_puts_the_request_in_the_callers_trace(self) -> None:
         traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
@@ -307,7 +266,7 @@ class WorkflowTests(unittest.TestCase):
         ]
         request = completed_request(workflow_run_id="run-1")
         projection = project_workflow_run(
-            run, steps, {"req-1": (request.events, {})}, capture_content=False
+            run, steps, {"req-1": request.events}, capture_content=False
         )
         spans = _by_name(projection)
         root = spans["mash.workflow changelog"]

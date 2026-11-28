@@ -299,10 +299,13 @@ class AgentServer:
         reason = payload.get("reason", "manual")
         if not isinstance(reason, str) or not reason.strip():
             return _json_error(400, "INVALID_REQUEST", "reason must be a non-empty string")
-        summary_text, trace_id = await self.runtime.compact_session(
-            session_id=session_id,
-            reason=reason.strip(),
-        )
+        try:
+            summary_text, trace_id = await self.runtime.compact_session(
+                session_id=session_id,
+                reason=reason.strip(),
+            )
+        except ValueError as exc:
+            return _json_error(400, "INVALID_REQUEST", str(exc))
         return JSONResponse({"summary_text": summary_text, "trace_id": trace_id})
 
     async def describe(self, request: Request) -> Response:

@@ -24,7 +24,6 @@ from tests.mash.cli.repl_harness import (
     chat_end,
     completed,
     delta,
-    failed,
     interaction,
     tool_end,
     tool_start,
@@ -248,100 +247,20 @@ def test_text_before_tool_calls_that_did_not_stream_is_printed() -> None:
     assert text.strip() == "Let me look."
 
 
-def _companion() -> tuple[RequestView, RequestView, RequestView]:
-    parent = RequestView(agent_id="companion", request_id="r-1", started_at=0.0)
-    (output,) = reduce(
-        parent,
-        tool_start(
-            "t1", "RunSubAgents",
-            {"requests": [
-                {"agent_id": "energy", "prompt": "March usage by hour"},
-                {"agent_id": "review", "prompt": "Bills in March", "session_id": "s-old"},
-            ]},
-            subagents=[
-                {"agent_id": "energy", "request_id": "c-0"},
-                {"agent_id": "review", "request_id": "c-1"},
-            ],
-        ),
-        0.0,
-    )
-    energy, review = output.children
-    return parent, energy, review
-
-
-def test_children_are_announced_and_each_ends_on_one_line() -> None:
-    out, buffer = renderer(100)
-    printer = OutputPrinter(out)
-    parent = RequestView(agent_id="companion", request_id="r-1", started_at=0.0)
-    start = tool_start(
-        "t1", "RunSubAgents",
-        {"requests": [{"agent_id": "energy", "prompt": "a"},
-                      {"agent_id": "review", "prompt": "b", "session_id": "s-old"}]},
-        subagents=[{"agent_id": "energy", "request_id": "c-0"},
-                   {"agent_id": "review", "request_id": "c-1"}],
-    )
-    (children,) = reduce(parent, start, 0.0)
-    printer.print(children, 0.0)
-    energy, review = children.children
-    for event in (
-        chat_end("tool_call", tool_calls=[{"id": "x", "name": "run_code", "arguments": {}}],
-                 input_tokens=4000, output_tokens=100),
-        tool_start("x", "run_code"), tool_end("x", "run_code"),
-        completed("done"),
-    ):
-        for output in reduce(energy, event, 12.0):
-            printer.print(output, 12.0)
-    for output in reduce(review, failed("model overloaded"), 6.0):
-        printer.print(output, 6.0)
-    # The RunSubAgents call itself prints no tool line.
-    for output in reduce(parent, tool_end("t1", "RunSubAgents"), 13.0):
-        printer.print(output, 13.0)
-
-    assert buffer.getvalue().splitlines() == [
-        "  ● Asking 2 agents: energy, review",
-        "    ✓ energy · 1 tool · 12s · 4.1k",
-        "    ✗ review ↺ · 0 tools · 6.0s · failed: model overloaded",
-    ]
-
-
-def test_detail_level_shows_each_childs_brief_and_tools() -> None:
-    out, buffer = renderer(100)
-    printer = OutputPrinter(out, detail=lambda: True)
-    parent, energy, _review = _companion()
-    printer.print(reduce.__globals__["Children"](parent, tuple(parent.children)), 0.0)
-    for event in (tool_start("x", "run_code", {"language": "shell", "code": "ls"}),
-                  tool_end("x", "run_code", content="a.csv")):
-        for output in reduce(energy, event, 2.0):
-            printer.print(output, 2.0)
-    lines = buffer.getvalue().splitlines()
-    assert lines[0] == "  ● Asking 2 agents: energy, review"
-    assert lines[1] == "    energy March usage by hour"
-    assert lines[2] == "    review ↺ Bills in March"
-    assert lines[3] == "  energy │ ✓ $ ls"
-    assert lines[4] == "  energy │   a.csv"
-
-
-def test_a_childs_answer_is_not_printed() -> None:
-    parent, energy, _ = _companion()
-    text = printed(delta("Child answer.\n\n"), chat_end("response"), view=energy)
-    assert text == ""
-    del parent
-
-
-def test_summary_prints_only_at_the_detail_level_and_counts_children() -> None:
-    parent, energy, _ = _companion()
-    reduce(parent, chat_end("response", input_tokens=100, output_tokens=10), 1.0)
-    reduce(energy, chat_end("response", input_tokens=1000, output_tokens=40), 1.0)
-    reduce(energy, tool_start("x", "run_code"), 1.0)
-    reduce(energy, tool_end("x", "run_code"), 2.0)
-    reduce(parent, tool_end("t1", "RunSubAgents"), 3.0)
-    reduce(parent, completed("ok"), 8.2)
+def test_summary_prints_only_at_the_detail_level() -> None:
+    view = RequestView(agent_id="primary", request_id="r-1", started_at=0.0)
+    reduce(view, chat_end("tool_call", tool_calls=[{"id": "x", "name": "run_code", "arguments": {}}],
+                          input_tokens=1000, output_tokens=40), 1.0)
+    reduce(view, tool_start("x", "run_code"), 1.0)
+    reduce(view, tool_end("x", "run_code"), 2.0)
+    reduce(view, chat_end("response", input_tokens=100, output_tokens=10), 3.0)
+    reduce(view, completed("ok"), 8.2)
 
     out, buffer = renderer(100)
-    OutputPrinter(out).summary(parent, 8.2)
+    OutputPrinter(out).summary(view, 8.2)
     assert buffer.getvalue() == ""
-    OutputPrinter(out, detail=lambda: True).summary(parent, 8.2)
-    assert buffer.getvalue().strip() == "1 step · 2 tools · 1.1k tokens · 8.2s"
+    OutputPrinter(out, detail=lambda: True).summary(view, 8.2)
+    assert buffer.getvalue().strip() == "2 steps · 1 tool · 1.1k tokens · 8.2s"
 
 
 def test_live_rows_are_empty_when_nothing_runs() -> None:
@@ -370,24 +289,11 @@ def test_the_live_row_shows_what_the_request_is_doing() -> None:
     assert "waiting on you" in text_of(live_rows(view, 15.0, 80))
 
 
-def test_live_rows_show_every_child_at_once() -> None:
-    parent, energy, review = _companion()
-    reduce(energy, tool_start("x", "run_code", {"language": "python", "code": "load()"}), 1.0)
-    reduce(review, completed("ok"), 6.0)
-    lines = text_of(live_rows(parent, 12.0, 80)).splitlines()
-    assert "waiting on 1 agent" in lines[0]
-    assert lines[1].startswith("  ├ energy")
-    assert "python: load()" in lines[1]
-    # A finished child stays listed, with its mark, while the call runs.
-    assert lines[2].startswith("  └ review ↺ ✓ 0 tools")
-    assert all(len(line) <= 80 for line in lines)
-
-
 def test_live_rows_fit_a_narrow_terminal() -> None:
-    parent, energy, _ = _companion()
-    reduce(energy, tool_start("x", "search", {"query": "a very long query " * 10}), 1.0)
-    lines = text_of(live_rows(parent, 2.0, 40)).splitlines()
-    assert all(len(line) <= 40 for line in lines)
+    view = RequestView(agent_id="primary", request_id="r-1", started_at=0.0)
+    reduce(view, tool_start("x", "search", {"query": "a very long query " * 10}), 1.0)
+    lines = text_of(live_rows(view, 2.0, 40)).splitlines()
+    assert lines and all(len(line) <= 40 for line in lines)
 
 
 def test_queued_messages_are_listed_under_the_request() -> None:

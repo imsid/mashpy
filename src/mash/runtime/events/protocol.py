@@ -121,7 +121,7 @@ class RuntimeStore(Protocol):
         *,
         status: str | None = None,
     ) -> list[dict[str, Any]]:
-        """The requests a request started with RunSubAgents, as records."""
+        """The requests a request started (the companion's routed request), as records."""
         ...
 
     async def append_feedback(self, feedback: FeedbackRecord) -> FeedbackRecord: ...
@@ -159,9 +159,9 @@ class RuntimeStore(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     async def session_usage(self, session_id: str) -> dict[str, Any]:
-        """Tokens the session's requests used, the subagent runs they started
+        """Tokens the session's requests used, the requests they routed
         included: totals, and an ``agents`` row per agent with its models,
-        request and subagent-run counts, and tokens."""
+        request and routed-request counts, and tokens."""
         ...
 
     async def list_sessions(

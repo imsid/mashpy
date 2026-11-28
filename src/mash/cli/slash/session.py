@@ -49,7 +49,7 @@ def register(shell) -> None:
     )
     add(
         "usage",
-        "Tokens this session used, by agent, subagents included",
+        "Tokens this session used, by agent",
         usage_command,
         GROUP_SESSION,
     )
@@ -66,13 +66,13 @@ def _plural(count: int, noun: str) -> str:
 
 
 def show_usage(renderer, session_id: str, usage: dict) -> None:
-    """The session's tokens: one row per agent, its subagents under it."""
+    """The session's tokens: one row per agent, the agents it routed to under it."""
     agents = [a for a in usage.get("agents") or [] if isinstance(a, dict)]
     requests = int(usage.get("request_count") or 0)
-    runs = int(usage.get("subagent_count") or 0)
+    runs = int(usage.get("routed_count") or 0)
     summary = [_plural(requests, "request")]
     if runs:
-        summary.append(_plural(runs, "subagent run"))
+        summary.append(_plural(runs, "routed request"))
     summary.append(f"{fmt_tokens(int(usage.get('total_tokens') or 0))} tokens")
     renderer.section(f"Session {session_id}")
     renderer.muted(" · ".join(summary))
@@ -92,14 +92,14 @@ def show_usage(renderer, session_id: str, usage: dict) -> None:
 
     rows = []
     for agent in agents:
-        subagent = not agent.get("request_count")
+        routed = not agent.get("request_count")
         name = str(agent.get("agent_id") or "")
         runs_here = int(agent.get("request_count") or 0) + int(
-            agent.get("subagent_count") or 0
+            agent.get("routed_count") or 0
         )
         rows.append(
             [
-                f"↳ {name}" if subagent else name,
+                f"↳ {name}" if routed else name,
                 ", ".join(agent.get("models") or []) or "—",
                 str(runs_here),
                 *counts(agent),

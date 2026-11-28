@@ -18,13 +18,10 @@ from ...core.llm.types import LLMContentBlock, LLMMessage, LLMRequest
 from ...memory.failed_turns import failed_turn_metadata
 from ...logging.trace_context import (
     bound_loop_index,
-    bound_subagent_id_prefix,
-    get_subagent_id_prefix,
     get_workflow_id,
 )
 from ...otel import semconv
 from ...tools.sandbox import write_sandbox_file
-from ...tools.subagent import child_request_id
 from ...tools.tool_results import SAVED_TO, result_file_path
 from .. import context as context_helpers
 from .. import factory as factory_helpers
@@ -113,22 +110,6 @@ def _tool_start_payload(tool_call: ToolCall) -> dict[str, Any]:
         "arguments": dict(tool_call.arguments or {}),
         "attributes": _tool_attributes(tool_call),
     }
-    if tool_call.name == "RunSubAgents":
-        # The children's ids are fixed by this call's position, so a reader
-        # (the CLI, the projection) can follow each child's own log while the
-        # call runs.
-        prefix = get_subagent_id_prefix()
-        items = (tool_call.arguments or {}).get("requests")
-        if prefix and isinstance(items, list):
-            payload["subagents"] = [
-                {
-                    "agent_id": str(item.get("agent_id") or "")
-                    if isinstance(item, dict)
-                    else "",
-                    "request_id": child_request_id(prefix, index),
-                }
-                for index, item in enumerate(items)
-            ]
     return payload
 
 
@@ -369,28 +350,18 @@ async def _persist_turn_payload(
     session_id: str,
     response: Response,
     signals: dict[str, Any],
-    compaction_payload: dict[str, Any],
     context_tokens: int,
     extra_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     response_metadata = dict(response.metadata or {})
     token_usage = response_metadata.get("token_usage") or {}
     response_metadata["token_usage"] = token_usage
-    response_metadata["compaction_summary_text"] = compaction_payload.get(
-        "compaction_summary_text"
-    )
-    response_metadata["compaction_summary_trace_id"] = compaction_payload.get(
-        "compaction_summary_trace_id"
-    )
     if extra_metadata:
         response_metadata.update(dict(extra_metadata))
     trace_id = response_metadata.get("trace_id")
     resolved_trace_id = str(trace_id or uuid.uuid4())
-    # Workflow task turns (their request_metadata carries
-    # workflow_id/run_id/task_id) are kept out of the model's replayed
-    # conversation history. Subagent turns run in sessions of their own,
-    # so a continued child session replays them. Saving the turn again (a
-    # recovered request) stores nothing new.
+    # A workflow task's turn carries its workflow_id/run_id/task_id. Saving
+    # the turn again (a recovered request) stores nothing new.
     workflow_id = response_metadata.get("workflow_id") or None
     workflow_run_id = response_metadata.get("workflow_run_id") or None
     task_id = response_metadata.get("task_id") or None
@@ -409,7 +380,6 @@ async def _persist_turn_payload(
         workflow_id=workflow_id,
         workflow_run_id=workflow_run_id,
         task_id=task_id,
-        replayable=workflow_id is None,
     )
     response_payload = {
         "text": response.text,
@@ -426,10 +396,6 @@ async def _persist_turn_payload(
         "context_tokens": int(context_tokens),
         "signals": dict(signals or {}),
         "response_metadata": dict(response_metadata or {}),
-        "compaction_summary_text": compaction_payload.get("compaction_summary_text"),
-        "compaction_summary_trace_id": compaction_payload.get(
-            "compaction_summary_trace_id"
-        ),
     }
 
 
@@ -475,7 +441,6 @@ async def start_request_trace(
 def initial_state(
     *,
     context: dict[str, Any],
-    compaction: dict[str, Any],
     request_metadata: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """The loop state before the first step, from the loaded context.
@@ -488,7 +453,6 @@ def initial_state(
     parent = metadata.get("parent")
     return {
         "context": dict(context or {}),
-        "compaction": dict(compaction or {}),
         "host": metadata.get("host") or None,
         "app_id": app_id_from_request_metadata(metadata),
         "policy": policy_from_request_metadata(metadata),
@@ -516,8 +480,7 @@ async def load_request_context(
     The event holds what a recovered request needs to build the same context:
     the system prompt as rendered now (the Cortex profile changes over time),
     and for a request the companion routed the board position it read
-    (``board.up_to``), or else the trace ids of the turns replayed and the
-    compaction this load ran.
+    (``board.up_to``).
     """
     metadata = dict(request_metadata or {})
     app_id = app_id_from_request_metadata(metadata)
@@ -535,13 +498,9 @@ async def load_request_context(
         system_prompt=system_prompt,
         conversation=is_conversation_request(metadata),
     )
-    compaction = dict(context_payload.get("compaction") or {})
     loaded: dict[str, Any] = {"status": EndStatus.OK.value, "system_prompt": system_prompt}
     if "board" in context_payload:
         loaded["board"] = dict(context_payload["board"])
-    else:
-        loaded["history"] = list(context_payload.get("history") or [])
-        loaded["compaction"] = compaction
     await append_runtime_event(
         runtime,
         RuntimeEvent(
@@ -556,7 +515,6 @@ async def load_request_context(
     )
     return initial_state(
         context=dict(context_payload.get("context") or {}),
-        compaction=compaction,
         request_metadata=metadata,
     )
 
@@ -973,20 +931,18 @@ async def run_step_tool_batch(
 
     max_parallel = max(1, int(runtime.agent.config.max_parallel_tools))
     async def _run_one(index: int) -> dict[str, Any]:
-        # A RunSubAgents call in the batch gets the id prefix of its position.
-        with bound_subagent_id_prefix(tool_call_payloads[index].get("call_prefix")):
-            return await _execute_and_record_tool_call(
-                runtime,
-                request_id=request_id,
-                session_id=session_id,
-                trace_id=trace_id,
-                loop_index=loop_index,
-                tool_call=tool_calls[index],
-                host=host,
-                app_id=app_id,
-                policy=policy,
-                parent_kind=parent_kind,
-            )
+        return await _execute_and_record_tool_call(
+            runtime,
+            request_id=request_id,
+            session_id=session_id,
+            trace_id=trace_id,
+            loop_index=loop_index,
+            tool_call=tool_calls[index],
+            host=host,
+            app_id=app_id,
+            policy=policy,
+            parent_kind=parent_kind,
+        )
 
     result_payloads = await _run_bounded(max_parallel, len(tool_calls), _run_one)
 
@@ -1098,10 +1054,7 @@ async def persist_completed_turn(
 ) -> dict[str, Any]:
     response = context_helpers.response_from_context_payload(
         runtime,
-        {
-            "context": dict(workflow_state.get("context") or {}),
-            "compaction": dict(workflow_state.get("compaction") or {}),
-        },
+        {"context": dict(workflow_state.get("context") or {})},
     )
     response.metadata["trace_id"] = trace_id
     response.metadata["token_usage"] = dict(workflow_state.get("aggregate_usage") or {})
@@ -1114,7 +1067,6 @@ async def persist_completed_turn(
         session_id=session_id,
         response=response,
         signals=dict(workflow_state.get("signals") or {}),
-        compaction_payload=dict(workflow_state.get("compaction") or {}),
         context_tokens=int(workflow_state.get("context_tokens") or 0),
         extra_metadata=request_metadata,
     )

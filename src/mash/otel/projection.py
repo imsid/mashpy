@@ -36,8 +36,6 @@ STATUS_ERROR = "ERROR"
 SEVERITY_INFO = ("INFO", 9)
 SEVERITY_ERROR = ("ERROR", 17)
 
-# Children of RunSubAgents nest one level deep today; the cap guards a loop.
-MAX_CHILD_DEPTH = 3
 CAPTURE_CONTENT_ENV = "MASH_OTEL_CAPTURE_CONTENT"
 _CONTENT_RESULT_MAX_CHARS = 8_000
 
@@ -171,15 +169,13 @@ class _Builder:
 def project_request(
     events: Iterable[RuntimeEvent],
     *,
-    children: Mapping[str, list[RuntimeEvent]] | None = None,
     capture_content: bool | None = None,
     resource: Mapping[str, Any] | None = None,
     parent: tuple[str, str] | None = None,
 ) -> Projection:
-    """Project one request's events, with its RunSubAgents children nested.
+    """Project one request's events.
 
-    ``children`` maps a child request id to its events. ``parent`` is a
-    ``(trace_id, span_id)`` to put the request under, as a workflow step does;
+    ``parent`` is a ``(trace_id, span_id)`` to put the request under, as a workflow step does;
     otherwise a stored ``traceparent`` or the request's own trace id is used.
     """
     builder = _Builder(
@@ -192,8 +188,6 @@ def project_request(
         ordered,
         trace_hex=trace_hex,
         parent_span_id=parent_span_id,
-        children=children or {},
-        depth=0,
     )
     return _finish(builder, root, resource)
 
@@ -232,8 +226,6 @@ def _project_into(
     *,
     trace_hex: str | None,
     parent_span_id: str | None,
-    children: Mapping[str, list[RuntimeEvent]],
-    depth: int,
 ) -> Span | None:
     if not events:
         return None
@@ -336,7 +328,7 @@ def _project_into(
                     attributes={semconv.MASH_LOOP_INDEX: loop_index},
                 )
             current_step = step
-            _step_event(builder, event, step, open_span, close_span, children, depth)
+            _step_event(builder, event, step, open_span, close_span)
             if kind == RuntimeEventType.STEP_END.value:
                 close_span(step, at, payload)
                 current_step = None
@@ -397,8 +389,6 @@ def _step_event(
     step: Span,
     open_span: Any,
     close_span: Any,
-    children: Mapping[str, list[RuntimeEvent]],
-    depth: int,
 ) -> None:
     kind = event.event_type
     payload = event.payload or {}
@@ -460,19 +450,6 @@ def _step_event(
                 tool.attributes[semconv.GEN_AI_TOOL_CALL_ARGUMENTS] = _json_text(
                     payload.get("arguments") or {}
                 )
-            for item in payload.get("subagents") or []:
-                if not isinstance(item, dict) or depth + 1 > MAX_CHILD_DEPTH:
-                    continue
-                child_events = children.get(str(item.get("request_id") or ""))
-                if child_events:
-                    _project_into(
-                        builder,
-                        _ordered(child_events),
-                        trace_hex=tool.trace_id,
-                        parent_span_id=tool.span_id,
-                        children=children,
-                        depth=depth + 1,
-                    )
             return
         close_span(tool, at, payload)
         result = payload.get("result") if isinstance(payload.get("result"), dict) else {}

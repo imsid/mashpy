@@ -400,10 +400,10 @@ async def list_session_events(
     *,
     event_types: list[str] | None = None,
 ) -> list[RuntimeEvent]:
-    """Fetch a session's events across *all* agents (primary + subagents).
+    """Fetch a session's events across *all* agents (companion + routed agents).
 
-    Unlike :func:`list_events`, this is not scoped to one ``agent_id`` — subagents
-    log under their own agent_id but share the session, so metrics aggregation
+    Unlike :func:`list_events`, this is not scoped to one ``agent_id`` — routed
+    agents log under their own agent_id but share the session, so metrics aggregation
     needs the whole session in one pass. The bulky ``response`` body is stripped
     from terminal events since only ``response_metadata`` (stop_reason, tokens)
     is needed here.
@@ -837,7 +837,7 @@ async def list_child_requests(
     *,
     status: str | None = None,
 ) -> list[dict[str, Any]]:
-    """The requests a request's RunSubAgents calls started, oldest first."""
+    """The requests a request started (the companion's routed request), oldest first."""
     clauses = ["r.parent_request_id = %s"]
     params: list[Any] = [parent_request_id]
     if status is not None:
@@ -942,7 +942,7 @@ async def list_recent_traces(
 
     The page comes from ``runtime_request`` by ``last_event_at``; the event
     log is read only for the requests on it. ``agent_id=None`` lists a
-    session's traces across every agent (primary, subagents, workflow steps).
+    session's traces across every agent (companion, routed agents, workflow steps).
     """
     filters = ["trace_id IS NOT NULL"]
     params: list[Any] = []
@@ -1060,8 +1060,7 @@ async def list_sessions(
 ) -> dict[str, Any]:
     """Sessions by latest activity, rolled up from their requests.
 
-    ``agent_id`` matches sessions the agent ran any request in, subagent runs
-    included; ``workflow_id`` matches sessions where that workflow ran. The
+    ``agent_id`` matches sessions the agent ran any request in; ``workflow_id`` matches sessions where that workflow ran. The
     owner is the agent of the session's first request.
     """
     filters = ["TRUE"]
@@ -1141,7 +1140,7 @@ _SESSION_TREE = """
 
 
 async def session_usage(pool: Any, session_id: str) -> dict[str, Any]:
-    """Tokens a session used, its requests' subagent runs included, by agent."""
+    """Tokens a session used, its routed requests included, by agent."""
     async with pool.connection() as conn:
         async with conn.cursor() as cursor:
             await cursor.execute(
@@ -1151,7 +1150,7 @@ async def session_usage(pool: Any, session_id: str) -> dict[str, Any]:
                        COUNT(*) FILTER (WHERE tree.parent_request_id IS NULL)
                            AS request_count,
                        COUNT(*) FILTER (WHERE tree.parent_request_id IS NOT NULL)
-                           AS subagent_count,
+                           AS routed_count,
                        COALESCE(SUM(r.input_tokens), 0) AS input_tokens,
                        COALESCE(SUM(r.output_tokens), 0) AS output_tokens,
                        COALESCE(SUM(r.cache_read_tokens), 0) AS cache_read_tokens,
@@ -1184,7 +1183,7 @@ async def session_usage(pool: Any, session_id: str) -> dict[str, Any]:
             "agent_id": str(row["agent_id"] or ""),
             "models": sorted(models.get(str(row["agent_id"] or ""), [])),
             "request_count": int(row["request_count"]),
-            "subagent_count": int(row["subagent_count"]),
+            "routed_count": int(row["routed_count"]),
             "input_tokens": int(row["input_tokens"]),
             "output_tokens": int(row["output_tokens"]),
             "cache_read_tokens": int(row["cache_read_tokens"]),

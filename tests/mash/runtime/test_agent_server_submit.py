@@ -162,20 +162,20 @@ class AgentServerSubmitTests(unittest.TestCase):
         self.assertEqual(self.runtime.submissions[0]["app_id"], "app-7")
 
     def test_forwards_request_id_context_host_and_parent(self) -> None:
-        host = {"host_id": "assistant", "primary": "concierge", "subagents": ["agent-a"]}
+        host = {"host_id": "assistant", "agents": ["agent-a"], "workflows": []}
         parent = {
-            "kind": "subagent",
+            "kind": "conversation",
             "request_id": "req_1",
-            "agent_id": "concierge",
+            "agent_id": "companion",
             "session_id": "s-1",
-            "started_by": "concierge",
+            "started_by": "companion",
             "parent_request_id": "req_1",
         }
         resp = self._post(
             {
                 "message": "find papers",
                 "session_id": "s-1",
-                "request_id": "req_1-sub-0-0",
+                "request_id": "req_1-route",
                 "context": "user is in Berlin",
                 "host": host,
                 "parent": parent,
@@ -184,7 +184,7 @@ class AgentServerSubmitTests(unittest.TestCase):
 
         self.assertEqual(resp.status_code, 202)
         [submission] = self.runtime.submissions
-        self.assertEqual(submission["request_id"], "req_1-sub-0-0")
+        self.assertEqual(submission["request_id"], "req_1-route")
         self.assertEqual(submission["context"], "user is in Berlin")
         self.assertEqual(submission["host_snapshot"], host)
         self.assertEqual(submission["parent"], parent)

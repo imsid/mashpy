@@ -339,8 +339,7 @@ mash sandbox stop acme-ws                        # stop now and remove its netwo
 - Each agent process works on at most `MASH_AGENT_MAX_RUNNING` requests at
   once (default 32). The others stay `running` and wait for a slot, recovered
   requests included, so a restart doesn't start every request at once. A
-  request waiting on an answer or on its `RunSubAgents` children gives its
-  slot back. A waiting request's stream shows nothing until it starts.
+  request waiting on an answer gives its slot back. A waiting request's stream shows nothing until it starts.
 - Events wait in the `events` table. On start the host follows every event
   that was running and starts the oldest queued event of every idle session,
   so a restart loses no message. An event whose request never landed is
@@ -362,19 +361,16 @@ hour after:
 
 - requests that finished (completed, failed or cancelled) more than that many
   days ago, with their event logs, unless the session event they ran is
-  still running or a session still replays their turn;
+  still running;
 - event log rows that belong to no request, older than the window;
 - workflow runs that finished before the window, with their steps and step
   events, unless an eval experiment points at the run.
-
-A request whose turn a session still replays (no summary checkpoint after it)
-is kept with its events, since replay rebuilds the turn from them.
 
 A request that is still running is kept however old it is. A deleted
 request's trace is gone from the admin UI and the telemetry API; its session
 event keeps the response or error. The `sessions` and `events` ledger,
 conversation turns (`memory_turns`), Cortex, feedback and evals are never
-deleted, so history replay, `search_conversations` and
+deleted, so the board, `search_conversations` and
 `cortex-build` keep working. Deletes run in batches of 100 requests or runs,
 so no statement holds locks for long.
 

@@ -53,7 +53,7 @@ together for a recovered request:
 
 | Event | What the rebuild takes from it |
 |---|---|
-| `mash.context_load.end` | the system prompt as rendered; for a request the companion routed, the board position read (`board.up_to`), otherwise the trace ids of the replayed turns and the compaction |
+| `mash.context_load.end` | the system prompt as rendered, and for a request the companion routed the board position read (`board.up_to`) |
 | `invoke_agent.start` | the host, app, policy and parent, from the request metadata |
 | `chat.start`, `chat.end` | each step's assistant message, action and usage |
 | `execute_tool.end` | each tool result, the loop's own (AskUser, browser handoffs, denied calls) included |
@@ -80,11 +80,11 @@ so a rerun appends nothing twice.
 1. `start_request_trace`: reads the trace id from `invoke_agent.start` and
    appends `mash.context_load.start`.
 2. `load_request_context`: builds the system prompt with the caller's context
-   and the Cortex profile, then loads the board (a request the companion
-   routed) or the agent's own session history (compacting first if needed).
-   It appends `mash.context_load.end` with the system prompt and either the
-   board position read (`board.up_to`) or the trace ids of the replayed turns
-   and the compaction, so a recovered request builds the context it first saw.
+   and the Cortex profile, then loads the board for a request the companion
+   routed. Any other request starts from the system prompt and its message.
+   It appends `mash.context_load.end` with the system prompt and, for a routed
+   request, the board position read (`board.up_to`), so a recovered request
+   builds the context it first saw.
 3. `plan_request_step`: appends `chat.start`, calls `Agent.plan_step(...)`,
    and appends `chat.end` with the model's turn and its usage under
    `attributes`. An action whose tools need approval gets an `interaction`.
@@ -93,13 +93,10 @@ so a rerun appends nothing twice.
    concurrently in one `run_step_tool_batch`; any other call runs alone in
    `run_step_tool_call`. Each call appends `execute_tool.start` and
    `execute_tool.end`, and so does every result the loop makes itself.
-   Three tools get special handling:
+   Two tools get special handling:
    - `AskUser` becomes an interaction, and its answer the tool result.
    - `browser_handoff` brings the request's tab to the front, opens a
      `browser` interaction, and ends the handoff once it is answered.
-   - `RunSubAgents` runs under the prefix `{request_id}-sub-{loop}-{call}`.
-     The tool derives each child's id from it, so a rerun resubmits the same
-     ids and gets back the children already running.
 6. `commit_request_step`: `commit_state` calls `Agent.commit_step(...)`, which
    decides whether the request is done; then it appends `mash.step.end`. It
    clears `action` and `result_payloads` and advances `loop_index`.
@@ -117,11 +114,11 @@ companion request reads its choice back.
 
 An exception from any step ends the request with `fail_request`, whose payload
 is `classify_error(...)`: `error`, `error_type`, `error_code`, `retryable`.
-Before that, a request with no parent saves its user message as a failed turn
-with `persist_failed_turn`: no reply, and the error in its metadata. Replay
-shows it to the model in a `<failed_request>` block before the next user
-message, so "try again" refers to it. A subagent's or workflow task's failure
-saves no turn.
+Before that, the companion's request or the one it routed saves its user
+message as a failed board entry with `persist_failed_turn`: no reply, and the
+error in its metadata. The board shows it to the model in a
+`<failed_request>` block before the next user message, so "try again" refers
+to it. A workflow task's failure saves no turn.
 Planning and tool steps first retry transient errors in process with
 `retry_transient(...)` from [`../errors.py`](../errors.py).
 

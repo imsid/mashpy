@@ -300,28 +300,21 @@ AgentConfig(
     skills_enabled=True,                  # register the Skill meta-tool when skills exist
     prompt_caching_enabled=True,          # provider prompt caching
     streaming_enabled=True,               # stream tokens + emit chat.delta events
-    conversation_history_turns=3,         # earlier turns of an agent's own session replayed as text (0 = none)
     max_parallel_tools=8,                  # cap on parallel-safe tool calls run concurrently per turn
-    subagent_timeout_seconds=3600,        # RunSubAgents wait: the default and the most a call may ask for
-    compaction_token_threshold=500_000,   # summarize an own session once the last turn's context reaches this (0 = off)
+    compaction_token_threshold=500_000,   # the companion's board summary threshold (0 = off); other agents ignore it
     tool_result_context_chars=20_000,     # longer tool results are saved to a sandbox file the model reads
-    compaction_temperature=0.0,           # sampling temperature for the summary pass
+    compaction_temperature=0.0,           # sampling temperature for the board summary
     provider_options={},                  # sent with every model call, provider-specific (e.g. {"thinking_level": "low"} on Gemini)
     extra={},                             # free-form dict for provider/app-specific options
 )
 ```
 
-A request in an agent's own session (a direct request, not one the companion
-routed) replays the text of the session's last `conversation_history_turns`
-turns: each user message and reply. Tool calls and results are not replayed.
-A request the companion routed reads the conversation's board instead (see
-The board). Each turn
+An agent keeps no history of its own. A request the companion routed reads
+the conversation's board (see The board). Any other request, such as a
+workflow step, starts from the system prompt and the message. Each turn
 records `context_tokens`, the context its last model call read and wrote
-(all input, cached included, plus output, as the provider reports it);
-once the latest turn's reaches `compaction_token_threshold`, every turn since
-the last summary is summarized before the next request, and replay starts
-from that summary. Lower the threshold for a model with a small context
-window.
+(all input, cached included, plus output, as the provider reports it). Only
+the companion compacts, and it compacts the board.
 
 A tool result longer than `tool_result_context_chars` is saved whole to
 `tool-results/<trace_id>/<tool_call_id>.txt` in the agent's sandbox folder.
@@ -427,7 +420,7 @@ Tool calls a model emits together in one turn run concurrently by default, on
 both the in-process loop and the durable runtime. A tool opts out by setting
 `parallel_safe = False` (the default is `True`), which makes it run alone as a
 barrier — nothing in the turn runs concurrently with it. Approval-gated tools,
-`AskUser`, and `RunSubAgents` are always serialized. Calls run in order, with
+and `AskUser` are always serialized. Calls run in order, with
 each maximal run of consecutive parallel-safe calls dispatched together (capped
 by `max_parallel_tools`); on the durable runtime that run executes as one atomic
 step. A failing tool is captured as an error result and never aborts the other
@@ -700,8 +693,7 @@ Tool calls, tool results and thinking stay in each request's event log.
 
 A routed request reads the board at context load: the latest summary entry
 and every entry after it, in full, each headed `[entry N · author]`. There is
-no turn window, so `conversation_history_turns` does not apply. The context
-load records the position it read, and a recovered request rebuilds from that
+no turn window. The context load records the position it read, and a recovered request rebuilds from that
 position. A routed request also gets two tools over its own session, neither
 taking a session id:
 
@@ -719,10 +711,6 @@ the board.
 
 The routed agent's reply, approvals and questions reach the app on the event
 as the request runs, with no model call in between.
-
-`RunSubAgents` stays in `mash.tools.subagent` but no agent gets it: it ran
-child requests in sessions of their own, and a child that asks the user waits
-on its own request.
 
 `companion` picks its provider like masher's agents;
 `COMPANION_AGENT_<PROVIDER>_MODEL` overrides the classifier's model. On Gemini
@@ -1133,12 +1121,10 @@ them. `mash policy rm` deletes both with the policy.
 Each process (the host and every agent process) holds at most
 `MASH_DB_POOL_MAX_SIZE` Postgres connections (default 10). Each agent process
 works on at most `MASH_AGENT_MAX_RUNNING` requests at once (default 32); the
-rest wait for a slot, and a request waiting on the user or on its children
-holds none. Nothing is deleted
+rest wait for a slot, and a request waiting on the user holds none. Nothing is deleted
 until `MASH_RETENTION_DAYS` is set; then the host deletes, every hour,
 finished requests with their event logs and finished workflow runs older
-than that, skipping a request whose session event is still running or whose
-turn a session still replays (replay rebuilds turns from their events). The
+than that, skipping a request whose session event is still running. The
 sessions and events ledger, conversation turns, Cortex, feedback and evals
 are kept.
 

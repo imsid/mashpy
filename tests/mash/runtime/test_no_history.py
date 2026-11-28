@@ -1,8 +1,7 @@
-"""History: how a request sees its session's earlier turns.
+"""A request outside a conversation keeps no history.
 
-- the text of the last ``conversation_history_turns`` turns: each user message
-  and reply
-- compaction at a context size summarizes every turn since the last checkpoint
+It starts from its system prompt and message, whatever its session holds, its
+session never compacts, and a recovered request rebuilds the same context.
 """
 
 from __future__ import annotations
@@ -162,103 +161,37 @@ class ReplayTestCase(unittest.IsolatedAsyncioTestCase):
         self.fail("the request never ended")
 
 
-class HistoryTests(ReplayTestCase):
-    async def test_a_later_request_sees_the_earlier_messages_and_replies(self) -> None:
+class NoHistoryTests(ReplayTestCase):
+    async def test_a_later_request_sees_only_its_own_message(self) -> None:
         provider = _Provider()
         runtime = await self._runtime(_Spec(provider))
         await self._ask(runtime, "small")
         await self._ask(runtime, "next")
 
-        # The earlier turn's tool call and result are not replayed.
         self.assertEqual(
             [(m.role, m.content[0].data.get("text")) for m in provider.requests[2].messages],
-            [("user", "small"), ("assistant", "answered"), ("user", "next")],
+            [("user", "next")],
         )
 
-    async def test_a_request_replays_only_the_last_turns(self) -> None:
-        provider = _Provider()
-        runtime = await self._runtime(_Spec(provider, conversation_history_turns=2))
-        for message in ("one", "two", "three", "four"):
-            await self._ask(runtime, message)
-
-        self.assertEqual(
-            [m.content[0].data.get("text") for m in provider.requests[6].messages],
-            ["two", "answered", "three", "answered", "four"],
-        )
-
-    async def test_zero_history_turns_shows_no_history(self) -> None:
-        provider = _Provider()
-        runtime = await self._runtime(_Spec(provider, conversation_history_turns=0))
+    async def test_a_session_past_the_threshold_does_not_compact(self) -> None:
+        provider = _Provider(usage=600)
+        runtime = await self._runtime(_Spec(provider, compaction_token_threshold=100))
         await self._ask(runtime, "small")
         await self._ask(runtime, "next")
 
+        self.assertEqual(provider.summaries, [])
         self.assertEqual(_shape(provider.requests[2]), [("user", ["text"])])
 
-
-class CompactionTests(ReplayTestCase):
-    async def test_a_session_compacts_once_its_context_reaches_the_threshold(self) -> None:
-        provider = _Provider(usage=600)
-        runtime = await self._runtime(_Spec(provider, compaction_token_threshold=500))
-        first = await self._ask(runtime, "small")
-        self.assertEqual(first.payload["context_tokens"], 601)
-
-        second = await self._ask(runtime, "next")
-
-        [summary_input] = provider.summaries
-        self.assertEqual(summary_input.count("User: small\nAssistant: answered"), 1)
-        self.assertNotIn("fetch", summary_input)
-        self.assertEqual(second.payload["compaction_summary_text"], "the summary")
-        # The request replays the summary in place of the first turn.
-        self.assertEqual(
-            [(m.role, m.content[0].data.get("text")) for m in provider.requests[2].messages],
-            [("assistant", "the summary"), ("user", "next")],
-        )
-        turns = await self.memory_store.get_turns("s-1", "replay-app")
-        checkpoint = next(t for t in turns if t["metadata"].get("type") == "summary_checkpoint")
-        self.assertEqual(checkpoint["metadata"]["turn_ids"], [first.trace_id])
-        self.assertEqual(checkpoint["context_tokens"], 0)
-
-    async def test_the_provider_context_size_decides_when_cached_input_is_left_out(self) -> None:
-        # Like Anthropic: few uncached input tokens, a large cached context.
-        provider = _Provider(usage=10, context=900)
-        runtime = await self._runtime(_Spec(provider, compaction_token_threshold=500))
-        first = await self._ask(runtime, "small")
-        self.assertEqual(first.payload["context_tokens"], 900)
-        chat_end = next(
-            e
-            for e in await self.runtime_store.list_request_events(first.request_id)
-            if e.event_type == RuntimeEventType.CHAT_END.value
-        )
-        self.assertEqual(chat_end.payload["context_tokens"], 900)
-
-        await self._ask(runtime, "next")
-        self.assertEqual(len(provider.summaries), 1)
-
-    async def test_compaction_summarizes_turns_older_than_the_history(self) -> None:
-        provider = _Provider()
-        runtime = await self._runtime(_Spec(provider, conversation_history_turns=1))
-        first = await self._ask(runtime, "small")
-        second = await self._ask(runtime, "next")
-
-        await runtime.compact_session("s-1")
-
-        [summary_input] = provider.summaries
-        self.assertIn("User: small", summary_input)
-        self.assertIn("User: next", summary_input)
-        turns = await self.memory_store.get_turns("s-1", "replay-app")
-        checkpoint = next(t for t in turns if t["metadata"].get("type") == "summary_checkpoint")
-        self.assertEqual(checkpoint["metadata"]["turn_ids"], [first.trace_id, second.trace_id])
-
-    async def test_a_threshold_of_zero_never_compacts(self) -> None:
-        provider = _Provider(usage=600)
-        runtime = await self._runtime(_Spec(provider, compaction_token_threshold=0))
+    async def test_only_the_companion_compacts(self) -> None:
+        runtime = await self._runtime(_Spec(_Provider()))
         await self._ask(runtime, "small")
-        await self._ask(runtime, "next")
-        self.assertEqual(provider.summaries, [])
+
+        with self.assertRaisesRegex(ValueError, "only the companion"):
+            await runtime.compact_session(session_id="s-1")
 
 
-class RebuildWithHistoryTests(ReplayTestCase):
-    async def test_a_recovered_request_rebuilds_the_history_it_loaded(self) -> None:
+class RebuildTests(ReplayTestCase):
+    async def test_a_recovered_request_rebuilds_the_context_it_loaded(self) -> None:
         provider = _Provider()
         runtime = await self._runtime(_Spec(provider))
         await self._ask(runtime, "small")
@@ -273,11 +206,6 @@ class RebuildWithHistoryTests(ReplayTestCase):
 
         with patch.object(loop_module, "load_request_context", _load):
             second = await self._ask(runtime, "next")
-        # A turn saved after the load does not change what a recovery replays.
-        await self.memory_store.append_entry(
-            trace_id="later", session_id="s-1", agent_id="replay-app",
-            user_message="later", agent_response="later", signals={}, context_tokens=0,
-        )
 
         events = await self.runtime_store.list_request_events(second.request_id)
         load_end = next(
@@ -295,7 +223,7 @@ class RebuildWithHistoryTests(ReplayTestCase):
             events=[e for e in events if e.event_id <= load_end.event_id],
         )
         self.assertEqual(rebuilt, loaded[0])
-        self.assertEqual(len(load_end.payload["history"]), 1)
+        self.assertEqual(set(load_end.payload), {"status", "system_prompt"})
 
 
 if __name__ == "__main__":

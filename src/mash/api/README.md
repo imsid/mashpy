@@ -24,7 +24,7 @@ This README lists the exposed routes, the common request/response conventions, a
 - The OpenAPI schema and Swagger UI sit under `/api/v1`, so they need the key too.
 - A request body under `/api/v1`, or to `POST /admin/session`, may be at most 4 MiB (`MAX_API_BODY_BYTES` in `middleware.py`). FastAPI reads a body before it checks the key, so `BodyLimitMiddleware` answers a larger one with `413 BODY_TOO_LARGE` first: at once when `Content-Length` says so, otherwise once the body passes the cap.
 - Serving `/admin` sets no cookie. The SPA asks for the key when the API answers `401` and posts it to `POST /admin/session` as `{"api_key": "..."}`. A wrong key is `401 UNAUTHORIZED`; the right one sets the `mash_api_key` cookie (`HttpOnly`, `SameSite=Strict`, `Path=/api/v1`, and `Secure` over HTTPS). With no key configured it answers `200` and sets nothing.
-- `/h2a/*` and `/sandbox/*` are the relays agent processes use for the companion's routed requests and workflow runs, `RunSubAgents` children, and the sandbox tools. They do not use the API key: each call carries the caller's agent token, derived from `MASH_HOST_SECRET` and the agent id. Without a host secret they return `503 H2A_UNAVAILABLE` and `503 SANDBOX_UNAVAILABLE`.
+- `/h2a/*` and `/sandbox/*` are the relays agent processes use for the companion's routed requests and workflow runs, and the sandbox tools. They do not use the API key: each call carries the caller's agent token, derived from `MASH_HOST_SECRET` and the agent id. Without a host secret they return `503 H2A_UNAVAILABLE` and `503 SANDBOX_UNAVAILABLE`.
 - `/s/<link token>/*` are links into a policy's sandbox (see Sandbox Links). They do not use the API key: the link token names the policy and only the host can make one.
 - `/browser/*` is the relay agent processes use for the browser tools, with the agent token like `/sandbox/*`. `/s/<view token>/browser/*` are live views of a policy's browser during a sign-in (see Browser Live Views); the view token names the policy and the request, and lapses when the interaction closes or the token expires; a view connected then is closed.
 
@@ -32,26 +32,15 @@ This README lists the exposed routes, the common request/response conventions, a
 
 Raw H2A (no `{data}` envelope), so an agent process calls it with a plain `AgentClient` at `{host}/h2a`.
 
-The companion's process starts the request it routes a message to here, and starts and reads the workflow runs it routes to. A `RunSubAgents` call starts, follows, answers and cancels its children here.
+The companion's process starts the request it routes a message to here, and starts and reads the workflow runs it routes to.
 
 `POST /h2a/agent/{agent_id}/request`
-- Body: an H2A request (section 6.1 of the RFC) with `parent.kind` `conversation` or `subagent` and the request's `host` snapshot. The companion sends a `conversation` request for each agent route; a `RunSubAgents` call sends a `subagent` request per item.
+- Body: an H2A request (section 6.1 of the RFC) with `parent.kind` `conversation` and the request's `host` snapshot. The companion sends one for each agent route.
 - `agent_id` must be one of the `agents` in the host snapshot stored with the parent request; a parent without a host has no targets.
 - A `conversation` request comes only from the companion, and its `session_id` must be the parent request's session: the conversation whose board it reads.
-- For a `subagent` request, `session_id` is the child's own request id for a new session. Any other session must have no requests yet, or only requests of `agent_id` whose turns name `parent.session_id` as their caller's session.
-- `401 UNAUTHORIZED` for a token that matches no agent; `403 FORBIDDEN` when the caller is not `parent.agent_id`, `agent_id` is not in the host, or the session is not one the child may continue.
-- The child gets the parent request's `app_id`, `policy_id` and policy snapshot; a body that names other values gets `403 FORBIDDEN`.
+- `401 UNAUTHORIZED` for a token that matches no agent; `403 FORBIDDEN` when the caller is not the companion or not `parent.agent_id`, `agent_id` is not in the host, or the session is not the parent's.
+- The routed request gets the parent request's `app_id`, `policy_id` and policy snapshot; a body that names other values gets `403 FORBIDDEN`.
 - Forwards to the agent's client and returns `202` with the accepted payload.
-
-`GET /h2a/agent/{agent_id}/request/{request_id}`
-- Streams the child request's events as SSE. Only the agent that submitted it (its `parent.agent_id`) may stream it; others get `403`.
-- Each frame's `id:` is the child's event seq; `?after=<seq>` starts after that event, so a caller whose stream broke reads on from where it was.
-
-`POST /h2a/agent/{agent_id}/request/{request_id}/cancel`
-- Cancels the child through its agent's client. Only the agent that submitted it may cancel it; others get `403`, and an unknown request `404`.
-
-`POST /h2a/agent/{agent_id}/request/{request_id}/interaction`
-- Body: `{interaction_id, response}`. Answers one of the child's interactions. Only the agent that submitted the child may answer it; others get `403`, and an unknown request `404`. `400 INVALID_RESPONSE` for an answer the schema does not allow, `409 INTERACTION_CLOSED` once the interaction has an answer.
 
 `POST /h2a/workflow/{workflow_id}/run`
 - Body: `{parent: {request_id}, input, dedup_key?}`. Sent by the companion, with its token, for a workflow route; its dedup key is `{request_id}-route`.
@@ -382,8 +371,7 @@ Requests start only from a session's queue. These routes read them.
 
 `GET /api/v1/agent/{agent_id}/request/{request_id}/events`
 - Server-Sent Events stream for one request, the same frames as an event's
-  stream. Use it for one request on its own: the routed request, or a
-  `RunSubAgents` child.
+  stream. Use it for one request on its own, such as the routed request.
 - Query params:
   - `after` (optional, default `0`): the `id` of the last frame the reader
     has.
@@ -427,16 +415,16 @@ Requests start only from a session's queue. These routes read them.
   - `session_id`
 - Returns `agent_id`, `session_id`, `model`, `max_steps`,
   `context_tokens` (the latest turn's context: the input and output tokens of
-  its last model call; the session compacts once it reaches the agent's
-  `compaction_token_threshold`; for `companion`, the board's size, which it
-  compacts at its own threshold), and
-  what the session's requests spent with the child runs they started: `total_tokens` (input plus output),
+  its last model call; for `companion`, the board's size, which it compacts
+  at its `compaction_token_threshold`), and
+  what the session's requests spent, the requests they routed included: `total_tokens` (input plus output),
   `cache_read_tokens`, `cache_write_tokens`, and `usage`:
-  `{ request_count, subagent_count, input_tokens, output_tokens, total_tokens,
+  `{ request_count, routed_count, input_tokens, output_tokens, total_tokens,
   cache_read_tokens, cache_write_tokens, agents }`. `agents` has a row per
-  agent, `{ agent_id, models, request_count, subagent_count, input_tokens,
+  agent, `{ agent_id, models, request_count, routed_count, input_tokens,
   output_tokens, cache_read_tokens, cache_write_tokens }`; agents the
-  session's own requests ran come first, then subagents by tokens.
+  session's own requests ran come first, then the agents they routed to, by
+  tokens.
 
 `GET /api/v1/agent/{agent_id}/sessions/{session_id}/requests`
 - Lists the session's requests from every agent in it, newest first, read from
@@ -474,7 +462,8 @@ Requests start only from a session's queue. These routes read them.
   - `turns[*].signals` contains the persisted per-turn values and may be `{}`.
 
 `POST /api/v1/agent/{agent_id}/sessions/{session_id}/compact`
-- Compacts a session and resets token accounting if requested.
+- Writes the conversation's board summary. Only `companion` compacts; any
+  other agent returns `400 INVALID_REQUEST`, since it keeps no history.
 - Path params:
   - `agent_id`
   - `session_id`
@@ -825,14 +814,13 @@ messages, which can quote inputs; without it a failed span keeps its
 `GET /api/v1/telemetry/trace/analysis`
 - Returns the trace's OpenTelemetry projection and the latency analysis built
   on it. The projection is the same spans and log records the OTLP exporter
-  sends, with `RunSubAgents` children nested under the call that started them,
-  and spans still open while the request runs.
+  sends, and spans still open while the request runs.
 - Query params:
   - `agent_id` required
   - `session_id` required
   - `trace_id` required
 - Returns:
-  - `analysis`: timing breakdown, tool stats, step breakdown, slowest operations, the traces of the children it ran
+  - `analysis`: timing breakdown, tool stats, step breakdown, slowest operations
   - `projection`: `{ trace_id, resource, semconv_version, root, span_count, log_count }`;
     `root` is the `invoke_agent` span, each span with `span_id`, `name`
     (`chat <model>`, `execute_tool <tool>`, `mash.step <n>`), `kind`, `start_time`,
@@ -863,7 +851,7 @@ messages, which can quote inputs; without it a failed span keeps its
 - `401 UNAUTHORIZED`: missing or wrong API key
 - `404 AGENT_NOT_FOUND`: unknown `agent_id`
 - `503 AGENT_UNAVAILABLE`: the agent's server could not be reached, for example because its process is restarting
-- `409 AGENT_DISABLED`: a `RunSubAgents` child or workflow step for a disabled agent
+- `409 AGENT_DISABLED`: a routed request or workflow step for a disabled agent
 - `409 AGENT_IN_USE`: disabling an agent a host or workflow names
 - `503 SESSIONS_UNAVAILABLE`: session reads for an agent that overrides `build_memory_store()`; the host reads sessions from the pool's shared memory store only
 - `400 INVALID_REQUEST`: blank required path/body values after trimming

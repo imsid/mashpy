@@ -2,7 +2,7 @@
 
 The exporter runs in the host process. It tails ``runtime_event_log`` by
 ``event_id`` and, when a request's ``invoke_agent.end`` is stored, projects
-the request (its RunSubAgents children nested) and hands the ended spans to a
+the request and hands the ended spans to a
 ``BatchSpanProcessor`` and the log records to a ``BatchLogRecordProcessor``.
 Its position is kept in ``otel_export_cursor``, so a restart picks up where
 it stopped. On its first run there is no position yet, and it starts at the
@@ -25,11 +25,9 @@ import asyncio
 import json
 import logging
 import os
-from typing import Any, Iterable
+from typing import Any
 
-from ..runtime.events.types import RuntimeEventType
 from . import semconv
-from .loading import load_request_tree
 from .projection import (
     KIND_CLIENT,
     STATUS_ERROR,
@@ -206,9 +204,9 @@ class OtlpExporter:
             if end.request_id and not (
                 end.workflow_run_id and self._workflow_store is not None
             ):
-                events, children = await load_request_tree(self._store, end.request_id)
-                if events and not _is_child(events):
-                    self.export_projection(project_request(events, children=children))
+                events = await self._store.list_request_events(end.request_id)
+                if events:
+                    self.export_projection(project_request(events))
                     exported += 1
         if ends:
             await self._store.set_export_cursor(REQUESTS_CURSOR, ends[-1].event_id)
@@ -382,13 +380,6 @@ class OtlpExporter:
         return ReadWriteLogRecord(
             api_record, resource=resource, instrumentation_scope=self._scope
         )
-
-
-def _is_child(events: Iterable[Any]) -> bool:
-    for event in events:
-        if event.event_type == RuntimeEventType.INVOKE_AGENT_START.value:
-            return bool((event.payload or {}).get("parent_request_id"))
-    return False
 
 
 def _package_version() -> str:

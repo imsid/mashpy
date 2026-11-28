@@ -37,9 +37,9 @@ harness and observability underneath.
 
 Mash deployments are a pool of agents plus the host compositions defined
 over them. A host names a set of agents and workflows. Every request to a host
-runs on the built-in companion, which routes each message to the right agents
-or workflow, continues an agent's earlier session on a follow-up, and writes
-the answer, all inside the runtime. A host can be composed from those agents in code at build
+runs on the built-in companion, which classifies each message and routes it
+to one agent or workflow, all inside the runtime. Every agent it routes to in
+a conversation reads the same board: the conversation's entries so far. A host can be composed from those agents in code at build
 time, or at runtime over the API/CLI. This allows hosts to be [dynamic in their
 composition](building-dynamic-hosts-apis.md) without requiring a deploy.
 
@@ -74,8 +74,8 @@ input from the CLI, the API, or a scheduled workflow, and producing a response
 and optional structured output when it completes. The whole thing is resumable
 and replayable across restarts, and traced. A request reaches an agent
 as a workflow's agent step, or from the companion, which runs every event
-posted to a host, routes it to one or more agents and relays their
-approvals and questions to the user. The code the model writes leaves the request for
+posted to a host and routes it to one agent, whose answer, approvals and
+questions go to the user on the event's stream. The code the model writes leaves the request for
 the sandbox of the policy it runs under, and the browser tools drive that
 policy's browser. Remote tools call the MCP servers the agent connects to. The diagram
 below maps that shape, and the rest of this section walks through its parts.
@@ -94,8 +94,8 @@ below maps that shape, and the rest of this section walks through its parts.
 │      │           │            │  (events)   │            │           │      │
 │      └───────────┘            └─────────────┘            └───────────┘      │
 │            │                         ▲                         │            │
-│            │   approvals, questions  │ RunSubAgents: one or    │            │
-│            │   and answers go back   │ more subagents          │            │
+│            │   approvals, questions  │ classifier: routes to   │            │
+│            │   and answers go back   │ one agent per message   │            │
 │            │           ┌─────────────┼─────────────┐           │            │
 │            │           ▼             ▼             ▼           │            │
 │            │      ┌─────────┐   ┌─────────┐   ┌─────────┐      │            │
@@ -163,17 +163,15 @@ static context without any provider-specific code from the developer.
 
 **Compaction**
 
-Long-running sessions accumulate token cost as conversation history grows. Mash
-handles this with automatic conversation compaction: when the latest turn's
-context (all input of its last model call, cached included, plus output)
-crosses a
-configurable threshold, the runtime summarizes earlier turns, tool calls
-included, into a summary checkpoint using the agent's own LLM. Future requests
-load the summary instead of the full history, keeping context size bounded
-without losing key decisions, constraints, user preferences, or the agent
-sessions the user may come back to. The threshold is
-`compaction_token_threshold` in `AgentConfig`, 500,000 tokens by default; 0
-turns compaction off.
+Long-running conversations accumulate token cost as the board grows. The
+companion compacts it: when the board's size since its last summary (each
+entry's context size, as the provider reports it) crosses its
+`compaction_token_threshold`, 100,000 tokens, it writes one summary entry with
+its own model before it routes the next message. Routed requests then read
+the summary and the entries after it, keeping context size bounded without
+losing key decisions, constraints, user preferences, or the names and ids the
+user may come back to. Other agents keep no history of their own: a request
+outside a conversation starts from its system prompt and message.
 
 **Tools**
 
@@ -182,7 +180,7 @@ Mash ships with runtime tools that are available to every agent out of the box:
 - **run_code**, **sandbox_put**, **sandbox_get**: run Python, JavaScript or shell code in the sandbox of the request's policy when the host has sandboxes and the policy allows it; the two file tools copy files in and out of folders the spec declares, and exist only when it declares some
 - **browser_navigate**, **browser_snapshot**, **browser_click** and the rest of Playwright MCP's page tools, plus **browser_save**, **browser_upload** and **browser_handoff**: drive the browser of the request's policy, on the sites the spec lists with `browser_sites()` and the policy allows, and exist only for a spec that lists some
 - **AskUserTool**: pause execution to ask the user a question
-- **RunSubAgents**: the companion's routing tool; run one or more requests at the same time on the host's agents, each in a session of its own, and return their results in order
+- **read_board**, **search_board**: a routed request's view of its conversation's board, by entry number or by keyword
 - **search_conversations**: search stored conversation turns and return ranked previews
 - **get_full_turn_message**: expand search results into full turn text
 
@@ -216,7 +214,7 @@ main tables:
 |---|---|---|
 | `runtime_event_log` | runtime | Append-only, ordered event stream for every request. The runtime replays from it across restarts, and trace analysis and the telemetry views are computed from it. |
 | `runtime_feedback` | runtime | Notes submitted through `/feedback`, read back through the feedback API. |
-| `memory_turns` | memory | One row per turn (user message, agent response, running token total). The replayable turns are the conversation history context loading feeds into a request; workflow turns are stored here too but excluded from replay. |
+| `memory_turns` | memory | One row per turn (user message, agent response, its context size). A conversation's turns, numbered by `seq`, are its board, which a routed request reads at context load; workflow turns are stored here too. |
 | `memory_signals` | memory | Named signals emitted on a turn, stored as values keyed to that turn. |
 | `workflow_runs`, `workflow_steps`, `workflow_step_events` | workflow | One row per workflow run, per-step input/output snapshots, and the append-only step lifecycle audit behind durable resume and the step audit trail. |
 
@@ -441,15 +439,14 @@ The projection models the full request lifecycle:
 ```
 invoke_agent assistant
 ├── mash.cold_start              (accepted → context load starts)
-├── mash.context_load            (history and summary loaded)
+├── mash.context_load            (the board loaded, for a routed request)
 ├── mash.step 0
 │   ├── chat claude-sonnet-4-6   (model call, with token usage)
 │   ├── execute_tool run_code    (200ms)
 │   └── execute_tool read_file   (150ms)
 ├── mash.step 1
 │   ├── chat claude-sonnet-4-6
-│   └── execute_tool RunSubAgents
-│       └── invoke_agent research   (3.2s, the child in this trace)
+│   └── execute_tool search_board   (40ms)
 └── mash.step 2
     └── chat claude-sonnet-4-6   (final response)
 ```
@@ -457,15 +454,17 @@ invoke_agent assistant
 The trace analysis computed from these spans includes:
 
 - **Timing breakdown**: total duration, cold start, context load, model calls,
-  tool execution, child requests, and idle time, each with absolute and
+  tool execution, and idle time, each with absolute and
   percentage values
 - **Per-tool stats**: call count, total/avg/max/min latency, error count,
   sorted by total time so the most expensive tool surfaces first
 - **Per-step breakdown**: model call, tool, and overhead time for each agent loop
   iteration
 - **Slowest operations**: top 10 spans ranked by duration
-- **Child traces**: each `RunSubAgents` child is nested under the call that
-  started it and analyzed on its own
+
+The companion's request and the request it routed are separate traces, each
+with its own `invoke_agent` root; the routed request's `parent_request_id`
+links them.
 
 ### Telemetry API
 
@@ -621,7 +620,6 @@ Default slash commands inside the REPL:
 /resume     # Pick an earlier session and go on in it
 /agents     # The host's agents
 /tools      # Their tools and skills
-/subagent   # The last request's children, or one child's steps
 /retry      # Send the last message again as a new event
 /trace [N]  # Show trace analysis for recent traces
 /workflow   # List, run, and inspect workflows (bare /workflow lists)

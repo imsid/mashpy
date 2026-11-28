@@ -107,7 +107,7 @@ Host management
 
 Agent processes
 
-- `agent serve --agent ID [options]`: serve one agent of the pool behind its own `AgentServer`. The host runs this for every agent; you rarely run it by hand. The pool is imported but not started; the companion's `RunSubAgents` and `RunWorkflow` calls go to the host's `/h2a` relay.
+- `agent serve --agent ID [options]`: serve one agent of the pool behind its own `AgentServer`. The host runs this for every agent; you rarely run it by hand. The pool is imported but not started; the companion's routed requests and workflow runs go to the host's `/h2a` relay.
 - `--host-app module:attribute` or `MASH_HOST_APP`: the same host target the host runs.
 - `--host`: bind host. Defaults to `127.0.0.1` or `MASH_AGENT_BIND_HOST`.
 - `--port`: bind port. Defaults to `9000` or `MASH_AGENT_PORT`.
@@ -159,8 +159,6 @@ Session
 
 Requests
 
-- `/subagent`: list the children of the last request that started any, with each one's agent, status, tools, tokens, time and what it was asked. `↺` marks a child that continued an earlier session.
-- `/subagent <n>`: show child `n`: what it was asked, then its model steps, tool calls and own answer, read again from its stream. A child still running is followed to its end; Ctrl-C stops reading.
 - `/retry`: send the last message again as a new event and follow it.
 - `/trace [N]`: show trace analysis for the N most recent traces (default 1). Renders timing breakdown, tool stats, and slowest operations for each trace.
 
@@ -191,12 +189,9 @@ below the last finished line: the rows of the running request, the input, and
 the status bar. Finished output is printed above them with `rich` and scrolls
 like any other terminal output.
 
-- The live rows show the running request: its phase or current tool, elapsed
-  time and tokens. Under a `RunSubAgents` call there is one row per child, all
-  followed at the same time. Queued messages are listed below.
-- Each finished tool call prints one line, such as `✓ search(q=x) 2.5s`. A
-  `RunSubAgents` call prints `Asking 2 agents: energy, review` and then one
-  line per child as it ends, with its tool count, tokens and time.
+- The live row shows the running request: its phase or current tool, elapsed
+  time and tokens. Queued messages are listed below.
+- Each finished tool call prints one line, such as `✓ search(q=x) 2.5s`.
 - The answer prints as markdown, one finished block at a time while it
   streams, and once in total. The block still being written is drawn above
   the live rows as it will print, and moves into the scrollback in place
@@ -210,14 +205,14 @@ like any other terminal output.
 - Ctrl-C clears the input when it has text. With an empty input it cancels
   the running request. At an idle prompt, a second Ctrl-C within two seconds
   leaves the REPL, as does Ctrl-D. Esc also cancels the running request.
-  Cancelling cancels its event, and with it the request's children.
+  Cancelling cancels its event, and with it the request the companion routed
+  the message to.
 - Ctrl-O switches between the default level and the detail level. The detail
-  level adds a line per model step (action, tokens, time), each child's own
-  tool calls prefixed with its agent id, and a totals line when a request
-  ends.
+  level adds a line per model step (action, tokens, time), tool results, and
+  a totals line when a request ends.
 - Ctrl-L clears the screen.
-- The status bar shows the host, the session's tokens (its subagent runs
-  included), and the keys that apply.
+- The status bar shows the host, the session's tokens (the requests the
+  companion routed included), and the keys that apply.
 
 When stdin is a pipe or a file, the REPL reads one message or command per
 line and runs each to its end before reading the next. Nothing is live in
@@ -286,7 +281,7 @@ slow or unreachable.
 - `app.py`: `App`, the top-level parser, command dispatch, and command execution. `__main__.py` runs it with `python -m mash.cli`.
 - `oneshot.py`: `mash run`: one event, its answer on stdout, an exit status.
 - `client.py`: HTTP client used to talk to hosted Mash agents.
-- `session.py`: the REPL loop. It owns the input, posts each message as an event, follows the running event's stream and its children as asyncio tasks, shows the queued ones, and asks interactions.
+- `session.py`: the REPL loop. It owns the input, posts each message as an event, follows the running event's stream as an asyncio task, shows the queued ones, and asks interactions.
 - `views.py`: the state of one request and `reduce`, which applies a stream event to it and returns the output that event finished. It prints nothing.
 - `render.py`: the theme, the lines printed for finished output, and the live rows and status bar.
 - `ask.py`: the menu that answers an interaction and picks a session.

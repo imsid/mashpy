@@ -8,7 +8,6 @@ import unittest
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from conftest import build_test_stores
 from mash.core.llm import LLMProvider
 from mash.core.llm.types import LLMContentBlock, LLMResponse, LLMTokenUsage
 from mash.memory.failed_turns import failed_turn_metadata, format_failed_request
@@ -175,72 +174,6 @@ class FailedTurnReplayTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await runtime.store.count_app_turns("app-1"), 2)
                 finally:
                     await pool.close()
-
-
-class _SummaryLLM(LLMProvider):
-    def __init__(self) -> None:
-        self.seen: list[str] = []
-
-    @property
-    def model(self) -> str:
-        return "summary"
-
-    async def send(self, request):
-        self.seen.append(
-            "".join(
-                str(block.data.get("text", ""))
-                for message in request.messages
-                for block in message.content
-            )
-        )
-        return _text_response("the summary")
-
-    def set_event_logger(self, logger, agent_id: str) -> None:
-        del logger, agent_id
-
-
-class FailedTurnCompactionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_compaction_reads_the_failed_turn_as_replay_shows_it(self) -> None:
-        from types import SimpleNamespace
-
-        from mash.core.config import AgentConfig
-        from mash.runtime import context as context_helpers
-
-        runtime_store, store = build_test_stores()
-        await store.append_entry(
-            trace_id="t0", session_id="s", agent_id="a", user_message="asked",
-            agent_response="answered", signals={}, context_tokens=0,
-        )
-        failed_metadata = failed_turn_metadata({"error_code": "timeout", "error": "boom"})
-        await store.append_entry(
-            trace_id="t1", session_id="s", agent_id="a", user_message="failed ask",
-            agent_response="", signals={}, context_tokens=0, metadata=failed_metadata,
-        )
-        llm = _SummaryLLM()
-        runtime = SimpleNamespace(
-            agent_id="a",
-            session_id="s",
-            store=store,
-            runtime_store=runtime_store,
-            agent=SimpleNamespace(
-                llm=llm,
-                config=AgentConfig(agent_id="a", system_prompt="x"),
-            ),
-        )
-
-        _, trace_id = await context_helpers.compact_session(runtime, "s")
-
-        # The failed request goes in as the block replay puts before the next
-        # message, so the summary can say what is left to retry.
-        self.assertEqual(
-            llm.seen,
-            [
-                "User: asked\nAssistant: answered\nUser: "
-                + format_failed_request("failed ask", failed_metadata)
-            ],
-        )
-        [checkpoint] = [t for t in await store.get_turns("s", "a") if t["trace_id"] == trace_id]
-        self.assertEqual(checkpoint["metadata"]["turn_ids"], ["t0", "t1"])
 
 
 class FailedTurnScopeTests(unittest.IsolatedAsyncioTestCase):

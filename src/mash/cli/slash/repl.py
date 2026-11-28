@@ -19,7 +19,7 @@ KEYS = (
     ("/", "Open the command menu"),
     ("Ctrl-C", "Clear the input, then cancel the request, then (twice) leave"),
     ("Esc", "Cancel the running request"),
-    ("Ctrl-O", "Show or hide model steps and subagent tool calls"),
+    ("Ctrl-O", "Show or hide model steps and tool results"),
     ("Ctrl-L", "Clear the screen"),
     ("Ctrl-D", "Leave"),
 )

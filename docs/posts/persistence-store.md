@@ -62,7 +62,7 @@ The memory store records what the conversation established. It owns three tables
 
 **`memory_turns`** — one row per completed request. Written by `persist_completed_turn` at the end of the workflow, after the agent loop reaches a terminal state. Each row holds the user message, the final agent response, aggregate token usage, and the `trace_id`, which connects the turn back to its full event trail in `runtime_event_log`.
 
-Workflow task turns set `replayable=False` so they're excluded when the runtime replays history into the next request's context.
+A conversation's turns, numbered by `seq` within the session, are its board: the next request the companion routes reads the latest summary and every entry after it. Workflow task turns carry their workflow, run and step ids.
 
 **`memory_signals`** — per-turn structured values collected at completion: token counts, tool activity, whether any tools fired. Each signal is a `(trace_id, signal_name)` key/value pair. Signal queries let you scan sessions without parsing transcripts.
 

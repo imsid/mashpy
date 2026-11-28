@@ -8,7 +8,6 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Query, Request
 
-from mash.otel.loading import load_request_tree
 from mash.otel.projection import project_request, serialize_projection
 from mash.runtime.events import analyze_projection, serialize_runtime_event
 from mash.runtime.events.types import RuntimeEvent
@@ -154,7 +153,7 @@ def build_telemetry_router() -> APIRouter:
             )
 
         # With a session but no agent, list a session's traces across the pool
-        # (RunSubAgents children / cross-agent workflow tasks). Use any agent's shared store.
+        # (routed requests / cross-agent workflow tasks). Use any agent's shared store.
         if resolved_agent_id is not None:
             store = get_runtime_store(request, resolved_agent_id)
         else:
@@ -354,18 +353,17 @@ def build_telemetry_router() -> APIRouter:
     ) -> dict[str, Any]:
         """A trace's OpenTelemetry projection and the analysis built on it.
 
-        The projection is the same spans and log records the exporter sends;
-        RunSubAgents children are nested under the call that started them.
+        The projection is the same spans and log records the exporter sends.
         """
         store = get_runtime_store(request, agent_id)
         request_id = await store.get_request_id_for_trace(trace_id, agent_id=agent_id)
         if request_id is None:
             raise APIError(code="TRACE_NOT_FOUND", message=f"no events for trace {trace_id}", status_code=404)
-        events, children = await load_request_tree(store, request_id)
+        events = await store.list_request_events(request_id)
         if not events:
             raise APIError(code="TRACE_NOT_FOUND", message=f"no events for trace {trace_id}", status_code=404)
 
-        projection = project_request(events, children=children)
+        projection = project_request(events)
         analysis = analyze_projection(projection)
 
         return success(

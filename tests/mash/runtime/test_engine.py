@@ -1158,39 +1158,6 @@ class AgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(definition.provider.asserted)
                 await runtime.shutdown()
 
-    async def test_submit_request_returns_compaction_details(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"MASH_DATA_DIR": tmp}):
-                runtime = AgentRuntime.from_spec(
-                    build_spec(agent_id="test-app", response_text="hello"),
-                    session_id="host-session",
-                    **_test_stores(),
-                )
-                await runtime.open()
-                runtime.agent.config.compaction_token_threshold = 10
-                await runtime.store.append_entry(
-                    trace_id="turn-0",
-                    session_id=runtime.session_id,
-                    agent_id=runtime.agent_id,
-                    user_message="earlier",
-                    agent_response="answer",
-                    signals={},
-                    context_tokens=11,
-                )
-
-                with patch(
-                    "mash.runtime.context.get_context_tokens", return_value=11
-                ):
-                    with patch(
-                        "mash.runtime.context.compact_conversation",
-                        return_value=("summary text", "summary-turn"),
-                    ):
-                        _, _, result = await self._invoke_request(runtime, message="hi")
-
-                self.assertEqual(result["compaction_summary_text"], "summary text")
-                self.assertEqual(result["compaction_summary_trace_id"], "summary-turn")
-                await runtime.shutdown()
-
     async def test_submit_request_continues_after_non_terminal_response(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp}):
@@ -1360,9 +1327,12 @@ class AgentRuntimeTests(unittest.IsolatedAsyncioTestCase):
                     await runtime.shutdown()
 
     async def test_compact_session_runs_on_the_process_provider_with_its_own_trace(self) -> None:
+        from mash.agents.companion import COMPANION_AGENT_ID
+
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp}):
-                definition = _CompactionLoggingDefinition(Path(tmp))
+                # Only the companion compacts: its session's board.
+                definition = _CompactionLoggingDefinition(Path(tmp), agent_id=COMPANION_AGENT_ID)
                 runtime = AgentRuntime.from_spec(definition, session_id="host-session", **_test_stores())
                 try:
                     await runtime.open()
