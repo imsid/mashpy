@@ -115,6 +115,69 @@ directly with `POST /api/v1/workflow/weekly-metrics/run`, under an app and a
 policy and with no session. [Workflows](workflows-as-step-pipelines.md)
 covers the step pipeline.
 
+## The core agent loop
+
+Every agent request runs the same durable request, whether the companion
+routed it or a workflow step started it. Inside it, the agent loop thinks,
+acts and observes with the request's context, memory, tools and skills, and
+ends with a response and optional structured output. It can pause for a
+person, and it is resumable, replayable and traced. Code the model writes runs
+in the policy's sandbox, the browser tools drive the policy's browser, and
+remote tools call the MCP servers the agent connects to.
+
+```
+                               api · cli · REPL
+                                       ▲
+                                       │
+                                       ▼
+┌─ Host ──────────────────────────────────────────────────────────────────────┐
+│                                      │                                      │
+│            ┌─────────────────────────┼─────────────────────────┐            │
+│            ▼                         ▼                         ▼            │
+│      ┌───────────┐            ┌─────────────┐            ┌───────────┐      │
+│      │   agent   │            │  companion  │            │ workflow  │      │
+│      │           │            │  (events)   │            │           │      │
+│      └───────────┘            └─────────────┘            └───────────┘      │
+│            │                         ▲                         │            │
+│            │   approvals, questions  │ classifier: routes to   │            │
+│            │   and answers go back   │ one agent per message   │            │
+│            │           ┌─────────────┼─────────────┐           │            │
+│            │           ▼             ▼             ▼           │            │
+│            │      ┌─────────┐   ┌─────────┐   ┌─────────┐      │            │
+│            │      │  agent  │   │  agent  │   │  agent  │      │ agent step │
+│            │      └─────────┘   └─────────┘   └─────────┘      │            │
+│            │           │             │             │           │            │
+│            └───────────┴─────────────┼─────────────┴───────────┘            │
+│                                      │ every agent request                  │
+│                                      ▼                                      │
+│                 ┌─────────────────────────────────────────┐                 │
+│                 │          Durable Request                │                 │
+│                 │                                         │                 │
+│                 │   ┌─ context ─── memory ──┐             │                 │
+│                 │   │                       │             │                 │
+│                 │   │     Agent Loop        │ ─► response │                 │
+│                 │   │ think → act → observe │       ┊     │                 │
+│                 │   │                       │       ▼     │                 │
+│                 │   └─ tools ───── skills ──┘  structured │                 │
+│                 │      │                        output    │                 │
+│                 │      │ ▲ user interaction               │                 │
+│                 │      │ │ (approval / ask-user /         │                 │
+│                 │      │ ▼  browser sign-in)              │                 │
+│                 │      │                                  │                 │
+│                 │      │  resumable · replayable · traced │                 │
+│                 └──────┼──────────────────────────────────┘                 │
+└────────────────────────┼────────────────────────────────────────────────────┘
+            ┌────────────┴─────────────┬──────────────────────────┐
+            │ run_code                 │ browser                  │ MCP tools
+            ▼                          ▼                          ▼
+┌───────────────────────┐  ┌───────────────────────┐  ┌───────────────────────┐
+│ Sandbox: per policy   │  │ Browser: per policy   │  │ MCP servers: your own │
+│ workspaces/<agent_id> │  │ Chromium, own profile │  │ remote tools          │
+│ files persist         │  │ listed sites only     │  │ web search            │
+│ no secrets · no db    │  │ sign-in via live view │  │ listed at startup     │
+└───────────────────────┘  └───────────────────────┘  └───────────────────────┘
+```
+
 ## Processes and trust
 
 The host is one process that serves the API, runs the session queues, and
