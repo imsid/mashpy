@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import tempfile
 import unittest
@@ -22,8 +21,6 @@ from mash.core.llm.types import (
     LLMTokenUsage,
 )
 from mash.logging import (
-    bound_request_id,
-    bound_subagent_id_prefix,
     get_event_session_id,
     get_request_metadata,
     get_session_id,
@@ -47,7 +44,6 @@ from mash.testing.runtime_fixtures import (
 from mash.tools.ask_user import AskUserTool
 from mash.tools.base import ToolResult
 from mash.tools.registry import ToolRegistry
-from mash.tools.subagent import RunSubAgentsTool, child_request_id
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowSpec
 
 class _ForApp:
@@ -991,7 +987,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         session_id="s-1", trace_id="t-3", host=host, parent_kind="conversation"
                     )
                     for agent in (direct, routed):
-                        self.assertNotIn("RunSubAgents", agent.tools)
                         self.assertNotIn("AGENTS\n", str(agent.config.system_prompt))
                         # The user answers a routed agent's question directly.
                         self.assertIn("AskUser", agent.tools)
@@ -1151,116 +1146,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         )
                     finally:
                         await pool.close()
-
-    async def test_replayed_subagent_call_reattaches_to_the_same_request(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = (
-                    HostBuilder()
-                    .agent(build_spec(agent_id="primary-app", response_text="p"), metadata=metadata())
-                    .agent(build_spec(agent_id="research", response_text="research-ok"), metadata=metadata())
-                    .build()
-                )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
-                try:
-                    # Called directly rather than through the host relay, which
-                    # would set the parent request's app and policy.
-                    tool = RunSubAgentsTool(
-                        client_resolver=lambda agent_id: _ForApp(pool.get_client(agent_id)),
-                        caller_agent_id="primary-app",
-                        session_id="s-1",
-                    )
-
-                    async def _call() -> dict[str, Any]:
-                        # A replay re-runs the step under the same bound prefix.
-                        with bound_request_id("req-1"), bound_subagent_id_prefix(
-                            "req-1-sub-0-0"
-                        ):
-                            result = await tool.execute(
-                                {"requests": [{"agent_id": "research", "prompt": "analyze"}]}
-                            )
-                        self.assertFalse(result.is_error, result.content)
-                        [entry] = json.loads(result.content)
-                        return entry
-
-                    first = await _call()
-                    second = await _call()
-
-                    child_id = child_request_id("req-1-sub-0-0", 0)
-                    self.assertEqual(first["request_id"], child_id)
-                    self.assertEqual(second["request_id"], child_id)
-                    self.assertEqual(second["response"], "research-ok")
-                    research = _agent_runtime(pool, "research")
-                    accepted = [
-                        e
-                        for e in await research.runtime_store.list_request_events(child_id)
-                        if e.event_type == "invoke_agent.start"
-                    ]
-                    self.assertEqual(len(accepted), 1)
-                    metadata_ = accepted[0].payload["request_metadata"]
-                    self.assertEqual(metadata_["subagent_id"], "research")
-                    self.assertEqual(metadata_["parent"]["request_id"], "req-1")
-                    turns = await research.store.get_turns(
-                        session_id=child_id, agent_id="research"
-                    )
-                    self.assertEqual(len(turns), 1)
-                finally:
-                    await pool.close()
-
-    async def test_a_child_continues_its_session_and_never_sees_another(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                research_spec = _RecordingSpec(agent_id="research", response_text="research-ok")
-                pool = (
-                    HostBuilder()
-                    .agent(build_spec(agent_id="primary-app", response_text="p"), metadata=metadata())
-                    .agent(research_spec, metadata=metadata())
-                    .build()
-                )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
-                try:
-                    tool = RunSubAgentsTool(
-                        client_resolver=lambda agent_id: _ForApp(pool.get_client(agent_id)),
-                        caller_agent_id="primary-app",
-                        session_id="s-1",
-                    )
-
-                    async def _call(prefix: str, item: dict[str, Any]) -> dict[str, Any]:
-                        with bound_request_id("req-1"), bound_subagent_id_prefix(prefix):
-                            result = await tool.execute({"requests": [item]})
-                        [entry] = json.loads(result.content)
-                        self.assertEqual(entry["status"], "completed", entry)
-                        return entry
-
-                    rss = await _call("p1", {"agent_id": "research", "prompt": "build rss"})
-                    csv = await _call("p2", {"agent_id": "research", "prompt": "build csv"})
-                    self.assertNotEqual(rss["session_id"], csv["session_id"])
-                    # Each new session starts empty: the csv child saw no rss work.
-                    self.assertNotIn("build rss", research_spec.provider.seen[-1])
-
-                    follow = await _call(
-                        "p3",
-                        {"agent_id": "research", "prompt": "add a test", "session_id": rss["session_id"]},
-                    )
-
-                    self.assertEqual(follow["session_id"], rss["session_id"])
-                    self.assertTrue(follow["trace_id"])
-                    seen = research_spec.provider.seen[-1]
-                    self.assertIn("build rss", seen)
-                    self.assertIn("add a test", seen)
-                    self.assertNotIn("build csv", seen)
-                    research = _agent_runtime(pool, "research")
-                    turns = await research.store.get_turns(
-                        session_id=rss["session_id"], agent_id="research"
-                    )
-                    self.assertEqual(len(turns), 2)
-                    self.assertTrue(all(turn["replayable"] for turn in turns))
-                    # Child turns are not the app's own conversation.
-                    self.assertEqual(await research.store.list_app_turns("app-1"), [])
-                finally:
-                    await pool.close()
 
     async def test_request_error_emits_terminal_event(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

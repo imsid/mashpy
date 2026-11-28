@@ -2,7 +2,6 @@
 
 from .analysis import (
     StepBreakdown,
-    SubagentDetail,
     ToolCallStats,
     TraceAnalysis,
     analyze_projection,
@@ -42,7 +41,6 @@ __all__ = [
     "RuntimeStore",
     "serialize_runtime_event",
     "StepBreakdown",
-    "SubagentDetail",
     "ToolCallStats",
     "TraceAnalysis",
     "analyze_projection",

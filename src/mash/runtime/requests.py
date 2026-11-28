@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from .service import AgentRuntime
 
 
-# Caller-supplied request ids end up in URLs and in subagent and workflow
+# Caller-supplied request ids end up in URLs and in routed and workflow
 # request ids, so they are kept to a conservative charset.
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,255}$")
 _APP_ID_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,255}$")
@@ -78,46 +78,12 @@ def _require_str(parent: dict[str, Any], key: str) -> str:
 def parent_request_metadata(parent: Any, *, agent_id: str) -> dict[str, Any]:
     """Map an H2A ``parent`` object onto the request metadata the engine reads.
 
-    The engine keeps subagent and workflow turns out of replayed conversation
-    history by these keys, and binds workflow ids onto the request's events.
+    A routed request reads its conversation's board by these keys, and a
+    workflow task's request binds its workflow ids onto its events.
     """
     if not isinstance(parent, dict):
         raise ValueError("parent must be an object")
     kind = parent.get("kind")
-    if kind == "subagent":
-        invoke_opts = parent.get("invoke_opts")
-        if invoke_opts is None:
-            invoke_opts = {}
-        if not isinstance(invoke_opts, dict):
-            raise ValueError("parent.invoke_opts must be an object")
-        normalized = {
-            "kind": "subagent",
-            "request_id": _require_str(parent, "request_id"),
-            "agent_id": _require_str(parent, "agent_id"),
-            "session_id": _require_str(parent, "session_id"),
-            "invoke_opts": dict(invoke_opts),
-            "started_by": _require_str(parent, "started_by"),
-            "parent_request_id": _require_str(parent, "parent_request_id"),
-        }
-        # The child's row records who started it and from which request;
-        # both name the parent, so they must agree with it.
-        if normalized["started_by"] != normalized["agent_id"]:
-            raise ValueError("parent.started_by must be parent.agent_id")
-        if normalized["parent_request_id"] != normalized["request_id"]:
-            raise ValueError("parent.parent_request_id must be parent.request_id")
-        event_session_id = parent.get("event_session_id")
-        if event_session_id is not None:
-            if not isinstance(event_session_id, str) or not event_session_id.strip():
-                raise ValueError("parent.event_session_id must be a non-empty string")
-            normalized["event_session_id"] = event_session_id.strip()
-        return {
-            "parent": normalized,
-            "event_session_id": normalized.get("event_session_id"),
-            "primary_session_id": normalized["session_id"],
-            "primary_agent_id": normalized["agent_id"],
-            "subagent_id": agent_id,
-            "subagent_invoke_opts": dict(invoke_opts),
-        }
     if kind == "conversation":
         # A request the companion routed: it runs in the companion's session
         # and reads that session's board.
@@ -163,7 +129,7 @@ def parent_request_metadata(parent: Any, *, agent_id: str) -> dict[str, Any]:
             "workflow_run_id": normalized["run_id"],
             "task_id": normalized["task_id"],
         }
-    raise ValueError("parent.kind must be 'subagent', 'conversation' or 'workflow'")
+    raise ValueError("parent.kind must be 'conversation' or 'workflow'")
 
 
 def is_conversation_request(request_metadata: dict[str, Any] | None) -> bool:
@@ -390,7 +356,7 @@ async def _submit_request_inner(
     started_by = STARTED_BY_USER
     parent_request_id = None
     parent = (request_metadata or {}).get("parent")
-    if isinstance(parent, dict) and parent.get("kind") in ("subagent", "conversation"):
+    if isinstance(parent, dict) and parent.get("kind") == "conversation":
         started_by = str(parent.get("started_by") or parent.get("agent_id"))
         parent_request_id = parent.get("parent_request_id") or parent.get("request_id")
     host_id = host_id_from_request_metadata(request_metadata)

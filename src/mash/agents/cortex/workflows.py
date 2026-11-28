@@ -5,7 +5,7 @@ collect (code) -> curate (code, orchestrates cortex-agent) -> write (code)
 ```
 
 A run builds the Cortex of the app it acts for (``POST /workflow/cortex-build/run``
-with ``app_id``). ``collect`` reads the app's Cortex and its new non-workflow, non-subagent
+with ``app_id``). ``collect`` reads the app's Cortex and its new non-workflow
 turns with the tools each turn ran. ``curate`` sends them to ``cortex-agent``,
 or skips the model when there are no new turns. ``write`` applies the result
 in one transaction, as a compare-and-set on the version ``collect`` read.

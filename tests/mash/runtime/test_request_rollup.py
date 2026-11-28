@@ -236,7 +236,7 @@ class RequestRollupTests(unittest.IsolatedAsyncioTestCase):
         usage = await self.store.session_usage(f"{self.tag}-s1")
         self.assertEqual(usage["total_tokens"], 30)
         self.assertEqual(usage["request_count"], 2)
-        self.assertEqual(usage["subagent_count"], 0)
+        self.assertEqual(usage["routed_count"], 0)
         empty = await self.store.session_usage(f"{self.tag}-none")
         self.assertEqual(empty["total_tokens"], 0)
         self.assertEqual(empty["agents"], [])
@@ -264,9 +264,9 @@ class RequestRollupTests(unittest.IsolatedAsyncioTestCase):
         usage = await self.store.session_usage(f"{self.tag}-s1")
         self.assertEqual(usage["total_tokens"], 12 + 48 + 24 + 6)
         self.assertEqual(usage["request_count"], 1)
-        self.assertEqual(usage["subagent_count"], 3)
+        self.assertEqual(usage["routed_count"], 3)
         self.assertEqual(
-            [(a["agent_id"], a["models"], a["request_count"], a["subagent_count"],
+            [(a["agent_id"], a["models"], a["request_count"], a["routed_count"],
               a["input_tokens"], a["output_tokens"]) for a in usage["agents"]],
             [
                 (self._agent("companion"), ["m-small"], 1, 0, 10, 2),

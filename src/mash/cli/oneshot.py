@@ -28,7 +28,6 @@ from .client import MashHostClient, MashHostClientError
 from .render import OutputPrinter, RichRenderer, ToolLine, rich_theme
 from .views import (
     COMPLETED,
-    Children,
     Interaction,
     RequestView,
     Tool,
@@ -105,7 +104,6 @@ async def _run(
         request_id=request_id,
         event_id=event_id,
         started_at=time.monotonic(),
-        brief=message,
     )
     progress = None
     if not json_output and stderr.isatty():
@@ -121,7 +119,7 @@ async def _run(
             for output in reduce(view, event, time.monotonic()):
                 if isinstance(output, Interaction):
                     asked = output
-                elif progress is not None and isinstance(output, (Tool, Children)):
+                elif progress is not None and isinstance(output, Tool):
                     progress.print(output, time.monotonic())
             if asked is not None:
                 break

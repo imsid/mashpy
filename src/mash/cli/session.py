@@ -48,7 +48,6 @@ from .render import (
     RichRenderer,
     ToolLine,
     clip,
-    fmt_seconds,
     fmt_tokens,
     live_rows,
     prompt_style_rules,
@@ -62,7 +61,6 @@ from .views import (
     COMPLETED,
     FAILED,
     Ack,
-    Children,
     End,
     Interaction,
     Output,
@@ -73,10 +71,6 @@ from .views import (
     reduce,
 )
 
-# How long the REPL waits for a RunSubAgents child to be submitted.
-CHILD_SUBMIT_WAIT_SECONDS = 30.0
-# How long a finished request waits for its children's streams to end.
-CHILD_DRAIN_SECONDS = 5.0
 # A second Ctrl-C within this many seconds of the first leaves the REPL.
 EXIT_CONFIRM_SECONDS = 2.0
 REFRESH_SECONDS = 0.1
@@ -185,7 +179,7 @@ class Repl:
         self.client = client
         self.target = target
         self.app_name = app_name
-        # The detail level: each model turn, tool results and children's tools.
+        # The detail level: each model turn and tool results.
         self.detail = debug
         self.tool_lines = tool_lines
         self.renderer = RichRenderer(console, theme=theme)
@@ -214,9 +208,6 @@ class Repl:
         # The request whose rows are in the live area, and the task reading it.
         self.foreground: RequestView | None = None
         self._foreground_task: asyncio.Task[None] | None = None
-        self._child_tasks: set[asyncio.Task[None]] = set()
-        # The last request that started children, for /subagent.
-        self.last_parent: RequestView | None = None
         # The last answer printed in the foreground, for /copy.
         self.last_answer = ""
         # Messages typed while a request ran, sent in order when it ends.
@@ -316,12 +307,6 @@ class Repl:
     def _argument_menu(self, command: str, typed: Sequence[str]) -> list[MenuEntry]:
         """The menu for a command's next argument."""
         if not typed:
-            if command == "subagent":
-                children = self.last_parent.children if self.last_parent else []
-                return [
-                    (str(index), f"{child.agent_id}: {clip(child.brief, 50)}")
-                    for index, child in enumerate(children, 1)
-                ]
             return list(ARGUMENT_MENUS.get(command, ()))
         return []
 
@@ -367,7 +352,7 @@ class Repl:
         except Exception:
             height = 24
         # Leave room for the rows, the input and the status bar.
-        room = max(3, height - 8 - len(view.children))
+        room = max(3, height - 8)
         gap = self.renderer.gap_before_markdown()
         key = (view.tail, width, room, gap)
         if self._streaming_cache is not None and self._streaming_cache[0] == key:
@@ -522,7 +507,6 @@ class Repl:
             request_id=request_id,
             event_id=event_id,
             started_at=self.now(),
-            brief=message,
         )
         self._follow_in_foreground(view)
 
@@ -537,16 +521,13 @@ class Repl:
         """Read a request's stream to its end, then print how it ended."""
         try:
             await self._read_stream(view, after=after)
-            await self._drain_children()
         except asyncio.CancelledError:
             # Leaving the REPL: the request itself keeps running.
-            self._cancel_children()
             raise
         except Exception as exc:
             view.status = FAILED
             view.error = str(exc)
             view.ended_at = self.now()
-            self._cancel_children()
         self._print_end(view)
         self._drop_interactions(view)
         final_session_id = (view.session_id or "").strip()
@@ -579,7 +560,7 @@ class Repl:
             self._session_tokens = total
 
     async def _read_stream(self, view: RequestView, *, after: int = 0) -> None:
-        """Read a message's event stream, or a child's request stream."""
+        """Read a message's event stream, or a request's own stream."""
         if view.event_id is not None:
             stream = self.client.event_events(
                 self.context.session_id, view.event_id, after=after
@@ -596,31 +577,15 @@ class Repl:
     def _handle(self, output: Output) -> None:
         """Print an output, and act on the ones that need more than printing."""
         if isinstance(output, Interaction):
-            # The user answers the interactions of the message's own event; a
-            # RunSubAgents child's only changes its row.
-            if output.view.parent is None:
-                self._interactions.append(output)
-                self._wake_input()
+            self._interactions.append(output)
+            self._wake_input()
             return
         if isinstance(output, Ack):
-            if output.view.parent is None:
-                self._acknowledged(output)
+            self._acknowledged(output)
             return
-        if isinstance(output, End) and output.view.parent is None:
+        if isinstance(output, End):
             return
         self.printer.print(output, self.now())
-        if isinstance(output, Children):
-            if output.view.parent is None:
-                self.last_parent = output.view
-            for child in output.children:
-                self._child_task(self._follow_child(child))
-
-    def _child_task(self, coroutine: Any) -> asyncio.Task[None]:
-        """A task that lives and dies with the foreground request."""
-        task = asyncio.get_running_loop().create_task(coroutine)
-        self._child_tasks.add(task)
-        task.add_done_callback(self._child_tasks.discard)
-        return task
 
     def _print_end(self, view: RequestView) -> None:
         if view.status == COMPLETED:
@@ -637,52 +602,6 @@ class Repl:
         else:
             self.renderer.error(f"✗ {view.error or 'request failed'}")
         self.renderer.print()
-
-    # --- children ----------------------------------------------------------
-
-    async def _wait_for_child(self, child: RequestView) -> bool:
-        """Wait until the child exists: its id is listed before it is submitted."""
-        deadline = self.now() + CHILD_SUBMIT_WAIT_SECONDS
-        while True:
-            try:
-                await asyncio.to_thread(
-                    self.client.get_request_status, child.agent_id, child.request_id
-                )
-                return True
-            except MashHostClientError:
-                if self.now() >= deadline:
-                    return False
-                await asyncio.sleep(0.25)
-
-    async def _follow_child(self, child: RequestView) -> None:
-        """Read one child's stream; its rows and lines show its progress."""
-        try:
-            if not await self._wait_for_child(child):
-                raise MashHostClientError(f"request {child.request_id} never started")
-            await self._read_stream(child)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            # One child's broken stream must not end the parent's.
-            if not child.ended:
-                child.status = FAILED
-                child.error = str(exc)
-                child.ended_at = self.now()
-                self.printer.child_end(child, self.now())
-        self._invalidate()
-
-    async def _drain_children(self) -> None:
-        """Let the children's streams reach their end, briefly."""
-        tasks = list(self._child_tasks)
-        if not tasks:
-            return
-        _, pending = await asyncio.wait(tasks, timeout=CHILD_DRAIN_SECONDS)
-        for task in pending:
-            task.cancel()
-
-    def _cancel_children(self) -> None:
-        for task in list(self._child_tasks):
-            task.cancel()
 
     # --- /retry, /compact, /copy -----------------------------------------------
 
@@ -741,71 +660,6 @@ class Repl:
                 "No system clipboard here. Ctrl-Y pastes "
                 f"{what} into the input."
             )
-
-    # --- /subagent ------------------------------------------------------------
-
-    def _subagent(self, number: str) -> RequestView | None:
-        """Child ``number`` (from 1) of the last request that started children."""
-        children = self.last_parent.children if self.last_parent is not None else []
-        if not children:
-            self.renderer.warn("No request in this REPL has started subagents yet.")
-            return None
-        if not number.isdigit() or not 0 < int(number) <= len(children):
-            self.renderer.error(
-                f"Give a number from 1 to {len(children)}; /subagent lists them."
-            )
-            return None
-        return children[int(number) - 1]
-
-    def list_subagents(self) -> None:
-        """``/subagent``: the children of the last request that started any."""
-        parent = self.last_parent
-        if parent is None or not parent.children:
-            self.renderer.warn("No request in this REPL has started subagents yet.")
-            return
-        now = self.now()
-        rows = [
-            [
-                str(index),
-                escape(child.agent_id) + (" ↺" if child.continued else ""),
-                child.status,
-                str(child.tool_count),
-                fmt_tokens(child.tokens),
-                fmt_seconds(child.elapsed(now)),
-                escape(clip(" ".join(child.brief.split()), 60)),
-            ]
-            for index, child in enumerate(parent.children, 1)
-        ]
-        self.renderer.table(
-            ["#", "Agent", "Status", "Tools", "Tokens", "Time", "Asked"], rows
-        )
-
-    async def show_subagent(self, number: str) -> None:
-        """``/subagent <n>``: what a child was asked, what it did and its answer.
-
-        The child's stream is read again from its start. A child still
-        running is followed to its end; Ctrl-C stops reading.
-        """
-        child = self._subagent(number)
-        if child is None:
-            return
-        self.renderer.info(f"[agent]{escape(child.agent_id)}[/agent] was asked:")
-        self.renderer.markdown(child.brief or "(nothing)")
-        view = RequestView(
-            agent_id=child.agent_id,
-            request_id=child.request_id,
-            started_at=self.now(),
-            brief=child.brief,
-        )
-        printer = OutputPrinter(
-            self.renderer, detail=lambda: True, tool_lines=self.tool_lines
-        )
-        async for event in self.client.request_events(child.agent_id, child.request_id):
-            for output in reduce(view, event, self.now()):
-                # Its interactions and its own children are not followed here.
-                if not isinstance(output, (Interaction, Ack, Children, End)):
-                    printer.print(output, self.now())
-        self._print_end(view)
 
     # --- cancel ---------------------------------------------------------------
 
@@ -1238,7 +1092,7 @@ class Repl:
             self.renderer.muted(
                 escape(f"[{view.request_id[:8]}] is still running on the host.")
             )
-        tasks = [self._foreground_task, *self._child_tasks, *self._side_tasks]
+        tasks = [self._foreground_task, *self._side_tasks]
         tasks = [task for task in tasks if task is not None]
         for task in tasks:
             task.cancel()

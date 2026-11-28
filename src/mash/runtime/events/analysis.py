@@ -10,9 +10,6 @@ from ...otel import semconv
 if TYPE_CHECKING:
     from ...otel.projection import Projection, Span
 
-_RUN_SUBAGENTS = "RunSubAgents"
-
-
 @dataclass(frozen=True)
 class ToolCallStats:
     tool_name: str
@@ -40,7 +37,6 @@ class StepBreakdown:
     step_index: int
     think_ms: float
     tool_ms: float
-    subagent_ms: float
     overhead_ms: float
     total_ms: float
     tool_calls: list[str]
@@ -51,32 +47,11 @@ class StepBreakdown:
             "step_index": self.step_index,
             "think_ms": round(self.think_ms, 3),
             "tool_ms": round(self.tool_ms, 3),
-            "subagent_ms": round(self.subagent_ms, 3),
             "overhead_ms": round(self.overhead_ms, 3),
             "total_ms": round(self.total_ms, 3),
             "tool_calls": self.tool_calls,
             "token_usage": self.token_usage,
         }
-
-
-@dataclass(frozen=True)
-class SubagentDetail:
-    agent_id: str
-    subagent_session_id: str
-    request_id: str | None
-    duration_ms: float
-    child_analysis: "TraceAnalysis | None" = None
-
-    def to_dict(self, *, include_children: bool = True) -> dict[str, Any]:
-        result: dict[str, Any] = {
-            "agent_id": self.agent_id,
-            "subagent_session_id": self.subagent_session_id,
-            "request_id": self.request_id,
-            "duration_ms": round(self.duration_ms, 3),
-        }
-        if include_children and self.child_analysis is not None:
-            result["child_analysis"] = self.child_analysis.to_digest_dict()
-        return result
 
 
 @dataclass(frozen=True)
@@ -91,7 +66,6 @@ class TraceAnalysis:
     context_load_ms: float
     total_think_ms: float
     total_tool_ms: float
-    total_subagent_ms: float
     idle_ms: float
 
     input_tokens: int
@@ -106,7 +80,6 @@ class TraceAnalysis:
     tool_stats: list[ToolCallStats]
     step_breakdown: list[StepBreakdown]
     slowest_spans: list[dict[str, Any]]
-    subagent_details: list[SubagentDetail]
 
     def pct(self, value: float) -> float:
         if self.total_duration_ms <= 0:
@@ -120,11 +93,9 @@ class TraceAnalysis:
             "context_load_ms": round(self.context_load_ms, 3),
             "total_think_ms": round(self.total_think_ms, 3),
             "total_tool_ms": round(self.total_tool_ms, 3),
-            "total_subagent_ms": round(self.total_subagent_ms, 3),
             "idle_ms": round(self.idle_ms, 3),
             "pct_think": self.pct(self.total_think_ms),
             "pct_tool": self.pct(self.total_tool_ms),
-            "pct_subagent": self.pct(self.total_subagent_ms),
             "pct_cold_start": self.pct(self.cold_start_ms),
         }
 
@@ -134,9 +105,6 @@ class TraceAnalysis:
             "tool_stats": [s.to_dict() for s in self.tool_stats],
             "step_breakdown": [s.to_dict() for s in self.step_breakdown],
             "slowest_operations": self.slowest_spans[:10],
-            "subagent_traces": [
-                d.to_dict(include_children=True) for d in self.subagent_details
-            ],
             "step_count": self.step_count,
             "tool_call_count": self.tool_call_count,
             "input_tokens": self.input_tokens,
@@ -149,11 +117,7 @@ class TraceAnalysis:
 def analyze_projection(
     projection: "Projection", root_span_id: str | None = None
 ) -> TraceAnalysis:
-    """Timing, tokens and counts for one ``invoke_agent`` span and its own spans.
-
-    A RunSubAgents child's spans belong to the child: they are analysed on
-    their own and attached as ``subagent_details``.
-    """
+    """Timing, tokens and counts for one ``invoke_agent`` span and its own spans."""
     root = projection.span(root_span_id or projection.root_span_id)
     if root is None:
         raise ValueError("projection has no root span")
@@ -161,11 +125,10 @@ def analyze_projection(
     own = _own_spans(projection, root)
 
     cold_start_ms = context_load_ms = 0.0
-    total_think_ms = total_tool_ms = total_subagent_ms = 0.0
+    total_think_ms = total_tool_ms = 0.0
     tool_call_count = tool_error_count = 0
     tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     tool_spans: list["Span"] = []
-    subagent_details: list[SubagentDetail] = []
 
     for span in own:
         duration = span.duration_ms(now)
@@ -183,11 +146,7 @@ def analyze_projection(
             if span.status == "ERROR":
                 tool_error_count += 1
             tool_spans.append(span)
-            if _tool_name(span) == _RUN_SUBAGENTS:
-                total_subagent_ms += duration
-                subagent_details.extend(_subagent_details(projection, span))
-            else:
-                total_tool_ms += duration
+            total_tool_ms += duration
 
     total_duration_ms = root.duration_ms(now)
     idle_ms = max(
@@ -196,8 +155,7 @@ def analyze_projection(
         - cold_start_ms
         - context_load_ms
         - total_think_ms
-        - total_tool_ms
-        - total_subagent_ms,
+        - total_tool_ms,
     )
     steps = [
         child for child in projection.children(root.span_id) if child.name.startswith("mash.step")
@@ -212,7 +170,6 @@ def analyze_projection(
         context_load_ms=context_load_ms,
         total_think_ms=total_think_ms,
         total_tool_ms=total_tool_ms,
-        total_subagent_ms=total_subagent_ms,
         idle_ms=idle_ms,
         input_tokens=tokens["input"],
         output_tokens=tokens["output"],
@@ -224,7 +181,6 @@ def analyze_projection(
         tool_stats=_compute_tool_stats(tool_spans, now),
         step_breakdown=[_step_breakdown(projection, step, now) for step in steps],
         slowest_spans=_compute_slowest_spans(own, now),
-        subagent_details=subagent_details,
     )
 
 
@@ -256,25 +212,6 @@ def _tool_name(span: "Span") -> str:
     return str(span.attributes.get(semconv.GEN_AI_TOOL_NAME) or span.name)
 
 
-def _subagent_details(projection: "Projection", tool_span: "Span") -> list[SubagentDetail]:
-    details: list[SubagentDetail] = []
-    for child in projection.children(tool_span.span_id):
-        if child.operation != semconv.OP_INVOKE_AGENT:
-            continue
-        details.append(
-            SubagentDetail(
-                agent_id=child.agent_id or "",
-                subagent_session_id=str(
-                    child.attributes.get(semconv.GEN_AI_CONVERSATION_ID) or ""
-                ),
-                request_id=child.request_id,
-                duration_ms=child.duration_ms(projection.observed_at),
-                child_analysis=analyze_projection(projection, child.span_id),
-            )
-        )
-    return details
-
-
 def _compute_tool_stats(tool_spans: list["Span"], now: float) -> list[ToolCallStats]:
     by_name: dict[str, list["Span"]] = {}
     for span in tool_spans:
@@ -300,7 +237,7 @@ def _compute_tool_stats(tool_spans: list["Span"], now: float) -> list[ToolCallSt
 
 
 def _step_breakdown(projection: "Projection", step: "Span", now: float) -> StepBreakdown:
-    think_ms = tool_ms = subagent_ms = 0.0
+    think_ms = tool_ms = 0.0
     tool_calls: list[str] = []
     token_usage = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     for child in projection.children(step.span_id):
@@ -311,19 +248,14 @@ def _step_breakdown(projection: "Projection", step: "Span", now: float) -> StepB
             for key in token_usage:
                 token_usage[key] += usage[key]
         elif child.operation == semconv.OP_EXECUTE_TOOL:
-            name = _tool_name(child)
-            tool_calls.append(name)
-            if name == _RUN_SUBAGENTS:
-                subagent_ms += duration
-            else:
-                tool_ms += duration
+            tool_calls.append(_tool_name(child))
+            tool_ms += duration
     total_ms = step.duration_ms(now)
     return StepBreakdown(
         step_index=int(step.attributes.get(semconv.MASH_LOOP_INDEX) or 0),
         think_ms=think_ms,
         tool_ms=tool_ms,
-        subagent_ms=subagent_ms,
-        overhead_ms=max(0.0, total_ms - think_ms - tool_ms - subagent_ms),
+        overhead_ms=max(0.0, total_ms - think_ms - tool_ms),
         total_ms=total_ms,
         tool_calls=tool_calls,
         token_usage=token_usage,

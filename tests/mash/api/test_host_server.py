@@ -179,7 +179,6 @@ def _save_workflow_turn(
             workflow_id="changelog",
             workflow_run_id=run_id,
             task_id="scan-codebase-and-append-changelog",
-            replayable=False,
         )
     )
     return turn_id

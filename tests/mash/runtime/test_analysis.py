@@ -61,7 +61,7 @@ class AnalyzeProjectionTests(unittest.TestCase):
             set(digest),
             {
                 "timing", "tool_stats", "step_breakdown", "slowest_operations",
-                "subagent_traces", "step_count", "tool_call_count", "input_tokens",
+                "step_count", "tool_call_count", "input_tokens",
                 "output_tokens", "cache_read_tokens", "cache_write_tokens",
             },
         )
@@ -83,33 +83,6 @@ class AnalyzeProjectionTests(unittest.TestCase):
     def test_running_request_is_in_progress(self) -> None:
         events = RequestEvents().accepted(100.0).chat_start(0, 100.5).events
         self.assertEqual(_analysis(events).status, "in_progress")
-
-    def test_subagents_are_analysed_from_their_own_spans(self) -> None:
-        parent = (
-            RequestEvents("parent")
-            .accepted(100.0)
-            .chat(0, 100.1, 100.2, tool_calls=[{"id": "c1", "name": "RunSubAgents"}])
-            .tool(0, "c1", "RunSubAgents", 100.3, 102.0,
-                  subagents=[{"agent_id": "research", "request_id": "child"}])
-            .step_end(0, 102.1)
-            .end(102.2)
-        )
-        child = (
-            RequestEvents("child", agent_id="research", parent_request_id="parent")
-            .accepted(100.4)
-            .chat(0, 100.5, 101.5, tokens=(7, 3))
-            .step_end(0, 101.6)
-            .end(101.7)
-        )
-        a = _analysis(parent.events, children={"child": child.events})
-        self.assertAlmostEqual(a.total_subagent_ms, 1700.0)
-        self.assertEqual(a.total_tool_ms, 0.0)
-        # The parent's tokens do not include the child's.
-        self.assertEqual(a.input_tokens, 10)
-        [detail] = a.subagent_details
-        self.assertEqual((detail.agent_id, detail.request_id), ("research", "child"))
-        self.assertIsNotNone(detail.child_analysis)
-        self.assertEqual(detail.child_analysis.input_tokens, 7)
 
 
 if __name__ == "__main__":

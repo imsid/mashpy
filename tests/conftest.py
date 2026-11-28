@@ -542,7 +542,7 @@ class _TestRuntimeStore:
                     "agent_id": agent_id,
                     "models": [],
                     "request_count": 0,
-                    "subagent_count": 0,
+                    "routed_count": 0,
                     "input_tokens": 0,
                     "output_tokens": 0,
                     "cache_read_tokens": 0,
@@ -552,7 +552,7 @@ class _TestRuntimeStore:
 
         for rid in tree:
             state = states[rid]
-            key = "subagent_count" if state.parent_request_id else "request_count"
+            key = "routed_count" if state.parent_request_id else "request_count"
             row(state.agent_id or "")[key] += 1
         for event in events:
             if event.request_id not in tree:
@@ -701,7 +701,6 @@ class _TestMemoryStore:
         workflow_id: str | None = None,
         workflow_run_id: str | None = None,
         task_id: str | None = None,
-        replayable: bool = True,
         app_id: str | None = None,
     ) -> int:
         for t in self._turns:
@@ -727,7 +726,6 @@ class _TestMemoryStore:
                 "workflow_id": workflow_id,
                 "workflow_run_id": workflow_run_id,
                 "task_id": task_id,
-                "replayable": replayable,
                 "app_id": app_id,
                 "created_at": time.time(),
             }
@@ -823,7 +821,6 @@ class _TestMemoryStore:
                 "user_message": t.get("user_message", ""),
                 "agent_response": t.get("agent_response", ""),
                 "context_tokens": t.get("context_tokens", 0),
-                "replayable": t.get("replayable", True),
                 "signals": t.get("signals") or {},
                 "metadata": t.get("metadata") or {},
                 "created_at": float(t.get("created_at") or 0.0),
@@ -854,66 +851,12 @@ class _TestMemoryStore:
                 }
         return None
 
-    def _session_rows(self, session_id: str) -> list[dict[str, Any]]:
-        return [
-            {
-                "trace_id": t["trace_id"],
-                "user_message": t.get("user_message", ""),
-                "agent_response": t.get("agent_response", ""),
-                "context_tokens": t.get("context_tokens", 0),
-                "replayable": t.get("replayable", True),
-                "metadata": t.get("metadata") or {},
-                "created_at": float(t.get("created_at") or 0.0),
-            }
-            for t in self._turns
-            if t["session_id"] == session_id
-        ]
-
-    async def get_replay_turns(
-        self,
-        session_id: str,
-        *,
-        turns: int | None = None,
-        trace_ids: list[str] | None = None,
-    ) -> list[dict[str, Any]]:
-        if trace_ids is not None:
-            wanted = set(trace_ids)
-            rows = [
-                row
-                for row in self._session_rows(session_id)
-                if row["trace_id"] in wanted
-            ]
-            for row in rows:
-                row.pop("signals", None)
-            return rows
-        rows = [
-            row
-            for row in self._session_rows(session_id)
-            if row["replayable"]
-        ]
-        for row in rows:
-            row.pop("signals", None)
-        summary_index = next(
-            (
-                index
-                for index in range(len(rows) - 1, -1, -1)
-                if rows[index]["metadata"].get("type") == "summary_checkpoint"
-            ),
-            None,
-        )
-        summary = [] if summary_index is None else [rows[summary_index]]
-        tail = rows if summary_index is None else rows[summary_index + 1 :]
-        if turns is not None:
-            tail = tail[len(tail) - max(0, int(turns)) :] if turns > 0 else []
-        return summary + tail
-
     def _app_turns(self, app_id: str, after: float) -> list[dict[str, Any]]:
         rows = [
             t
             for t in self._turns
             if t.get("app_id") == app_id
             and t.get("workflow_id") is None
-            and "subagent_id" not in (t.get("metadata") or {})
             and (t.get("metadata") or {}).get("type") != "failed_request"
             and float(t.get("created_at") or 0.0) > after
         ]

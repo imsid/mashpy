@@ -20,8 +20,8 @@ def _fmt_status(status: str) -> str:
     return status
 
 
-def _render_trace(renderer, data: dict, *, depth: int = 0) -> None:
-    prefix = "│  " * depth
+def _render_trace(renderer, data: dict) -> None:
+    prefix = ""
     analysis = data.get("analysis") or {}
     timing = analysis.get("timing") or {}
     tokens = data.get("tokens") or {}
@@ -54,11 +54,6 @@ def _render_trace(renderer, data: dict, *, depth: int = 0) -> None:
     _p("")
 
     segments = [
-        (
-            "execute_tool RunSubAgents",
-            timing.get("total_subagent_ms", 0),
-            timing.get("pct_subagent", 0),
-        ),
         ("chat", timing.get("total_think_ms", 0), timing.get("pct_think", 0)),
         ("execute_tool", timing.get("total_tool_ms", 0), timing.get("pct_tool", 0)),
         (
@@ -114,21 +109,6 @@ def _render_trace(renderer, data: dict, *, depth: int = 0) -> None:
             )
         _p("")
 
-    subagent_traces = analysis.get("subagent_traces") or []
-    for sub in subagent_traces:
-        agent_id = sub.get("agent_id", "unknown")
-        child = sub.get("child_analysis")
-        if child:
-            child_data = {
-                "analysis": child,
-                "status": "completed",
-            }
-            _p(f"  ┌─ invoke_agent {agent_id} " + "─" * max(0, 32 - len(agent_id)))
-            _render_trace(renderer, child_data, depth=depth + 1)
-            renderer.print(f"{'│  ' * depth}  └" + "─" * 51)
-        else:
-            dur = _fmt_ms(sub.get("duration_ms", 0))
-            _p(f"  invoke_agent {agent_id}  {dur}  (trace data unavailable)")
 
 
 def register(shell) -> None:
@@ -138,14 +118,6 @@ def register(shell) -> None:
         shell.command_registry.register(
             Command(name=name, help=help, handler=handler, aliases=aliases, group=group)
         )
-
-    async def subagent_command(ctx, args: list[str]) -> None:
-        if not args:
-            shell.list_subagents()
-        elif len(args) == 1:
-            await shell.show_subagent(args[0])
-        else:
-            ctx.renderer.error("Usage: /subagent | /subagent <n>")
 
     async def retry_command(ctx, args: list[str]) -> None:
         del ctx, args
@@ -191,12 +163,6 @@ def register(shell) -> None:
             ctx.renderer.info(f"Trace {trace_id}")
             _render_trace(ctx.renderer, data)
 
-    add(
-        "subagent",
-        "The last request's subagents: list them, or show one (<n>)",
-        subagent_command,
-        GROUP_REQUESTS,
-    )
     add("retry", "Run the last request again", retry_command, GROUP_REQUESTS)
     add(
         "trace",

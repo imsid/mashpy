@@ -227,7 +227,6 @@ class PostgresStore(MemoryStore):
         workflow_id: Optional[str] = None,
         workflow_run_id: Optional[str] = None,
         task_id: Optional[str] = None,
-        replayable: bool = True,
         app_id: Optional[str] = None,
     ) -> int:
         timestamp = time.time()
@@ -264,7 +263,6 @@ class PostgresStore(MemoryStore):
                             workflow_id,
                             workflow_run_id,
                             task_id,
-                            replayable,
                             metadata,
                             created_at,
                             app_id
@@ -276,7 +274,7 @@ class PostgresStore(MemoryStore):
                             CASE WHEN %s THEN %s
                                  ELSE COALESCE((SELECT board_tokens FROM last), 0) + %s
                             END,
-                            %s, %s, %s, %s, %s::jsonb, %s, %s
+                            %s, %s, %s, %s::jsonb, %s, %s
                         )
                         ON CONFLICT (trace_id) DO NOTHING
                         RETURNING agent_id, session_id, created_at, context_tokens
@@ -313,7 +311,6 @@ class PostgresStore(MemoryStore):
                             workflow_id,
                             workflow_run_id,
                             task_id,
-                            bool(replayable),
                             metadata_json,
                             timestamp,
                             app_id,
@@ -508,7 +505,7 @@ class PostgresStore(MemoryStore):
                 rows = await self._fetchall(
                     conn,
                     """
-                    SELECT trace_id, user_message, agent_response, context_tokens, replayable, metadata, created_at
+                    SELECT trace_id, user_message, agent_response, context_tokens, metadata, created_at
                     FROM memory_turns
                     WHERE session_id = %s AND agent_id = %s
                     ORDER BY created_at ASC, trace_id ASC
@@ -519,7 +516,7 @@ class PostgresStore(MemoryStore):
                 rows = await self._fetchall(
                     conn,
                     """
-                    SELECT trace_id, user_message, agent_response, context_tokens, replayable, metadata, created_at
+                    SELECT trace_id, user_message, agent_response, context_tokens, metadata, created_at
                     FROM memory_turns
                     WHERE session_id = %s AND agent_id = %s
                     ORDER BY created_at DESC, trace_id DESC
@@ -547,7 +544,6 @@ class PostgresStore(MemoryStore):
                         else str(row["agent_response"])
                     ),
                     "context_tokens": int(row["context_tokens"] or 0),
-                    "replayable": bool(row.get("replayable", True)),
                     "signals": signals_by_trace.get(str(row["trace_id"]), {}),
                     "metadata": metadata if isinstance(metadata, dict) else {},
                     "created_at": float(row["created_at"] or 0.0),
@@ -593,89 +589,9 @@ class PostgresStore(MemoryStore):
             "created_at": float(row["created_at"] or 0.0),
         }
 
-    async def get_replay_turns(
-        self,
-        session_id: str,
-        *,
-        turns: Optional[int] = None,
-        trace_ids: Optional[List[str]] = None,
-    ) -> List[Dict[str, Any]]:
-        await self.open()
-        async with self._pool.connection() as conn:
-            if trace_ids is not None:
-                # The turns a request recorded at its context load, by primary key.
-                rows = await self._fetchall(
-                    conn,
-                    """
-                    SELECT trace_id, user_message, agent_response, context_tokens,
-                           replayable, metadata, created_at
-                    FROM memory_turns
-                    WHERE trace_id = ANY(%s) AND session_id = %s
-                    ORDER BY seq ASC
-                    """,
-                    (list(trace_ids), session_id),
-                )
-            else:
-                # The latest summary checkpoint, then the last ``turns`` turns
-                # after it (every one when ``turns`` is None).
-                rows = await self._fetchall(
-                    conn,
-                    """
-                    WITH summary AS (
-                        SELECT trace_id, seq FROM memory_turns
-                        WHERE session_id = %s
-                          AND replayable AND metadata ->> 'type' = 'summary_checkpoint'
-                        ORDER BY seq DESC
-                        LIMIT 1
-                    ),
-                    tail AS (
-                        SELECT trace_id FROM memory_turns AS turn
-                        WHERE session_id = %s
-                          AND replayable
-                          AND (
-                              NOT EXISTS (SELECT 1 FROM summary)
-                              OR turn.seq > (SELECT seq FROM summary)
-                          )
-                        ORDER BY seq DESC
-                        LIMIT %s
-                    )
-                    SELECT trace_id, user_message, agent_response, context_tokens,
-                           replayable, metadata, created_at
-                    FROM memory_turns
-                    WHERE trace_id IN (SELECT trace_id FROM summary UNION ALL SELECT trace_id FROM tail)
-                    ORDER BY seq ASC
-                    """,
-                    (
-                        session_id,
-                        session_id,
-                        None if turns is None else max(0, int(turns)),
-                    ),
-                )
-        return self._replay_turns_from_rows(rows)
-
-    def _replay_turns_from_rows(self, rows: List[Any]) -> List[Dict[str, Any]]:
-        replay: List[Dict[str, Any]] = []
-        for row in rows:
-            metadata = self._load_json_value(row["metadata"])
-            replay.append(
-                {
-                    "trace_id": str(row["trace_id"]),
-                    "user_message": "" if row["user_message"] is None else str(row["user_message"]),
-                    "agent_response": (
-                        "" if row["agent_response"] is None else str(row["agent_response"])
-                    ),
-                    "context_tokens": int(row["context_tokens"] or 0),
-                    "replayable": bool(row["replayable"]),
-                    "metadata": metadata if isinstance(metadata, dict) else {},
-                    "created_at": float(row["created_at"] or 0.0),
-                }
-            )
-        return replay
-
     _APP_TURNS_FILTER = """
         app_id = %s
         AND workflow_id IS NULL
-        AND NOT (metadata ? 'subagent_id')
         AND metadata ->> 'type' IS DISTINCT FROM 'failed_request'
         AND created_at > %s
     """

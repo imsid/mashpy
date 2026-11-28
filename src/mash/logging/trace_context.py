@@ -40,10 +40,6 @@ _request_metadata: contextvars.ContextVar[dict[str, Any] | None] = (
         default=None,
     )
 )
-_subagent_id_prefix: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "mash_subagent_id_prefix",
-    default=None,
-)
 _loop_index: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "mash_loop_index",
     default=None,
@@ -100,26 +96,6 @@ def bound_request_id(request_id: Optional[str]) -> Iterator[None]:
         _request_id.reset(token)
 
 
-def get_subagent_id_prefix() -> Optional[str]:
-    """Get the prefix the current RunSubAgents call derives its child ids from.
-
-    The durable loop binds it from the calling request id and the call's
-    position, so a replayed or retried call derives the same ids and gets
-    back the children it already started.
-    """
-    return _subagent_id_prefix.get()
-
-
-@contextmanager
-def bound_subagent_id_prefix(prefix: Optional[str]) -> Iterator[None]:
-    """Bind the child id prefix for one RunSubAgents call."""
-    token = _subagent_id_prefix.set(prefix)
-    try:
-        yield
-    finally:
-        _subagent_id_prefix.reset(token)
-
-
 def get_loop_index() -> Optional[int]:
     """The agent loop step the current model call belongs to, if any."""
     return _loop_index.get()
@@ -163,9 +139,7 @@ def get_event_session_id() -> Optional[str]:
     """Get the session of the event that started the current request tree.
 
     It is the session an event was posted to (the one ``/resume`` and
-    ``POST /sessions/{id}/events`` use). A request posted for an event gets
-    its own session; a ``RunSubAgents`` child, at any depth, gets the session
-    of the event that started the tree. ``None`` for a request a workflow
+    ``POST /sessions/{id}/events`` use). ``None`` for a request a workflow
     started.
     """
     return _event_session_id.get()

@@ -1,30 +1,26 @@
-"""H2A relay for calls agent processes make to the host.
+"""H2A relay for calls the companion's process makes to the host.
 
-The companion, in its process, starts the request of the agent it routed a
-message to through these routes, never directly, and starts and reads the
-workflow runs it routes to. A ``RunSubAgents`` call starts its children here. They
-speak H2A as ``AgentServer`` does (no ``{data}`` envelope), so the agent uses a
-plain ``AgentClient`` pointed at ``{host}/h2a``. Each call authenticates with
-the caller's agent token; the host checks it against the request's ``parent``
-and the host snapshot stored with the parent request, not the caller's body:
-a child runs only on one of the host's agents under the parent request's app
-and policy, and a workflow runs only when the host lists it. So a caller can
-neither widen its host nor name another app or policy.
+The companion starts the request of the agent it routed a message to through
+these routes, never directly, and starts and reads the workflow runs it routes
+to. They speak H2A as ``AgentServer`` does (no ``{data}`` envelope), so the
+companion uses a plain ``AgentClient`` pointed at ``{host}/h2a``. Each call
+authenticates with the caller's agent token; the host checks it against the
+request's ``parent`` and the host snapshot stored with the parent request, not
+the caller's body: a routed request runs only on one of the host's agents, in
+the companion's session, under the parent request's app and policy, and a
+workflow runs only when the host lists it. So a caller can neither widen its
+host nor name another app or policy.
 """
 
 from __future__ import annotations
 
-from typing import AsyncIterator
-
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 
 from mash.agents.companion import COMPANION_AGENT_ID
 from mash.runtime.client import (
     AgentClientError,
     AgentUnavailableError,
-    InteractionClosedError,
-    InvalidInteractionResponseError,
     SessionPolicyConflictError,
 )
 from mash.runtime.events import RuntimeEventType
@@ -37,7 +33,7 @@ from mash.workflows.service import (
     WorkflowNotFoundError,
 )
 
-from .common import build_runtime_event_sse_payload, state_from_request
+from .common import state_from_request
 
 
 def h2a_error(status_code: int, code: str, message: str) -> JSONResponse:
@@ -72,41 +68,6 @@ async def _stored_host(store, request_id: str) -> dict | None:
     return dict(host) if isinstance(host, dict) else None
 
 
-async def _check_continued_session(
-    pool, store, *, session_id: str, agent_id: str, caller_session_id: str
-) -> JSONResponse | None:
-    """None when a child of ``agent_id`` may continue ``session_id``.
-
-    The session must have no requests yet, or only requests of ``agent_id``
-    whose turns carry the caller's session as ``primary_session_id``.
-    """
-    requests = await store.list_session_requests(session_id)
-    if any(record.get("agent_id") != agent_id for record in requests):
-        return h2a_error(
-            403, "FORBIDDEN", f"session '{session_id}' is not a session of '{agent_id}'"
-        )
-    if not requests:
-        return None
-    memory = pool.get_memory_store(agent_id)
-    if memory is None:
-        return h2a_error(
-            403, "FORBIDDEN", f"sessions of '{agent_id}' cannot be continued"
-        )
-    turns = await memory.get_turns(session_id=session_id, agent_id=agent_id)
-    for turn in turns:
-        metadata = turn.get("metadata") or {}
-        if (
-            metadata.get("subagent_id") != agent_id
-            or metadata.get("primary_session_id") != caller_session_id
-        ):
-            return h2a_error(
-                403,
-                "FORBIDDEN",
-                f"session '{session_id}' was not started from the caller's session",
-            )
-    return None
-
-
 def build_h2a_router() -> APIRouter:
     router = APIRouter(prefix="/h2a")
 
@@ -122,7 +83,7 @@ def build_h2a_router() -> APIRouter:
         return caller
 
     @router.post("/agent/{agent_id}/request")
-    async def submit_subagent_request(request: Request, agent_id: str) -> Response:
+    async def submit_routed_request(request: Request, agent_id: str) -> Response:
         caller = _caller(request)
         if isinstance(caller, JSONResponse):
             return caller
@@ -138,12 +99,11 @@ def build_h2a_router() -> APIRouter:
             parent_request_metadata(parent, agent_id=agent_id)
         except ValueError as exc:
             return h2a_error(400, "INVALID_PARENT", str(exc))
-        kind = parent.get("kind")
-        if kind not in ("subagent", "conversation") or parent.get("agent_id") != caller:
-            return h2a_error(
-                403, "FORBIDDEN", f"agent '{caller}' may only submit its own subagent calls"
-            )
-        if kind == "conversation" and caller != COMPANION_AGENT_ID:
+        if (
+            parent.get("kind") != "conversation"
+            or caller != COMPANION_AGENT_ID
+            or parent.get("agent_id") != caller
+        ):
             return h2a_error(
                 403, "FORBIDDEN", "only the companion routes a conversation's requests"
             )
@@ -189,27 +149,14 @@ def build_h2a_router() -> APIRouter:
                 validate_request_id(request_id)
             except ValueError as exc:
                 return h2a_error(400, "INVALID_REQUEST", str(exc))
-        if kind == "conversation":
-            # A routed request runs in the companion's session, where it reads
-            # and writes the conversation's board.
-            if session_id.strip() != identity.session_id:
-                return h2a_error(
-                    403,
-                    "FORBIDDEN",
-                    "a routed request runs in the session of the request that routed it",
-                )
-        # A session other than the child's own new one continues earlier work:
-        # it must be one this agent ran for children of the caller's session.
-        elif session_id.strip() != request_id:
-            refused = await _check_continued_session(
-                state.pool,
-                store,
-                session_id=session_id.strip(),
-                agent_id=agent_id,
-                caller_session_id=str(parent.get("session_id")),
+        # A routed request runs in the companion's session, where it reads
+        # and writes the conversation's board.
+        if session_id.strip() != identity.session_id:
+            return h2a_error(
+                403,
+                "FORBIDDEN",
+                "a routed request runs in the session of the request that routed it",
             )
-            if refused is not None:
-                return refused
 
         # The event session is the parent's, as stored; the caller's copy is
         # not trusted.
@@ -252,111 +199,6 @@ def build_h2a_router() -> APIRouter:
                 "status": "accepted",
             },
             status_code=202,
-        )
-
-    async def _own_child(
-        request: Request, agent_id: str, request_id: str
-    ) -> JSONResponse | None:
-        """None when the caller submitted ``request_id`` on ``agent_id``."""
-        caller = _caller(request)
-        if isinstance(caller, JSONResponse):
-            return caller
-        state = state_from_request(request)
-        store = state.pool.get_runtime_store()
-        events = await store.list_request_events(request_id) if store is not None else []
-        accepted = next(
-            (e for e in events if e.event_type == RuntimeEventType.INVOKE_AGENT_START.value),
-            None,
-        )
-        if accepted is None or accepted.agent_id != agent_id:
-            return h2a_error(404, "REQUEST_NOT_FOUND", "Request not found")
-        parent = dict((accepted.payload or {}).get("request_metadata") or {}).get("parent")
-        if not isinstance(parent, dict) or parent.get("agent_id") != caller:
-            return h2a_error(
-                403, "FORBIDDEN", f"agent '{caller}' did not submit request '{request_id}'"
-            )
-        return None
-
-    @router.post("/agent/{agent_id}/request/{request_id}/cancel")
-    async def cancel_subagent_request(
-        request: Request, agent_id: str, request_id: str
-    ) -> Response:
-        refused = await _own_child(request, agent_id, request_id)
-        if refused is not None:
-            return refused
-        try:
-            client = state_from_request(request).pool.get_client(agent_id)
-        except AgentDisabledError as exc:
-            return h2a_error(409, "AGENT_DISABLED", str(exc))
-        try:
-            result = await client.cancel_request(request_id)
-        except AgentUnavailableError as exc:
-            return h2a_error(503, "AGENT_UNAVAILABLE", str(exc))
-        except AgentClientError as exc:
-            return h2a_error(502, "AGENT_ERROR", str(exc))
-        return JSONResponse(result)
-
-    @router.post("/agent/{agent_id}/request/{request_id}/interaction")
-    async def answer_subagent_interaction(
-        request: Request, agent_id: str, request_id: str
-    ) -> Response:
-        refused = await _own_child(request, agent_id, request_id)
-        if refused is not None:
-            return refused
-        try:
-            body = await request.json()
-        except ValueError:
-            return h2a_error(400, "INVALID_JSON", "Request body must be valid JSON")
-        if not isinstance(body, dict):
-            return h2a_error(400, "INVALID_REQUEST", "Request body must be an object")
-        interaction_id = body.get("interaction_id")
-        if not isinstance(interaction_id, str) or not interaction_id.strip():
-            return h2a_error(400, "INVALID_REQUEST", "interaction_id is required")
-        try:
-            client = state_from_request(request).pool.get_client(agent_id)
-        except AgentDisabledError as exc:
-            return h2a_error(409, "AGENT_DISABLED", str(exc))
-        try:
-            result = await client.post_interaction(
-                request_id,
-                interaction_id=interaction_id.strip(),
-                response=body.get("response"),
-            )
-        except InvalidInteractionResponseError as exc:
-            return h2a_error(400, "INVALID_RESPONSE", str(exc))
-        except InteractionClosedError as exc:
-            return h2a_error(409, "INTERACTION_CLOSED", str(exc))
-        except AgentUnavailableError as exc:
-            return h2a_error(503, "AGENT_UNAVAILABLE", str(exc))
-        except AgentClientError as exc:
-            return h2a_error(404, "INTERACTION_NOT_FOUND", str(exc))
-        return JSONResponse(result)
-
-    @router.get("/agent/{agent_id}/request/{request_id}")
-    async def stream_subagent_request(
-        request: Request, agent_id: str, request_id: str
-    ) -> Response:
-        refused = await _own_child(request, agent_id, request_id)
-        if refused is not None:
-            return refused
-        try:
-            after = max(0, int(request.query_params.get("after") or 0))
-        except ValueError:
-            return h2a_error(400, "INVALID_REQUEST", "after must be an integer")
-        client = state_from_request(request).pool.get_client(agent_id)
-
-        # The child's seq goes through as each frame's id, so a caller whose
-        # stream broke reads on after the last event it has.
-        async def _generate() -> AsyncIterator[str]:
-            async for event in client.stream_response(request_id, after=after):
-                yield build_runtime_event_sse_payload(
-                    str(event.get("event") or ""), event.get("data"), seq=event.get("seq")
-                )
-
-        return StreamingResponse(
-            _generate(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
         )
 
     async def _own_parent(

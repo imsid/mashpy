@@ -128,20 +128,6 @@ Every entry read has `trace_id`, `session_id`, `seq`, `agent_id`,
   there is none. With `up_to`, only entries up to that `seq`: the position a
   routed request recorded at its context load.
 
-### Own-Session Replay
-
-`get_replay_turns(session_id, *, turns=None, trace_ids=None) -> list[dict]`
-- The turns a request replays into its context, oldest first: the latest
-  replayable `summary_checkpoint` turn, if any, then the last `turns`
-  replayable turns after it, or every one when `turns` is None (compaction).
-  Same shape as `get_turns`, without `signals`.
-- With `trace_ids`, those turns of the session instead: the ones a request
-  recorded on `mash.context_load.end`, so a recovered request replays the same
-  turns.
-- The runtime calls it with `AgentConfig.conversation_history_turns` when it
-  loads the context of a request in an agent's own session, unless that is 0.
-  It reads every agent's turns in the session, in `seq` order.
-
 `get_turn(trace_id, agent_id, session_id=None) -> dict | None`
 - One turn by its trace id, the primary key, when it belongs to `agent_id` (and to `session_id` when given). The row has `trace_id`, `session_id`, `user_message`, `agent_response`, `metadata` and `created_at`.
 

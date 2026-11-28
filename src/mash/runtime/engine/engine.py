@@ -8,7 +8,7 @@ the engine holds nothing that a restart would lose:
   That one query is all recovery costs; an idle engine makes no others.
 - At most ``MASH_AGENT_MAX_RUNNING`` requests (default 32) work at once; the
   others wait for a slot, recovered requests included. A request gives its
-  slot back while it waits on the user or on its ``RunSubAgents`` children.
+  slot back while it waits on the user.
 - ``cancel_request`` records the request cancelled and stops its loop at the
   next step boundary.
 - ``continue_request`` runs a request on from its events; recovery
@@ -125,7 +125,7 @@ class RequestEngine:
         # (a tool call, a model call); the new request starts after it, so
         # the two never run in one session at once. Cancel reports the
         # request cancelled at once, so a caller may resubmit to the session
-        # before that step ends (RunSubAgents after a timeout).
+        # before that step ends.
         finishing = [
             task
             for other_id, other in self._runs.items()

@@ -13,7 +13,6 @@ from typing import Any, Mapping
 from ..runtime.events.types import RuntimeEvent
 from . import semconv
 from .ids import span_id_hex, trace_id_hex
-from .loading import load_request_tree
 from .projection import (
     KIND_INTERNAL,
     STATUS_ERROR,
@@ -31,13 +30,13 @@ _CANCELLED = "cancelled"
 def project_workflow_run(
     run: Any,
     steps: list[Any],
-    requests: Mapping[str, tuple[list[RuntimeEvent], dict[str, list[RuntimeEvent]]]],
+    requests: Mapping[str, list[RuntimeEvent]],
     *,
     capture_content: bool | None = None,
     resource: Mapping[str, Any] | None = None,
 ) -> Projection:
     """``run`` and ``steps`` are workflow store records; ``requests`` maps an
-    agent step's request id to its events and its children's."""
+    agent step's request id to its events."""
     if capture_content is None:
         capture_content = capture_content_enabled()
     trace_hex = trace_id_hex(run.run_id)
@@ -92,10 +91,8 @@ def project_workflow_run(
         observed_at = max(observed_at, span.end_time or step_start)
         request = requests.get(step.agent_request_id or "")
         if request is not None:
-            events, children = request
             nested = project_request(
-                events,
-                children=children,
+                request,
                 capture_content=capture_content,
                 parent=(trace_hex, span.span_id),
             )
@@ -118,10 +115,10 @@ async def load_workflow_projection(
     """The projection of one finished run from ``list_finished_runs``."""
     run = finished["run"]
     steps = await workflow_store.get_run_steps(run.run_id)
-    requests: dict[str, tuple[list[RuntimeEvent], dict[str, list[RuntimeEvent]]]] = {}
+    requests: dict[str, list[RuntimeEvent]] = {}
     for step in steps:
         if step.agent_request_id and step.agent_request_id not in requests:
-            requests[step.agent_request_id] = await load_request_tree(
-                runtime_store, step.agent_request_id
+            requests[step.agent_request_id] = await runtime_store.list_request_events(
+                step.agent_request_id
             )
     return project_workflow_run(run, steps, requests)

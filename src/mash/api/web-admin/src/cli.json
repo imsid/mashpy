@@ -1685,11 +1685,6 @@
         "aliases": []
       },
       {
-        "name": "subagent",
-        "help": "The last request's subagents: list them, or show one (<n>)",
-        "aliases": []
-      },
-      {
         "name": "tools",
         "help": "The tools and skills of those agents",
         "aliases": []
@@ -1701,7 +1696,7 @@
       },
       {
         "name": "usage",
-        "help": "Tokens this session used, by agent, subagents included",
+        "help": "Tokens this session used, by agent",
         "aliases": []
       },
       {

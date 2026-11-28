@@ -135,14 +135,11 @@ class RequestEvents:
         at: float,
         *,
         arguments: dict[str, Any] | None = None,
-        subagents: list[dict[str, str]] | None = None,
     ) -> "RequestEvents":
         payload: dict[str, Any] = {
             "arguments": arguments or {},
             "attributes": _tool_attributes(call_id, name),
         }
-        if subagents is not None:
-            payload["subagents"] = subagents
         return self._add(RuntimeEventType.EXECUTE_TOOL_START.value, at, payload, loop_index=loop)
 
     def tool_end(

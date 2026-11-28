@@ -11,7 +11,7 @@
 - `policies`: the `Policy` model (sandbox, browser sites, wait cap) and the `PolicyStore` over the `policies` table.
 - `sessions`: sessions and events: the `EventStore` over the `sessions` and `events` tables, and the host's `EventService`, which queues each session's events, runs them one at a time through the companion and the request it routes to, and records their outcomes.
 - `cli`: the `mash` command-line, remote shell flow, and terminal rendering.
-- `tools`: built-in tools such as the sandbox tools (`run_code`, `edit_file`, `sandbox_put`, `sandbox_get`), the browser tools, MCP-backed tools, the board tools (`read_board`, `search_board`) and `RunSubAgents`.
+- `tools`: built-in tools such as the sandbox tools (`run_code`, `edit_file`, `sandbox_put`, `sandbox_get`), the browser tools, MCP-backed tools, and the board tools (`read_board`, `search_board`).
 - `sandbox`: per-policy sandboxes where agents' code runs: the daemon inside each one, the Docker provider, and the host's `SandboxManager`.
 - `browser`: per-policy browsers that agents listing sites drive: the daemon inside each one (Chromium, Playwright MCP and the live view), the Docker provider, and the host's `BrowserManager`.
 - `skills`: optional skill abstractions and registration.

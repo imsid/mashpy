@@ -128,7 +128,8 @@ class RuntimeEvent:
 class RequestIdentity:
     """Who a request runs for: the agent it was accepted for, the app that
     posted it, the policy it runs under with the snapshot it took, its
-    session, and the request that started it with RunSubAgents, if any."""
+    session, and the request that started it (the companion's, for a routed
+    request), if any."""
 
     agent_id: str
     app_id: Optional[str] = None
@@ -192,8 +193,8 @@ def accepted_request(event: RuntimeEvent) -> Optional[AcceptedRequest]:
 def usage_totals(agents: list[dict[str, Any]]) -> dict[str, Any]:
     """A session's usage: its per-agent rows, ordered, and their sums.
 
-    Agents the session's own requests ran come first, then subagents by
-    tokens, most first.
+    Agents the session's own requests ran come first, then the agents its
+    requests routed to, by tokens, most first.
     """
     agents = sorted(
         agents,
@@ -209,7 +210,7 @@ def usage_totals(agents: list[dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "request_count": total("request_count"),
-        "subagent_count": total("subagent_count"),
+        "routed_count": total("routed_count"),
         "input_tokens": total("input_tokens"),
         "output_tokens": total("output_tokens"),
         "total_tokens": total("input_tokens") + total("output_tokens"),

@@ -10,7 +10,6 @@ H2A HTTP call with the agent's token.
 from __future__ import annotations
 
 import functools
-import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +24,7 @@ from conftest import build_test_stores
 from mash.api import create_app
 from mash.api.config import MashHostConfig
 from mash.api.routes.h2a import build_h2a_router
-from mash.runtime.client import InteractionClosedError
+from mash.agents.companion import COMPANION_AGENT_ID
 from mash.runtime import Host, HostBuilder
 from mash.runtime.agent_process import HostRelay, build_agent_server
 from mash.runtime.events import RequestStatus, RuntimeEvent, RuntimeEventType
@@ -190,9 +189,9 @@ class BuildAgentServerTests(unittest.TestCase):
             build_agent_server(_build_pool(), "missing", token="tok", host_api_url="http://host")
 
 
-def _parent(request_id: str, agent_id: str = "primary-app") -> dict:
+def _parent(request_id: str, agent_id: str = COMPANION_AGENT_ID) -> dict:
     return {
-        "kind": "subagent",
+        "kind": "conversation",
         "request_id": request_id,
         "agent_id": agent_id,
         "session_id": "s-1",
@@ -204,38 +203,17 @@ def _parent(request_id: str, agent_id: str = "primary-app") -> dict:
 class _RecordingClient:
     def __init__(self) -> None:
         self.calls: list[dict] = []
-        self.cancelled: list[str] = []
-        self.answers: list[tuple[str, str, Any]] = []
-        self.closed: set[str] = set()
-        self.streams: list[tuple[str, int]] = []
 
     async def post_request(self, message: str, **kwargs: Any) -> str:
         self.calls.append({"message": message, **kwargs})
-        return "req-sub"
-
-    async def cancel_request(self, request_id: str) -> dict:
-        self.cancelled.append(request_id)
-        return {"request_id": request_id, "status": "cancelled"}
-
-    async def stream_response(self, request_id: str, *, after: int = 0, **kwargs: Any):
-        self.streams.append((request_id, after))
-        for seq, name in ((7, "chat.end"), (8, "request.completed")):
-            if seq > after:
-                yield {"event": name, "data": {"request_id": request_id}, "seq": seq}
-
-    async def post_interaction(self, request_id: str, *, interaction_id: str, response: Any) -> dict:
-        if interaction_id in self.closed:
-            raise InteractionClosedError(f"interaction '{interaction_id}' is no longer open")
-        self.answers.append((request_id, interaction_id, response))
-        return {"ok": True, "interaction_id": interaction_id}
-
+        return "req-routed"
 
 class H2ARelayAuthTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client_for_research = _RecordingClient()
         self.store, self.memory = build_test_stores()
         pool = SimpleNamespace(
-            list_agents=lambda: ["primary-app", "research", "other"],
+            list_agents=lambda: [COMPANION_AGENT_ID, "research", "other"],
             get_client=lambda agent_id: self.client_for_research,
             get_runtime_store=lambda: self.store,
             get_memory_store=lambda agent_id: self.memory,
@@ -245,7 +223,7 @@ class H2ARelayAuthTests(unittest.TestCase):
         app.state.runtime_state = SimpleNamespace(pool=pool, host_secret=SECRET)
         self.app = app
         self.http = TestClient(app)
-        self._accept("req-1", agent_id="primary-app", app_id="app-1", host=HOST_SNAPSHOT)
+        self._accept("req-1", agent_id=COMPANION_AGENT_ID, app_id="app-1", host=HOST_SNAPSHOT)
 
     def _accept(
         self,
@@ -284,13 +262,13 @@ class H2ARelayAuthTests(unittest.TestCase):
         )
 
     def _submit(
-        self, *, caller: str = "primary-app", target: str = "research", **overrides: Any
+        self, *, caller: str = COMPANION_AGENT_ID, target: str = "research", **overrides: Any
     ):
         body = {
             "message": "analyze",
-            # A new child session is named after the child's request id.
-            "session_id": "req-1-sub-0-0",
-            "request_id": "req-1-sub-0-0",
+            # A routed request runs in the companion's session.
+            "session_id": "s-1",
+            "request_id": "req-1-route",
             "host": HOST_SNAPSHOT,
             "parent": _parent("req-1"),
         }
@@ -301,22 +279,23 @@ class H2ARelayAuthTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {derive_agent_token(SECRET, caller)}"},
         )
 
-    def test_forwards_an_allowed_subagent_call(self) -> None:
+    def test_forwards_a_routed_request(self) -> None:
         resp = self._submit()
 
         self.assertEqual(resp.status_code, 202)
-        self.assertEqual(resp.json()["request_id"], "req-sub")
+        self.assertEqual(resp.json()["request_id"], "req-routed")
         [call] = self.client_for_research.calls
-        self.assertEqual(call["request_id"], "req-1-sub-0-0")
+        self.assertEqual(call["request_id"], "req-1-route")
+        self.assertEqual(call["session_id"], "s-1")
         self.assertEqual(call["host"], HOST_SNAPSHOT)
-        self.assertEqual(call["parent"]["agent_id"], "primary-app")
+        self.assertEqual(call["parent"]["agent_id"], COMPANION_AGENT_ID)
         self.assertEqual(
             (call["app_id"], call["policy_id"], call["policy"]), ("app-1", "p-1", DEFAULT_POLICY)
         )
 
     def test_the_parents_stored_event_session_replaces_the_callers(self) -> None:
         self._accept(
-            "req-ev", agent_id="primary-app", app_id="app-1", host=HOST_SNAPSHOT,
+            "req-ev", agent_id=COMPANION_AGENT_ID, app_id="app-1", host=HOST_SNAPSHOT,
             event_session_id="s-user",
         )
 
@@ -349,7 +328,7 @@ class H2ARelayAuthTests(unittest.TestCase):
         self.assertEqual(self.client_for_research.calls, [])
 
     def test_a_parent_without_an_app_or_policy_is_400(self) -> None:
-        self._accept("req-anon", agent_id="primary-app", host=HOST_SNAPSHOT)
+        self._accept("req-anon", agent_id=COMPANION_AGENT_ID, host=HOST_SNAPSHOT)
 
         resp = self._submit(parent=_parent("req-anon"))
 
@@ -380,14 +359,22 @@ class H2ARelayAuthTests(unittest.TestCase):
 
         self.assertEqual(resp.status_code, 401)
 
-    def test_caller_must_be_the_parent_agent(self) -> None:
-        resp = self._submit(caller="other")
+    def test_only_the_companion_routes(self) -> None:
+        self._accept("req-o", agent_id="other", app_id="app-1", host=HOST_SNAPSHOT)
+
+        resp = self._submit(caller="other", parent=_parent("req-o", agent_id="other"))
 
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(self.client_for_research.calls, [])
 
-    def test_subagent_must_be_in_the_parents_stored_host(self) -> None:
-        self._accept("req-w", agent_id="primary-app", app_id="app-1",
+    def test_a_routed_request_runs_in_the_companions_session(self) -> None:
+        resp = self._submit(session_id="s-elsewhere")
+
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(self.client_for_research.calls, [])
+
+    def test_the_target_must_be_in_the_parents_stored_host(self) -> None:
+        self._accept("req-w", agent_id=COMPANION_AGENT_ID, app_id="app-1",
                      host={**HOST_SNAPSHOT, "agents": ["writer"]})
 
         resp = self._submit(parent=_parent("req-w"))
@@ -409,7 +396,7 @@ class H2ARelayAuthTests(unittest.TestCase):
         self.assertEqual(self.client_for_research.calls[0]["host"], HOST_SNAPSHOT)
 
     def test_a_parent_without_a_host_may_not_claim_one(self) -> None:
-        self._accept("req-bare", agent_id="primary-app", app_id="app-1")
+        self._accept("req-bare", agent_id=COMPANION_AGENT_ID, app_id="app-1")
 
         resp = self._submit(parent=_parent("req-bare"))
 
@@ -417,15 +404,15 @@ class H2ARelayAuthTests(unittest.TestCase):
         self.assertEqual(self.client_for_research.calls, [])
 
     def test_the_caller_may_not_target_itself(self) -> None:
-        resp = self._submit(target="primary-app")
+        resp = self._submit(target=COMPANION_AGENT_ID)
 
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(self.client_for_research.calls, [])
 
     def test_without_a_host_there_is_no_target(self) -> None:
-        self._accept("req-bare", agent_id="primary-app", app_id="app-1")
+        self._accept("req-bare", agent_id=COMPANION_AGENT_ID, app_id="app-1")
         bare = _parent("req-bare")
-        for target in ("primary-app", "research"):
+        for target in (COMPANION_AGENT_ID, "research"):
             with self.subTest(target=target):
                 resp = self._submit(target=target, host=None, parent=bare)
                 self.assertEqual(resp.status_code, 403)
@@ -436,117 +423,6 @@ class H2ARelayAuthTests(unittest.TestCase):
 
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(self.client_for_research.calls, [])
-
-    def _seed_child_session(
-        self, session_id: str, *, agent_id: str = "research", primary_session_id: str = "s-1"
-    ) -> None:
-        import asyncio
-
-        self._accept(
-            f"{session_id}-req", agent_id=agent_id, app_id="app-1",
-            parent=_parent("req-1"), session_id=session_id,
-        )
-        asyncio.run(
-            self.memory.append_entry(
-                trace_id=f"{session_id}-t",
-                session_id=session_id,
-                agent_id=agent_id,
-                user_message="earlier brief",
-                agent_response="earlier answer",
-                signals={},
-                context_tokens=0,
-                metadata={"subagent_id": agent_id, "primary_session_id": primary_session_id},
-            )
-        )
-
-    def test_a_child_may_continue_its_agents_session_from_the_same_caller_session(self) -> None:
-        self._seed_child_session("sess-a")
-
-        resp = self._submit(session_id="sess-a")
-
-        self.assertEqual(resp.status_code, 202, resp.text)
-        self.assertEqual(self.client_for_research.calls[0]["session_id"], "sess-a")
-
-    def test_a_session_with_no_requests_yet_is_accepted(self) -> None:
-        self.assertEqual(self._submit(session_id="sess-new").status_code, 202)
-
-    def test_a_session_of_another_agent_is_403(self) -> None:
-        self._seed_child_session("sess-b", agent_id="other")
-        # The caller's own session holds the primary's requests.
-        for session_id in ("sess-b", "s-1"):
-            with self.subTest(session_id=session_id):
-                resp = self._submit(session_id=session_id)
-                self.assertEqual(resp.status_code, 403)
-        self.assertEqual(self.client_for_research.calls, [])
-
-    def test_a_session_started_from_another_caller_session_is_403(self) -> None:
-        self._seed_child_session("sess-c", primary_session_id="s-other")
-
-        resp = self._submit(session_id="sess-c")
-
-        self.assertEqual(resp.status_code, 403)
-        self.assertEqual(self.client_for_research.calls, [])
-
-    def _cancel(self, request_id: str, *, caller: str = "primary-app"):
-        return self.http.post(
-            f"/h2a/agent/research/request/{request_id}/cancel",
-            headers={"Authorization": f"Bearer {derive_agent_token(SECRET, caller)}"},
-        )
-
-    def test_the_parent_agent_may_cancel_its_child(self) -> None:
-        self._accept("child-1", agent_id="research", app_id="app-1", parent=_parent("req-1"))
-
-        resp = self._cancel("child-1")
-
-        self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertEqual(self.client_for_research.cancelled, ["child-1"])
-
-    def test_another_agent_may_not_cancel_the_child(self) -> None:
-        self._accept("child-1", agent_id="research", app_id="app-1", parent=_parent("req-1"))
-
-        self.assertEqual(self._cancel("child-1", caller="other").status_code, 403)
-        self.assertEqual(self._cancel("missing").status_code, 404)
-        self.assertEqual(self.client_for_research.cancelled, [])
-
-    def _answer(self, request_id: str, body: dict, *, caller: str = "primary-app"):
-        return self.http.post(
-            f"/h2a/agent/research/request/{request_id}/interaction",
-            json=body,
-            headers={"Authorization": f"Bearer {derive_agent_token(SECRET, caller)}"},
-        )
-
-    def test_the_parent_agent_may_answer_its_childs_interaction(self) -> None:
-        self._accept("child-1", agent_id="research", app_id="app-1", parent=_parent("req-1"))
-
-        resp = self._answer("child-1", {"interaction_id": "itr_1", "response": "approve"})
-
-        self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertEqual(self.client_for_research.answers, [("child-1", "itr_1", "approve")])
-
-    def test_another_agent_may_not_answer_the_childs_interaction(self) -> None:
-        self._accept("child-1", agent_id="research", app_id="app-1", parent=_parent("req-1"))
-        body = {"interaction_id": "itr_1", "response": "approve"}
-
-        self.assertEqual(self._answer("child-1", body, caller="other").status_code, 403)
-        self.assertEqual(self._answer("missing", body).status_code, 404)
-        self.assertEqual(self.client_for_research.answers, [])
-
-    def test_an_answer_needs_an_interaction_id(self) -> None:
-        self._accept("child-1", agent_id="research", app_id="app-1", parent=_parent("req-1"))
-
-        resp = self._answer("child-1", {"response": "approve"})
-
-        self.assertEqual(resp.status_code, 400)
-        self.assertEqual(self.client_for_research.answers, [])
-
-    def test_a_closed_interaction_is_409(self) -> None:
-        self._accept("child-1", agent_id="research", app_id="app-1", parent=_parent("req-1"))
-        self.client_for_research.closed.add("itr_1")
-
-        resp = self._answer("child-1", {"interaction_id": "itr_1", "response": "approve"})
-
-        self.assertEqual(resp.status_code, 409)
-        self.assertEqual(resp.json()["error"]["code"], "INTERACTION_CLOSED")
 
     def test_workflow_parent_is_rejected(self) -> None:
         resp = self._submit(
@@ -559,63 +435,6 @@ class H2ARelayAuthTests(unittest.TestCase):
         self.app.state.runtime_state.host_secret = None
 
         self.assertEqual(self._submit().status_code, 503)
-
-    def test_stream_is_only_for_the_submitting_agent(self) -> None:
-        import asyncio
-
-        asyncio.run(
-            self.store.append_event(
-                RuntimeEvent(
-                    request_id="req-sub",
-                    agent_id="research",
-                    session_id="s-1",
-                    event_type=RuntimeEventType.INVOKE_AGENT_START.value,
-                    dedupe_key="request.accepted",
-                    payload={"request_metadata": {"parent": {"agent_id": "primary-app"}}},
-                )
-            )
-        )
-        other = derive_agent_token(SECRET, "other")
-
-        resp = self.http.get(
-            "/h2a/agent/research/request/req-sub",
-            headers={"Authorization": f"Bearer {other}"},
-        )
-        missing = self.http.get(
-            "/h2a/agent/research/request/req-missing",
-            headers={"Authorization": f"Bearer {other}"},
-        )
-
-        self.assertEqual(resp.status_code, 403)
-        self.assertEqual(missing.status_code, 404)
-
-    def test_the_stream_reads_on_after_the_last_event_and_carries_seqs(self) -> None:
-        import asyncio
-
-        asyncio.run(
-            self.store.append_event(
-                RuntimeEvent(
-                    request_id="req-sub",
-                    agent_id="research",
-                    session_id="s-1",
-                    event_type=RuntimeEventType.INVOKE_AGENT_START.value,
-                    dedupe_key="request.accepted",
-                    payload={"request_metadata": {"parent": {"agent_id": "primary-app"}}},
-                )
-            )
-        )
-        primary = derive_agent_token(SECRET, "primary-app")
-
-        resp = self.http.get(
-            "/h2a/agent/research/request/req-sub?after=7",
-            headers={"Authorization": f"Bearer {primary}"},
-        )
-
-        self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertEqual(self.client_for_research.streams, [("req-sub", 7)])
-        self.assertIn("id: 8\nevent: request.completed", resp.text)
-        self.assertNotIn("chat.end", resp.text)
-
 
 class AgentProcessEndToEndTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_companion_routes_to_a_host_agent_through_the_host_relay(self) -> None:

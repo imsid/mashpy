@@ -45,7 +45,7 @@ class ComputeRowMetricsTests(unittest.TestCase):
             _ev("companion", "invoke_agent.start", 100.0),
             _ev("companion", "chat.start", 100.1),  # ignored
             _llm("companion", 101.0, i=300, o=50, cr=1000),
-            _tool("companion", 101.5, "RunSubAgents"),
+            _tool("companion", 101.5, "lookup"),
             _ev("helper", "invoke_agent.start", 101.6),
             _llm("helper", 102.0, i=4000, o=200, finish="tool_use"),
             _tool("helper", 102.1, "bash"),
@@ -71,7 +71,7 @@ class ComputeRowMetricsTests(unittest.TestCase):
         self.assertEqual(m.tokens.input, 300 + 350 + 4000)
         self.assertEqual(m.tokens.output, 50 + 90 + 200)
         self.assertEqual(m.tokens.cache_read, 1000 + 1200)
-        self.assertEqual(m.tool_call_breakdown, {"RunSubAgents": 1, "bash": 2})
+        self.assertEqual(m.tool_call_breakdown, {"lookup": 1, "bash": 2})
 
     def test_wall_clock_latency(self) -> None:
         m = compute_row_metrics(self._session(), router_agent_id="companion")

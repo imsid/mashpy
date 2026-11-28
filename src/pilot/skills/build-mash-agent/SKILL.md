@@ -296,22 +296,17 @@ AgentConfig(
     skills_enabled=True,                  # set False to disable the Skill meta-tool
     prompt_caching_enabled=True,          # cache the system prompt + tools with the provider
     streaming_enabled=True,               # stream tokens and emit chat.delta events
-    conversation_history_turns=3,         # earlier turns replayed as text: message and reply (0 = none)
     max_parallel_tools=8,                 # cap on parallel-safe tool calls run concurrently per turn
-    subagent_timeout_seconds=3600,       # RunSubAgents wait: the default and the most a call may ask for
-    compaction_token_threshold=500_000,   # summarize history once the last turn's context reaches this (0 = off)
     tool_result_context_chars=20_000,     # longer tool results are saved to a sandbox file the model reads
-    compaction_temperature=0.0,           # sampling temperature for the summary pass
     provider_options={},                  # sent with every model call, provider-specific (e.g. {"thinking_level": "low"} on Gemini)
     extra={},                             # free-form dict for provider/app-specific options
 )
 ```
 
-A request replays the text of the session's last `conversation_history_turns`
-turns. Once the latest turn's context (all input of its last model call, cached
-included, plus its output, as the provider reports it) reaches
-`compaction_token_threshold`, the session is summarized before
-the next request. Lower it for a model with a small context window.
+An agent keeps no history of its own. A request the companion routes to it
+reads the conversation's board: the latest summary and every entry after it.
+A request outside a conversation, such as a workflow step, starts from the
+system prompt and the message. The companion compacts the board.
 
 ### System Prompt Tips
 
@@ -439,8 +434,7 @@ In a workflow, an `AgentStep`'s `output` model sets the same schema.
 Every request is recorded as OpenTelemetry spans: `invoke_agent <agent>` for
 the run, `chat <model>` for each model call (token usage under `gen_ai.usage.*`),
 `execute_tool <tool>` for each tool call, and `mash.step <n>`,
-`mash.context_load` and `mash.interaction <type>` for the rest. `RunSubAgents`
-children nest under the call that started them. The admin UI's trace drawer
+`mash.context_load` and `mash.interaction <type>` for the rest. The admin UI's trace drawer
 and `GET /api/v1/telemetry/trace/analysis` show these spans, and `/trace` in
 the REPL summarizes them.
 

@@ -2,7 +2,7 @@
 
 ``LocalAgentProvider`` runs each agent's ``AgentServer`` in this process on
 its own ``127.0.0.1`` port, and a host relay (``/h2a``, ``/sandbox`` and
-``/browser``) on another, so every request, subagent call, workflow step,
+``/browser``) on another, so every request, routed request, workflow step,
 sandbox and browser call takes the
 same HTTP path as with agent processes. The servers share the pool's stores,
 standing in for the shared Postgres.

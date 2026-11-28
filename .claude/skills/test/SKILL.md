@@ -23,9 +23,9 @@ Read the change before designing anything around it.
   `src/pilot/catalog/` say which agents exist (the `pilot` guide and the
   `builder`, plus masher's eval agents and the changelog workflow's agent),
   which tools each one registers, and which models back them. Every request
-  to the `guide` host runs on the built-in `companion`, which routes it to
-  `pilot`, `builder` or the changelog workflow with `RunSubAgents` and
-  `RunWorkflow`; a request to one agent goes to `/api/v1/agent/<id>/request`.
+  to the `guide` host runs on the built-in `companion`, which classifies it
+  and routes it to `pilot`, `builder` or the changelog workflow; a request to
+  one agent goes to `/api/v1/agent/<id>/request`.
   `GET /api/v1/agent`, `/api/v1/hosts` and `/api/v1/workflow` say what is
   actually deployed; the changelog workflow's id is `pilot-changelog`.
 - Every agent runs as a subprocess of the host (`mash agent serve`) inside the
@@ -264,13 +264,11 @@ live-view link and waits for Enter.
 ### Case: background requests
 
 Use this when a change touches request mode, the mode or session-requests
-routes, cancel, `RunSubAgents`, the `/h2a` relay, or the REPL's `/bg`,
+routes, cancel, the `/h2a` relay, or the REPL's `/bg`,
 Ctrl-Z and idle watching. Pilot has no sleep tool, so a long-running request
 asks the agent to run `sleep N` through `run_code`; give it a `timeout` above
 N. Send the timer requests to `pilot` (Gemini) directly, since the companion
-has no `run_code`. Send the splitting requests to the `guide` host, where the
-companion is the caller and `pilot` and `builder` (Gemma) are the agents it
-splits work onto.
+has no `run_code`.
 
 ```bash
 # a bg request to pilot
@@ -305,34 +303,6 @@ psql ... -c "select request_id,agent_id,mode,status,started_by,parent_request_id
    - `/bg switch <prefix>` replays the earlier steps (the `run_code` line
      shows again), renders the reply, and the row ends `fg` and `completed`.
    - `/bg switch zz` prints `No background request matches 'zz'.`
-3. **Splitting** (tables): a bg request on the `guide` host saying "Call the RunSubAgents tool
-   exactly once with three items: two with agent_id "pilot" and one with
-   agent_id "builder". Ask each item for one short fact about the Mash
-   framework, answering in one sentence without using any tools. Then
-   combine the three facts into one short answer." Check:
-   - exactly three rows with `parent_request_id` = the parent, agents
-     {pilot, pilot, builder}, `mode=bg`, `started_by=companion`, each in a
-     session of its own whose id is its request id;
-   - the parent's `execute_tool.start` for `RunSubAgents` lists the three
-     children under `payload->'subagents'`, in item order;
-   - the parent's one `execute_tool.end` for `RunSubAgents` holds three entries
-     in item order, each `completed`;
-   - the children's `memory_turns` rows are in their own sessions, with
-     `primary_session_id` in their metadata naming the parent's session;
-   - the parent's turn has `metadata->'ledger'` with three entries, one per
-     child, each naming its session and trace.
-4. **Kill** (API, tables, DBOS): the same split, with each item told to run
-   `sleep 90` through `run_code` (timeout 120) and reply "slept". Once all
-   three children have an `execute_tool.start` row, cancel the parent
-   with `POST .../request/<parent>/cancel`. Within 30 seconds all four rows
-   are `cancelled`, each has one `invoke_agent.end` with `status` `cancelled`
-   and none with `ok`, and
-   `select status from dbos.workflow_status where workflow_uuid='<agent_id>:<request_id>'`
-   is `CANCELLED` for all four, read after the sleeps would have ended.
-
-Gemma can fail the `builder` item. That shows as a `failed` entry in its slot
-while the others complete, which still exercises failure isolation; it is
-model noise, not a defect.
 
 ---
 

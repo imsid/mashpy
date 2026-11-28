@@ -111,13 +111,6 @@ def test_agents_get_sandbox_and_browser_tools() -> None:
                 assert not {"sandbox_put", "sandbox_get"} & guide_tools
                 # Only the guide lists sites, so only it drives the browser.
                 assert {"browser_navigate", "browser_snapshot", "browser_handoff"} <= guide_tools
-                turn_agent = guide.build_turn_agent(
-                    session_id="s-1",
-                    trace_id="trace-1",
-                    host=pool.snapshot_for(pool.get_host(GUIDE_HOST_ID)),
-                )
-                # Only the companion routes; pilot is one of the guide's agents.
-                assert "RunSubAgents" not in turn_agent.tools
 
                 companion = _agent_runtime(pool, COMPANION_AGENT_ID)
                 companion_turn = companion.build_turn_agent(
@@ -128,7 +121,7 @@ def test_agents_get_sandbox_and_browser_tools() -> None:
                 )
                 # The companion routes with a classifier, not tools.
                 assert not {
-                    "RunSubAgents", "RunWorkflow", "ForwardAnswer", "ListAgentTraces",
+                    "RunWorkflow", "ForwardAnswer", "ListAgentTraces",
                     "InspectAgentTrace", "GetAgentTurns",
                 } & set(companion_turn.tools.list_tools())
                 assert "run_code" not in companion_turn.tools

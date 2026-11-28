@@ -118,34 +118,19 @@ class OtlpExporterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(log.trace_id, chat.context.trace_id)
         self.assertEqual(chat.status.status_code.name, "ERROR")
 
-    async def test_a_child_is_exported_with_its_root(self) -> None:
-        parent = (
-            RequestEvents("parent")
-            .accepted(100.0)
-            .chat(0, 100.1, 100.2, tool_calls=[{"id": "c1", "name": "RunSubAgents"}])
-            .tool(0, "c1", "RunSubAgents", 100.3, 102.0,
-                  subagents=[{"agent_id": "research", "request_id": "child"}])
-            .step_end(0, 102.1)
-        )
-        child = (
-            RequestEvents("child", agent_id="research", trace_id="99999999-0000-0000-0000-000000000000",
-                          parent_request_id="parent")
+    async def test_a_routed_request_is_exported_on_its_own(self) -> None:
+        # A request the companion routed has a parent request; it is exported
+        # when it ends, like any other.
+        routed = (
+            RequestEvents("routed", agent_id="research", trace_id="99999999-0000-0000-0000-000000000000",
+                          parent_request_id="companion-req")
             .accepted(100.4).chat(0, 100.5, 101.0).step_end(0, 101.1).end(101.2)
         )
-        await self._seed(parent)
-        await self._seed(child)
-        # The child ended first, but it waits for its root.
-        self.assertEqual(await self.exporter.run_once(), 0)
+        await self._seed(routed)
 
-        parent.end(102.2)
-        await self.store.append_event(parent.events[-1])
         self.assertEqual(await self.exporter.run_once(), 1)
-
-        finished = self.spans.get_finished_spans()
-        self.assertEqual({s.context.trace_id for s in finished}, {finished[0].context.trace_id})
-        child_root = next(s for s in finished if s.name == "invoke_agent research")
-        call = next(s for s in finished if s.name == "execute_tool RunSubAgents")
-        self.assertEqual(child_root.parent.span_id, call.context.span_id)
+        names = {s.name for s in self.spans.get_finished_spans()}
+        self.assertIn("invoke_agent research", names)
 
     async def test_chat_spans_record_the_genai_client_metrics(self) -> None:
         await self._seed(completed_request())

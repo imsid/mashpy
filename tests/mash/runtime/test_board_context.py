@@ -19,7 +19,7 @@ from mash.runtime.engine.rebuild import rebuild_request_state
 from mash.runtime.events import RuntimeEventType
 from mash.testing.runtime_fixtures import TEST_IDENTITY
 
-from test_replay import ReplayTestCase, _Provider, _Spec
+from test_no_history import ReplayTestCase, _Provider, _Spec
 
 SESSION = "conv-1"
 
@@ -73,7 +73,7 @@ class BoardContextTests(_BoardCase):
         await self._entry("e2", "fudge")
         await self._entry("e3", "inbox", type="failed_request", error={"error": "boom"})
         provider = _Provider()
-        runtime = await self._runtime(_Spec(provider, conversation_history_turns=1))
+        runtime = await self._runtime(_Spec(provider))
 
         await self._routed(runtime, "next")
 

@@ -1,4 +1,4 @@
-"""Context, history, and payload helpers for the runtime."""
+"""Context, board, and payload helpers for the runtime."""
 
 from __future__ import annotations
 
@@ -15,15 +15,12 @@ from ..core.context import (
     ToolCall,
 )
 from ..core.context import ToolResult as ContextToolResult
-from ..memory.compaction import compact_conversation
 from ..memory.failed_turns import format_failed_request, is_failed_turn
-from ..logging import get_request_id
 from ..memory.board import board_label, compact_board
 from ..memory.store import BOARD_SUMMARY
 from ..tools.tool_results import context_content
 from . import sessions
 from .factory import is_companion
-from .transcript import render_messages
 
 if TYPE_CHECKING:
     from .service import AgentRuntime
@@ -74,140 +71,47 @@ async def compact_session(
     *,
     reason: str = "manual",
 ) -> tuple[Optional[str], Optional[str]]:
-    """Summarize the session; the summary's text and trace id.
+    """Write the conversation's board summary; its text and trace id.
 
-    On the companion the session is a conversation, and its board gets a
-    summary entry. Elsewhere every turn since the last checkpoint becomes a
-    summary checkpoint, from each turn's user message and reply.
+    Only the companion compacts: its session is a conversation, and its board
+    gets a summary entry. Other agents keep no history to compact.
     """
     session_id_value = str(session_id or self.session_id).strip()
     if not session_id_value:
         raise ValueError("session_id is required")
-    if is_companion(self):
-        trace_id = str(uuid.uuid4())
-        entry = await compact_board(
-            self.store,
-            self.agent.llm,
-            session_id=session_id_value,
-            agent_id=self.agent_id,
-            trace_id=trace_id,
-            threshold=self.agent.config.compaction_token_threshold,
-            max_tokens=self.agent.config.max_tokens,
-            temperature=self.agent.config.compaction_temperature,
-            reason=reason,
+    if not is_companion(self):
+        raise ValueError(
+            f"agent '{self.agent_id}' has no history to compact; only the companion "
+            "compacts a conversation's board"
         )
-        if entry is None:
-            return "", ""
-        return str(entry["agent_response"]), trace_id
-    turns = await self.store.get_replay_turns(session_id=session_id_value)
-    messages, pending, history = _history(turns)
-    if pending:
-        messages.append(Message(role=MessageRole.USER, content=pending))
-    replaced = [
-        turn_id for turn_id, kind in history if kind != "summary"
-    ]
-    if not replaced:
-        return "", ""
-    return await compact_conversation(
+    trace_id = str(uuid.uuid4())
+    entry = await compact_board(
         self.store,
         self.agent.llm,
-        agent_id=self.agent_id,
         session_id=session_id_value,
-        conversation_text=render_messages(messages),
-        turn_ids=replaced,
+        agent_id=self.agent_id,
+        trace_id=trace_id,
+        threshold=self.agent.config.compaction_token_threshold,
         max_tokens=self.agent.config.max_tokens,
         temperature=self.agent.config.compaction_temperature,
         reason=reason,
     )
+    if entry is None:
+        return "", ""
+    return str(entry["agent_response"]), trace_id
 
 
-def _history(
-    turns: list[dict[str, Any]],
-) -> tuple[list[Message], str, list[tuple[str, str]]]:
-    """The turns as messages, the blocks that go before the next user message,
-    and each turn's trace id and kind.
-
-    Each turn is its user message and reply. A summary checkpoint is its
-    summary.
-    """
-    messages: list[Message] = []
-    history: list[tuple[str, str]] = []
-    # A failed request has no reply; its message and error go before the user
-    # message that follows, so "try again" refers to it. Only the model sees
-    # this block: stored turns keep their text.
-    failed_text = ""
-    for turn in turns:
-        trace_id = str(turn.get("trace_id"))
-        meta = turn.get("metadata") or {}
-        user_text = str(turn.get("user_message") or "")
-        reply = str(turn.get("agent_response") or "")
-        source = {"source": "history", "trace_id": trace_id}
-        if is_failed_turn(turn):
-            history.append((trace_id, "failed"))
-            failed_text = _blocks(failed_text, format_failed_request(user_text, meta))
-            continue
-        if meta.get("type") == "summary_checkpoint":
-            history.append((trace_id, "summary"))
-            if reply:
-                messages.append(
-                    Message(
-                        role=MessageRole.ASSISTANT,
-                        content=reply,
-                        metadata={**source, "summary": True},
-                    )
-                )
-            continue
-        history.append((trace_id, "turn"))
-        if user_text:
-            messages.append(
-                Message(
-                    role=MessageRole.USER,
-                    content=_blocks(failed_text, user_text),
-                    metadata=dict(source),
-                )
-            )
-            failed_text = ""
-        if reply:
-            messages.append(
-                Message(role=MessageRole.ASSISTANT, content=reply, metadata=dict(source))
-            )
-    return messages, failed_text, history
-
-
-async def build_context_with_history(
-    self: "AgentRuntime",
-    session_id: str,
-    message: str,
-    *,
-    system_prompt: Any = None,
-    trace_ids: list[str] | None = None,
-) -> tuple[Context, list[str]]:
-    """The context of a request in the agent's own session, and the trace ids
-    of the turns it replays.
-
-    The turns are the latest summary checkpoint and the session's last
-    ``AgentConfig.conversation_history_turns`` turns after it. Workflow task
-    turns share the session but are not part of the conversation, so the
-    store leaves them out. With ``trace_ids``, those turns: the ones a request
-    recorded at its context load, so a recovered request rebuilds the same
-    context. A request the companion routed reads the board instead
-    (``build_board_context``).
-    """
+def build_request_context(
+    self: "AgentRuntime", message: str, *, system_prompt: Any = None
+) -> Context:
+    """The context of a request outside a conversation: its system prompt and
+    message. A request the companion routed reads the board instead
+    (``build_board_context``)."""
     context = Context(
         system_prompt=system_prompt if system_prompt is not None else self.system_prompt
     )
-    turns: list[dict[str, Any]] = []
-    history_turns = self.agent.config.conversation_history_turns
-    if trace_ids is not None or history_turns > 0:
-        turns = await self.store.get_replay_turns(
-            session_id=session_id,
-            turns=history_turns,
-            trace_ids=trace_ids,
-        )
-    messages, pending, history = _history(turns)
-    context.messages.extend(messages)
-    context.add_user_message(_blocks(pending, message))
-    return context, [trace_id for trace_id, _ in history]
+    context.add_user_message(message)
+    return context
 
 
 def _blocks(*parts: str) -> str:
@@ -318,45 +222,16 @@ async def build_context_payload(
     """The request's context and what its context load records.
 
     A request the companion routed (``conversation``) reads the board and
-    records the position it read; the board is compacted by the companion,
-    before the request starts. Other requests replay the agent's own session
-    and compact it at the agent's threshold.
+    records the position it read; the companion compacts the board before it
+    routes. Any other request starts from its system prompt and message.
     """
     if conversation:
         context, position = await build_board_context(
             self, session_id, message, system_prompt=system_prompt
         )
-        return {
-            "context": serialize_context(context),
-            "board": {"up_to": position},
-            "compaction": {},
-        }
-    compaction_summary_text: Optional[str] = None
-    compaction_summary_trace_id: Optional[str] = None
-    threshold = self.agent.config.compaction_token_threshold
-    if is_companion(self):
-        # The companion's session is a conversation: its board is compacted
-        # once, as a whole.
-        request_id = get_request_id()
-        summary = await compact_board_if_full(self, session_id, request_id) if request_id else None
-        if summary is not None:
-            compaction_summary_text = str(summary["agent_response"])
-            compaction_summary_trace_id = str(summary["trace_id"])
-    elif threshold > 0 and await get_context_tokens(self, session_id) >= threshold:
-        compaction_summary_text, compaction_summary_trace_id = await compact_session(
-            self, session_id, reason="auto"
-        )
-    context, history = await build_context_with_history(
-        self, session_id, message, system_prompt=system_prompt
-    )
-    return {
-        "context": serialize_context(context),
-        "history": history,
-        "compaction": {
-            "compaction_summary_text": compaction_summary_text,
-            "compaction_summary_trace_id": compaction_summary_trace_id,
-        },
-    }
+        return {"context": serialize_context(context), "board": {"up_to": position}}
+    context = build_request_context(self, message, system_prompt=system_prompt)
+    return {"context": serialize_context(context)}
 
 
 def action_from_payload(payload: dict[str, Any]) -> Action:

@@ -74,7 +74,6 @@ class MemoryStore(Protocol):
         workflow_id: Optional[str] = None,
         workflow_run_id: Optional[str] = None,
         task_id: Optional[str] = None,
-        replayable: bool = True,
         app_id: Optional[str] = None,
     ) -> int:
         """Append an entry (a turn) to the session with the session's next ``seq``.
@@ -88,8 +87,7 @@ class MemoryStore(Protocol):
         persist step never fails on the existing row.
 
         Workflow task turns carry their ``workflow_id`` / ``workflow_run_id`` /
-        ``task_id`` and are marked ``replayable=False`` so they are excluded from
-        the conversation history replayed into the model.
+        ``task_id``.
         """
         ...
 
@@ -168,23 +166,6 @@ class MemoryStore(Protocol):
         """
         ...
 
-    async def get_replay_turns(
-        self,
-        session_id: str,
-        *,
-        turns: Optional[int] = None,
-        trace_ids: Optional[List[str]] = None,
-    ) -> List[Dict[str, Any]]:
-        """The turns a request replays into its context, oldest first.
-
-        The latest replayable ``summary_checkpoint`` turn, if any, then the last
-        ``turns`` replayable turns after it, or every one when ``turns`` is
-        None. With ``trace_ids``, those turns of the session
-        instead: the ones a request recorded at its context load, so a recovered
-        request replays the same turns. Turns carry no signals.
-        """
-        ...
-
     async def list_app_turns(
         self,
         app_id: str,
@@ -194,7 +175,7 @@ class MemoryStore(Protocol):
     ) -> List[Dict[str, Any]]:
         """The app's turns after ``after``, oldest first, across agents and sessions.
 
-        Leaves out workflow and subagent turns, and turns of failed requests:
+        Leaves out workflow turns and turns of failed requests:
         these are the turns where the app spoke to the pool and got a reply. Each row has ``trace_id``, ``session_id``,
         ``agent_id``, ``user_message``, ``agent_response`` and ``created_at``.
         """

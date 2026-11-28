@@ -29,7 +29,6 @@ from ...logging import (
     bound_request_id,
     bound_request_metadata,
     bound_session_id,
-    bound_subagent_id_prefix,
     bound_trace_id,
 )
 from ...logging.trace_context import bound_workflow_ids
@@ -128,7 +127,7 @@ class RequestRun:
         self._interaction_waiters: dict[str, asyncio.Event] = {}
         # The agent's running-request slots (MASH_AGENT_MAX_RUNNING). The loop
         # holds one while it works and gives it back while it waits on the
-        # user or on its RunSubAgents children.
+        # user.
         self._slots = slots
         self._slot_held = False
 
@@ -469,29 +468,16 @@ class RequestRun:
                     tool_call=tool_call, loop_index=loop_index, call_index=call_index
                 ),
             )
-        # A RunSubAgents call derives its child ids from its position, so a
-        # rerun gets back the children already started.
-        prefix = self._call_prefix(name, loop_index, call_index)
-        # Such a call only waits, on children that may need this agent's
-        # slots, so it gives its own back meanwhile.
-        wait = self._slot_released() if prefix else contextlib.nullcontext()
-        with bound_subagent_id_prefix(prefix):
-            async with wait:
-                return await retry_transient(
-                    lambda: run_step_tool_call(
-                        self.runtime,
-                        self.request_id,
-                        self.session_id,
-                        self.trace_id,
-                        state,
-                        tool_call,
-                    )
-                )
-
-    def _call_prefix(self, name: str, loop_index: int, call_index: int) -> str | None:
-        if name == "RunSubAgents":
-            return f"{self.request_id}-sub-{loop_index}-{call_index}"
-        return None
+        return await retry_transient(
+            lambda: run_step_tool_call(
+                self.runtime,
+                self.request_id,
+                self.session_id,
+                self.trace_id,
+                state,
+                tool_call,
+            )
+        )
 
     async def _act(self, state: dict[str, Any]) -> dict[str, Any]:
         """Answer the action's interaction, then run its tool calls in order.
@@ -579,26 +565,16 @@ class RequestRun:
                 )
             else:
                 batch = [payload(k) for k in range(index, end)]
-                for k, call in zip(range(index, end), batch):
-                    prefix = self._call_prefix(call["name"], loop_index, k)
-                    if prefix:
-                        call["call_prefix"] = prefix
-                wait = (
-                    self._slot_released()
-                    if any("call_prefix" in call for call in batch)
-                    else contextlib.nullcontext()
-                )
-                async with wait:
-                    state = await retry_transient(
-                        lambda: run_step_tool_batch(
-                            self.runtime,
-                            self.request_id,
-                            self.session_id,
-                            self.trace_id,
-                            state,
-                            batch,
-                        )
+                state = await retry_transient(
+                    lambda: run_step_tool_batch(
+                        self.runtime,
+                        self.request_id,
+                        self.session_id,
+                        self.trace_id,
+                        state,
+                        batch,
                     )
+                )
             index = end
         # Results in call order, whichever ran first, so each maps back to its call.
         order = {call.id: position for position, call in enumerate(tool_calls)}
@@ -643,9 +619,8 @@ class RequestRun:
         announced, so the next request on the session can see it.
 
         Only a request the user's message started: the companion's, or the
-        one it routed, which puts the failure on the board. A subagent's
-        failure reaches its caller as a tool result, and a workflow task's
-        turn is never replayed.
+        one it routed, which puts the failure on the board. A workflow task's
+        failure reaches its run.
         """
         parent = self.request_metadata.get("parent")
         if parent and not is_conversation_request(self.request_metadata):

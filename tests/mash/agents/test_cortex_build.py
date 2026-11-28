@@ -143,7 +143,6 @@ class CortexBuildTests(_CortexBuildFixture):
         await self._turn("t-1", created_at=1.0, message="I use metric")
         await self._turn("t-2", created_at=2.0, message="I work at Acme")
         await self._turn("t-wf", created_at=3.0, workflow_id="wf")
-        await self._turn("t-sub", created_at=4.0, metadata={"subagent_id": "research"})
         await self._turn("t-other", app_id="app-2", created_at=5.0)
         convert = {"gen_ai.tool.name": "convert", "gen_ai.tool.call.id": "c1"}
         search = {"gen_ai.tool.name": "search_cortex", "gen_ai.tool.call.id": "c2"}
@@ -434,7 +433,7 @@ class PostgresCortexBuildTests(unittest.IsolatedAsyncioTestCase):
         [pinned] = (await self.store.load(self.app_id)).entries
         self.assertEqual(pinned.content, "Acme")
 
-    async def test_list_user_turns_skips_workflow_subagent_failed_and_other_users(self) -> None:
+    async def test_list_user_turns_skips_workflow_failed_and_other_users(self) -> None:
         from mash.memory.failed_turns import failed_turn_metadata
         from mash.memory.store import PostgresStore
 
@@ -444,7 +443,6 @@ class PostgresCortexBuildTests(unittest.IsolatedAsyncioTestCase):
             for trace, kwargs in (
                 ("own", {}),
                 ("wf", {"workflow_id": "wf"}),
-                ("sub", {"metadata": {"subagent_id": "research"}}),
                 ("failed", {"metadata": failed_turn_metadata({"error": "boom"})}),
             ):
                 await memory_store.append_entry(

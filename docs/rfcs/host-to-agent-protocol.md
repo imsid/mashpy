@@ -209,14 +209,12 @@ Inputs:
 - optional `metadata: object`: opaque caller context stored with the request and readable by tools; it is never shown to the model
 - optional `request_id: string`: the id to give the request, so a caller that retries submission reaches the same request
 - optional `context: string`: prompt text added to the request
-- optional `host: object`: the host composition snapshot the request runs against (`host_id`, `primary`, `subagents`)
+- optional `host: object`: the host composition snapshot the request runs against (`host_id`, `agents`, `workflows`)
 - optional `parent: object`: the request or workflow step that issued this request
 
-`parent` has one of three shapes:
+`parent` has one of two shapes:
 
 ```json
-{"kind": "subagent", "request_id": "req_1", "agent_id": "concierge",
- "session_id": "s-1", "started_by": "concierge", "parent_request_id": "req_1"}
 {"kind": "conversation", "request_id": "req_1", "agent_id": "companion",
  "session_id": "s-1", "started_by": "companion", "parent_request_id": "req_1",
  "route": {"choice": "research", "picked_by": "classifier"}}
@@ -224,7 +222,7 @@ Inputs:
  "task_id": "summarize"}
 ```
 
-A `subagent` parent names the request, agent and session of the `RunSubAgents` call that started the request. `started_by` MUST equal `agent_id` and `parent_request_id` MUST equal `request_id`; the runtime records them as the request's `started_by` and `parent_request_id`. `invoke_opts` is optional. A `conversation` parent names the companion request that routed a user's message to this agent; the request runs in that request's session, reads the session's entries, and records `route` in its own entry. Its `started_by` and `parent_request_id` follow the `subagent` rules. A `workflow` parent names the workflow, run and step. Requests with a `subagent` or `workflow` parent are kept out of the agent's replayed conversation history, and a workflow parent's ids are recorded on every event of the request.
+A `conversation` parent names the companion request that routed a user's message to this agent; the request runs in that request's session, reads the session's entries, and records `route` in its own entry. `started_by` MUST equal `agent_id` and `parent_request_id` MUST equal `request_id`; the runtime records them as the request's `started_by` and `parent_request_id`. A `workflow` parent names the workflow, run and step, and its ids are recorded on every event of the request. A request with neither reads no earlier turns: its context is its system prompt and message.
 
 Rules:
 
@@ -232,7 +230,7 @@ Rules:
 - `session_id` MUST be present and MUST be a non-empty string.
 - `request_id`, when present, MUST be 1 to 255 characters of letters, digits, `.`, `_`, `:` or `-`.
 - `app_id` and `policy_id` MUST be present and MUST each be 1 to 255 characters of letters, digits, `.`, `_`, `:`, `@` or `-`. `policy` MUST be present and MUST be a policy object.
-- A request with a `subagent` or `conversation` parent MUST carry the parent request's `app_id`, `policy_id` and `policy`. A host relay enforces this (section 10.5).
+- A request with a `conversation` parent MUST carry the parent request's `app_id`, `policy_id` and `policy`. A host relay enforces this (section 10.5).
 - A request with a `workflow` parent MUST carry the workflow run's `app_id`, `policy_id` and policy snapshot.
 - A session's requests MUST share one `policy_id`. A request for a session that already has a request under another policy is rejected with `409 SESSION_POLICY_MISMATCH`.
 - Requests that share a `session_id` MUST be accepted. The runtime does not wait for an earlier request in the same session to finish; a host that wants one at a time queues them (section 10.2).
@@ -357,7 +355,7 @@ Stored events are named after the OpenTelemetry span they open or close, and the
 | `invoke_agent.end` | `request.completed`, `request.error` or `request.cancelled`, by its `status` |
 | `mash.context_load.end`, `chat.start`, `chat.delta`, `chat.end`, `execute_tool.start`, `execute_tool.end`, `mash.step.end` | `agent.trace` |
 
-Every `.end` event carries `status`: `"ok"`, `"error"` or `"cancelled"`. OpenTelemetry attributes, such as `gen_ai.request.model`, `gen_ai.usage.input_tokens` and `gen_ai.tool.name`, are under `attributes` in the payload. A `RunSubAgents` call is an `execute_tool.start` / `execute_tool.end` pair; its start lists the children's `agent_id` and `request_id` under `subagents`.
+Every `.end` event carries `status`: `"ok"`, `"error"` or `"cancelled"`. OpenTelemetry attributes, such as `gen_ai.request.model`, `gen_ai.usage.input_tokens` and `gen_ai.tool.name`, are under `attributes` in the payload.
 
 Payloads:
 
@@ -672,26 +670,24 @@ The host is the trust boundary for `app_id` and `policy_id`: the user applicatio
 
 ### 10.3 Host Compositions
 
-A host MAY expose named compositions of a primary agent and its subagents. An event names one with `host_id`. Its request runs on the primary agent with a snapshot of the composition taken when the request starts, so redefining the composition does not affect requests already running.
+A host MAY expose named compositions of agents and workflows. An event names one with `host_id`. Its request runs on the companion with a snapshot of the composition taken when the request starts, so redefining the composition does not affect requests already running.
 
 ### 10.4 Request Control
 
 - `GET /agent/{agent_id}/request/{request_id}/status` returns `request_id` and `status`, the request's recorded lifecycle state: `running`, `completed`, `failed` or `cancelled`. A request the runtime does not know returns `404 REQUEST_NOT_FOUND`. This is useful when a stream goes silent after a process crash: `running` means the request continues once the agent's runtime restarts.
-- `GET /agent/{agent_id}/request/{request_id}/events`: the SSE stream of any request, such as a subagent's.
-- `POST /sessions/{session_id}/events/{event_id}/cancel` cancels an event. A waiting event is cancelled before it starts. A running event's request stops at its next step boundary. The step in flight finishes and is recorded. If the request is waiting on an interaction, that interaction is acked with `response: null` (section 7.7). The runtime then appends `request.cancelled`, and the host cancels the request's running children, each through its own agent; a child whose agent is disabled is skipped. An event that has ended returns `409 EVENT_TERMINAL`.
+- `GET /agent/{agent_id}/request/{request_id}/events`: the SSE stream of any request, such as the one the companion routed.
+- `POST /sessions/{session_id}/events/{event_id}/cancel` cancels an event. A waiting event is cancelled before it starts. A running event's request stops at its next step boundary. The step in flight finishes and is recorded. If the request is waiting on an interaction, that interaction is acked with `response: null` (section 7.7). The runtime then appends `request.cancelled`, and the host cancels the request the companion routed the event to through its own agent; one whose agent is disabled is skipped. An event that has ended returns `409 EVENT_TERMINAL`.
 
 ### 10.5 Agent Relay
 
-A host whose agents run in separate processes MAY expose a relay that agents use to start, follow and cancel child requests: the request the companion routes a message to, and the children of a `RunSubAgents` call. The relay speaks the client-to-agent binding of section 8 under its own prefix (`/h2a` in the reference host), so an agent calls it with an ordinary H2A client.
+A host whose agents run in separate processes MAY expose a relay that the companion uses to start the request it routes a message to, and to start and read the workflow runs it routes to. The relay speaks the client-to-agent binding of section 8 under its own prefix (`/h2a` in the reference host), so an agent calls it with an ordinary H2A client.
 
 - Each agent authenticates with its own bearer token. The relay returns `401 UNAUTHORIZED` for a token that matches no agent.
-- `POST /agent/{subagent_id}/request` MUST carry a `parent` of kind `subagent` or `conversation` whose `agent_id` is the caller. Otherwise the relay returns `403 FORBIDDEN`. Only the companion may send a `conversation` parent, and its `session_id` MUST be the parent request's session; otherwise the relay returns `403 FORBIDDEN`.
+- `POST /agent/{agent_id}/request` MUST carry a `parent` of kind `conversation` whose `agent_id` is the caller, and the caller MUST be the companion. Its `session_id` MUST be the parent request's session. Otherwise the relay returns `403 FORBIDDEN`.
 - The relay looks up the parent request. A parent request it does not know returns `400 INVALID_PARENT`, and one that belongs to another agent returns `403 FORBIDDEN`.
-- `subagent_id` MUST be the caller itself, or be in the `subagents` of the `host` snapshot stored with the parent request; a parent without one may target only the caller. Otherwise the relay returns `403 FORBIDDEN`. The relay forwards that stored snapshot and ignores a `host` in the body, so an agent cannot widen its composition.
-- The relay sets the forwarded request's `app_id`, `policy_id` and `policy` to the parent request's. A value in the body that differs from the parent's returns `403 FORBIDDEN`. An agent cannot act for another app or under another policy through its subagents.
-- An allowed request is forwarded to the subagent's client. A `409 SESSION_POLICY_MISMATCH` from the subagent is returned as is.
-- `GET /agent/{subagent_id}/request/{request_id}` streams the request's events. Only the agent named in the request's `parent` may stream it.
-- `POST /agent/{subagent_id}/request/{request_id}/cancel` cancels the request through the subagent's client and returns its result (section 10.4). Only the agent named in the request's `parent` may cancel it; another caller gets `403 FORBIDDEN`, and an unknown request `404 REQUEST_NOT_FOUND`.
+- `agent_id` MUST be in the `agents` of the `host` snapshot stored with the parent request; a parent without one has no targets. Otherwise the relay returns `403 FORBIDDEN`. The relay forwards that stored snapshot and ignores a `host` in the body, so an agent cannot widen its composition.
+- The relay sets the forwarded request's `app_id`, `policy_id` and `policy` to the parent request's. A value in the body that differs from the parent's returns `403 FORBIDDEN`. The companion cannot act for another app or under another policy through the requests it routes.
+- An allowed request is forwarded to the agent's client. A `409 SESSION_POLICY_MISMATCH` from the agent is returned as is.
 
 ## 11. Error Model
 
