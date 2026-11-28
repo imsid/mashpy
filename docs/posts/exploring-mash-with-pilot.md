@@ -1,6 +1,6 @@
 ---
 title: Exploring Mash with Pilot
-description: Run Pilot, the self-hosted app store for agents built on Mash — browse the catalog, compose agent teams into hosts, and enter them from the CLI.
+description: Run Pilot, the Mash host that ships in the repo. Ask its guide about the Mash codebase, have its builder build Mash apps, and watch the companion route each message.
 date: 2026-06-12
 author: imsid
 tags:
@@ -10,16 +10,14 @@ tags:
 
 # Exploring Mash with Pilot
 
-Pilot is the reference user application for the seam the [product brief](product-brief.md)
-describes: a self-hosted **app store for agents**, built with Mash itself. It lives in the
-mashpy repo at [`src/pilot/`](https://github.com/imsid/mashpy/tree/main/src/pilot/) — the
-catalog of agents, a deployment is your store, host compositions are your
-installed apps, and a terminal CLI is the storefront. It's also the
-application behind this documentation series, so the companion's routing, dynamic
-composition, workflows, skills, and traces from the internals posts are all
-observable in one running system.
+Pilot is a Mash host that ships in the mashpy repo at
+[`src/pilot/`](https://github.com/imsid/mashpy/tree/main/src/pilot/), with a
+terminal CLI built on Mash's CLI kit. Its `pilot` agent answers questions about
+the Mash codebase, and its `builder` agent builds Mash apps in your sandbox.
+The companion's routing, the board, workflows, skills and traces from the
+[architecture series](architecture-overview.md) are all observable in it.
 
-## Start your store
+## Start Pilot
 
 A Pilot deployment is Postgres and a Mash host, run with Docker Compose from a
 checkout of the repo. The host runs each agent as a process inside its
@@ -44,7 +42,7 @@ saves it with the connection, and `pilot` uses it from there.
 `pilot browse` renders the catalog: the `pilot` guide, the `builder`, and
 masher's eval agents, each listed through the `AgentMetadata` it registered
 with. The same metadata becomes the agent directory the companion routes by in
-a host, as [the composition post](composing-agents.md) covered.
+a host, as [the companion post](companion.md) covered.
 Every message is an event under the app and the policy `mash connect` saved,
 and the code the agents run for it runs in that policy's sandbox.
 `mash sandbox ls` lists the sandboxes.
@@ -63,8 +61,8 @@ pilot repl --host my-guide
 
 Compositions live in the CLI's host config file (`~/.pilot/hosts.json`),
 which ships with the `guide` composition as its default entry and is
-what `pilot hosts` lists. The deployment side is [dynamic host
-definition](building-dynamic-hosts-apis.md): a host is a few strings,
+what `pilot hosts` lists. On the deployment side a host is a few strings defined with
+`PUT /api/v1/hosts/{host_id}`,
 validated synchronously, held in server memory, so the CLI publishes your
 config with idempotent `PUT`s every time it enters a REPL, and deployment
 restarts don't matter.
@@ -101,8 +99,8 @@ follows the
 `build-mash-agent`, `build-mash-workflow`, or `build-mash-host` skill, writes the
 app under `/home/agent/workspaces/builder/apps/<name>` in your sandbox, installs
 mashpy with uv, and runs the app's tests. It cannot serve the app, because a
-sandbox has no Docker; copy it out with `docker cp`. The shell renders each
-child request's trace frames live, so you watch the routing happen.
+sandbox has no Docker; copy it out with `docker cp`. The shell renders the
+routed request's trace frames live, so you watch the routing happen.
 
 ## The changelog workflow
 
@@ -119,8 +117,9 @@ own host with `--workflows pilot-changelog`.
 
 After any answer, `/trace` shows where the time went: the timing breakdown,
 per-tool stats, and slowest operations from [the trace
-post](reading-a-trace.md). For a routed question each child request is its
-own span, so you can see how much latency belonged to the builder. The host
+post](reading-a-trace.md). For a routed question the companion's request and
+the routed request are separate traces, so you can see how much latency
+belonged to the builder. The host
 also serves the admin dashboard, with the trace drawer and span tree, at
 `http://127.0.0.1:8000/admin`.
 
@@ -143,6 +142,6 @@ also serves the admin dashboard, with the trace drawer and span tree, at
 | `/feedback <message>` | record a note or bug report for the session |
 
 Pilot's CLI is a thin layer over `Repl` and `MashHostClient`:
-argument parsing, the storefront commands, and local persistence for
+argument parsing, the catalog and compose commands, and local persistence for
 compositions. [Building an Agent CLI](building-agent-clis.md) walks through
 building the same thing for your own agent.

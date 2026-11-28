@@ -10,7 +10,7 @@ tags:
 
 # Reading a Trace
 
-Every post in this series ended up at the same place, events in an append-only log. This one is about reading them back out: turning the flat event stream of one request into an answer to where the time went.
+Everything a request does ends up as events in an append-only log. This post is about reading them back out: turning the flat event stream of one request into an answer to where the time went.
 
 The pipeline has three stages:
 
@@ -47,7 +47,7 @@ invoke_agent assistant                   4.81s
     └── chat claude-sonnet-4-6           260ms   final response
 ```
 
-Two spans measure gaps. `mash.cold_start` runs from `invoke_agent.start` to `mash.context_load.start`, the cost of the engine picking the request up, which the [lifecycle post](request-lifecycle.md) showed are two separate events for this reason. Whatever time inside the trace no span claims gets reported as **idle**: gaps between steps, scheduling overhead, anything unaccounted for. A request that feels slow despite fast model calls and fast tools shows its problem in cold start or idle, which are host-side numbers.
+Two spans measure gaps. `mash.cold_start` runs from `invoke_agent.start` to `mash.context_load.start`, the cost of the engine picking the request up, which the [durable loop post](durable-agent-loop.md) showed are two separate events for this reason. Whatever time inside the trace no span claims gets reported as **idle**: gaps between steps, scheduling overhead, anything unaccounted for. A request that feels slow despite fast model calls and fast tools shows its problem in cold start or idle, which are host-side numbers.
 
 A span whose end is not stored yet comes back open. The admin UI shows a running request as a tree whose open spans say `running`, and a request waiting on an approval as an open `mash.interaction approval` span under its step.
 
@@ -70,7 +70,7 @@ The analysis renders in three places, all backed by the same computation.
 
 In the REPL, `/trace` analyzes the most recent trace (or `/trace 5` for the last five): summary line, timing table with bars, tool stats, and slowest operations, right in the terminal. It fits the development loop, since you can type `/trace` the moment a reply feels slow and see the breakdown while the request is still fresh.
 
-Over HTTP, `GET /api/v1/telemetry/trace/analysis?agent_id=…&session_id=…&trace_id=…` returns the projection and the full analysis dict in one call, which suits dashboards, alerts, and regression checks in CI. The trace id to query for is sitting on each turn in memory, since [trace id doubles as turn id](persistence-store.md).
+Over HTTP, `GET /api/v1/telemetry/trace/analysis?agent_id=…&session_id=…&trace_id=…` returns the projection and the full analysis dict in one call, which suits dashboards, alerts, and regression checks in CI. The trace id to query for is sitting on each turn in memory, since [trace id doubles as turn id](shared-board.md).
 
 In the browser, the admin dashboard at `/admin` renders the trace under Logs: a request list per agent, and a drawer per trace with summary tiles, the reconstructed conversation, and the spans with their durations. A click on a span shows its attributes and log records. This is the view for browsing and reading traces, where a terminal table stops scaling.
 
@@ -92,4 +92,6 @@ Prompts, completions, tool arguments and results, and error messages stay out of
 
 ## Wrapping up
 
-The event log was introduced in the first post as the record of what happened, and this post read that record directly; the same events that drive SSE replay drive the latency breakdown and the export. That closes the tour of the internals. From here, the [CLI guide](building-agent-clis.md) puts a custom shell on top of what you've built, and the [deploy guide](how-to-deploy.md) covers running it in production.
+The event log from [the durable loop post](durable-agent-loop.md) is the record this post read: the same events that drive an event's stream drive the latency breakdown and the export. Synthetic evals run a host against generated scenarios and read the results through these same traces.
+
+*Next: [Synthetic Evals](synthetic-evals.md).*

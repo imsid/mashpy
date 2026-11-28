@@ -1,26 +1,31 @@
 ---
 title: The Durable Agent Loop
-description: How the Mash agent loop runs, what runs through tool calls, how the event log makes the hosted runtime crash-safe, and how cancel stops a request.
-date: 2026-06-10
+description: How a Mash request runs. The think, act, observe loop, the event log that is a request's only state, the frames a client streams from it, recovery after a crash, and cancel.
+date: 2026-11-28
 author: imsid
 tags:
-  - internals
-  - durability
+  - architecture
+  - runtime
 ---
 
 # The Durable Agent Loop
 
-The agent loop in Mash is a think/act/observe cycle. Almost everything the agent does flows through tool calls (skills, the board, remote tools, memory), and the loop runs the same way regardless of which of those is happening.
+The analyst's request for Alice's churn question runs a query, waits for her
+approval, runs another query, and writes a chart. Halfway through, the host is
+redeployed and the analyst's process is killed. When it comes back, the
+request continues from the step it was on. The first query doesn't run again,
+and the approval Alice already gave still counts.
 
-A trace spans one user message through the full loop run to the final response, written as one row in `memory_turns` on completion. Within a trace, each iteration of the loop is a turn — one think/act/observe cycle.
-
-The runtime runs each request as a loop whose only record is the event log in Postgres. Every model call, tool call and commit appends its output there. If the agent's process crashes mid-run, the host restarts it, the request's state is rebuilt from its events, and the loop runs only the work that has no recorded end.
+This post covers the loop a request runs and the event log that makes it
+recoverable.
 
 ## The loop
 
-In the **think** phase, the model receives the current context and returns an action — either a set of tool calls to execute, or a final response signalling the run is complete. In the **act** phase, if the action has tool calls they execute; if not, act returns nothing. In the **observe** phase, results fold back into context. The loop continues as long as the model returns tool calls, or until `max_steps` is reached.
-
-The loop in `mash/core/agent.py` maps directly to those phases:
+Each request runs a think, act, observe cycle. In the think phase the model
+gets the current context and returns an action: tool calls to run, or a final
+answer. In the act phase the tool calls run. In the observe phase their
+results fold back into the context. The loop continues while the model
+returns tool calls, up to the agent's `max_steps`.
 
 ```python
 # src/mash/core/agent.py: Agent.run() (trimmed)
@@ -36,23 +41,76 @@ for step in range(self.config.max_steps):
         break
 ```
 
-## Tool calls as the uniform interface
+Almost everything an agent does is a tool call: `run_query`, `run_code`, the
+browser tools, `read_board`, a skill, a remote MCP tool. The loop runs them
+the same way. Tool calls the model emits together run concurrently unless a
+tool sets `parallel_safe = False`; approval-gated tools and `AskUser` always
+run alone.
 
-The LLM emits tool calls during `plan_step`. The `act` phase executes them. What those calls do covers a wide range:
+## Accepted before it runs
 
-- **Skills**: a `Skill` meta-tool fetches the relevant markdown instruction bundle and surfaces it back to the LLM as a tool result
-- **The board**: `read_board` and `search_board` read the conversation's earlier entries, for a request the companion routed
-- **Web search and fetch**: `web_search` and `web_fetch` are registered tools when a web search provider is configured
-- **Remote MCP tools**: tools registered from MCP servers (GitHub, databases, custom servers) are called the same way as local tools
-- **Memory**: `search_conversations` and `get_full_turn_message` search the agent's stored turns and expand a hit
+When the companion starts the analyst's request, the runtime appends
+`invoke_agent.start` to the log before execution begins, with the request's
+trace id already on it:
 
-From the loop's perspective, these are all tool calls. The routing happens inside `act`.
+```python
+# src/mash/runtime/requests.py (trimmed)
+accepted_event = await append_runtime_event(
+    self,
+    RuntimeEvent(
+        request_id=request_id,
+        trace_id=str(uuid.uuid4()),
+        event_type=RuntimeEventType.INVOKE_AGENT_START.value,
+        dedupe_key="request.accepted",
+        ...
+    ),
+)
+await self.engine.start_request(request_id=request_id, ...)
+```
 
-## Durability from the event log
+The dedupe key makes the accept idempotent: submitting the same request id
+again lands on this row and keeps its trace id. Once this row exists, the
+request exists, even if the process dies before the first model call.
 
-A recovered request continues from what its events record, so how much a step records decides the cost of recovery. If the loop recorded nothing until the end, a crash mid-run would replay from the start: every LLM call billed again, every tool call executed again. For agents that write to external systems, that matters.
+## The event log
 
-Each step appends its output as events with dedupe keys: `chat.end` for the LLM call (the assistant's blocks and tool calls), `execute_tool.end` for each tool call (its full result), and `mash.step.end` for the commit. The loop holds its state in memory while it runs and writes nothing else. A request picked up after a crash rebuilds the state from its events:
+Each request is an ordered stream of rows in `runtime_event_log`. Every event
+type is the OpenTelemetry span it starts or ends:
+
+```python
+# src/mash/runtime/events/types.py
+class RuntimeEventType(str, Enum):
+    INVOKE_AGENT_START   = "invoke_agent.start"
+    INVOKE_AGENT_END     = "invoke_agent.end"
+    CONTEXT_LOAD_START   = "mash.context_load.start"
+    CONTEXT_LOAD_END     = "mash.context_load.end"
+    CHAT_START           = "chat.start"
+    CHAT_DELTA           = "chat.delta"
+    CHAT_END             = "chat.end"
+    EXECUTE_TOOL_START   = "execute_tool.start"
+    EXECUTE_TOOL_END     = "execute_tool.end"
+    STEP_END             = "mash.step.end"
+    INTERACTION_START    = "mash.interaction.start"
+    INTERACTION_END      = "mash.interaction.end"
+```
+
+A span ends once, and how it ended is its `status`: `ok`, `error` or
+`cancelled`. A request that completes, fails or is cancelled writes the same
+`invoke_agent.end` with a different status. Each row carries the `request_id`,
+its per-request `seq`, the `agent_id`, `session_id` and `trace_id`, the
+`loop_index` of the step that wrote it, and a JSONB payload. Rows are appended
+and never updated.
+
+Each step appends its output with a dedupe key: `chat.end` for the model call,
+with the assistant's blocks and tool calls; `execute_tool.end` for each tool
+call, with its full result; and `mash.step.end` for the commit. The loop holds
+its state in memory while it runs and writes nothing else. The event log is
+the request's only record in flight.
+
+## Recovery
+
+When the analyst's process starts again, it rebuilds each running request's
+state from its events and continues it:
 
 ```python
 # src/mash/runtime/engine/loop.py: RequestRun._run (trimmed)
@@ -66,46 +124,82 @@ while not state.get("done"):
     state = await commit_request_step(...)
 ```
 
-The rebuild applies the events with the same functions the running loop uses, `apply_plan` for a `chat.end` and `commit_state` for a committed step, so it arrives at the state the loop held. `mash.context_load.end` records the system prompt as rendered and, for a request the companion routed, the last board entry it read, so the rebuilt context is the one the request first saw. In a parallel batch each call has its own `execute_tool.end`, so only the calls without one run again.
+The rebuild applies the events with the same functions the running loop uses,
+`apply_plan` for a `chat.end` and `commit_state` for a committed step, so it
+arrives at the state the loop held. `mash.context_load.end` records the system
+prompt as rendered, including the app's Cortex profile, and the board
+position the request read, so the rebuilt context is the one the request
+first saw.
 
 ```mermaid
 flowchart TD
-    L["context.load (mash.context_load.end)"] --> P["plan N: one LLM call (chat.end)"]
-    P --> T0["tool call N.0 (execute_tool.end)"]
-    T0 --> T1["tool call N.1 … (execute_tool.end)"]
-    T1 --> C["commit N: observe, decide done (mash.step.end)"]
-    C -- "not done" --> P2["plan N+1"]
-    C -- "done" --> F["turn.persist → request.complete"]
-    P2 -.-> C
-
-    style P fill:#1a7f37,color:#fff
-    style T0 fill:#1a7f37,color:#fff
-    style T1 fill:#1a7f37,color:#fff
-    style C fill:#1a7f37,color:#fff
+    L["context load\n(mash.context_load.end)"] --> P["plan N: one model call\n(chat.end)"]
+    P --> T0["tool call N.0\n(execute_tool.end)"]
+    T0 --> T1["tool call N.1 …\n(execute_tool.end)"]
+    T1 --> C["commit N\n(mash.step.end)"]
+    C -- "not done" --> P
+    C -- "done" --> F["board entry,\ninvoke_agent.end"]
 ```
 
-Each green box ends with an event. A crash between any two of them resumes at the boundary. Re-running a plan costs one extra LLM call with no side effects. A tool call that has its `execute_tool.end` does not run again.
+Each box ends with an event, and a crash between two of them resumes at the
+boundary. Re-running a plan costs one extra model call. A tool call that has
+its `execute_tool.end` does not run again, so the analyst's first query, with
+its result in the log, is never sent to the replica twice. In a parallel batch
+each call has its own `execute_tool.end`, and only the calls without one run
+again. An open interaction is found again by its derived id, and an answer
+that arrived while the process was down is read from the log.
 
-The loop carries its execution state in one dict:
+When the loop finishes, the request writes its board entry, then
+`invoke_agent.end`. Nothing reaches `memory_turns` before that. A request recovered more than 10 times fails.
 
-| Field | What it holds |
-|---|---|
-| `context` | the serialized model context, updated after every plan and commit |
-| `loop_index` | which turn of the loop we're on |
-| `action` | the planned action for the current turn (tool calls to run) |
-| `result_payloads` | completed tool results for the current turn |
-| `aggregate_usage`, `tool_usage` | token accounting across the run |
-| `done` | whether `commit_step` declared the run terminal |
+## Streaming is a read of the log
 
-Nothing here is written to `memory_turns` until the trace completes. Partial progress lives in the event log until then.
+A client's stream is a cursor over the log. The server reads everything after
+the cursor, and when there is nothing new, waits for the store's
+`LISTEN/NOTIFY` signal on the `runtime_events` channel. Frames are written
+before they are streamed, so a client that reconnects with `?after=` gets the
+same frames it would have seen connected.
+
+`to_public_event` maps each internal row to a public frame. Lifecycle events
+get their own names (`request.accepted`, `request.started`,
+`request.interaction.create`, `request.interaction.ack`, and one of
+`request.completed`, `request.error` or `request.cancelled`, picked by the
+status on `invoke_agent.end`). Everything else arrives as `agent.trace` with
+the internal `event_type` in its data. Clients match on the public names, and
+the internal vocabulary can grow under them.
+
+The analyst's request for Alice, annotated:
+
+```text
+event: request.accepted        ← invoke_agent.start: the request exists
+event: request.started         ← execution began
+event: agent.trace             ← mash.context_load.end: board up_to 0, APP MEMORY
+event: agent.trace             ← chat.start, loop_index 0
+event: agent.trace             ← chat.end: the model calls run_query(sql=…)
+event: request.interaction.create  ← approval for run_query; the event is waiting
+event: request.interaction.ack     ← Alice approved
+event: agent.trace             ← execute_tool.start, then execute_tool.end with rows
+event: agent.trace             ← mash.step.end: step 0 committed
+event: agent.trace             ← chat.start, chat.delta …, chat.end: the answer
+event: agent.trace             ← mash.step.end
+event: request.completed       ← invoke_agent.end, status ok, with the response text
+```
+
+Each model and tool frame carries its duration, the model and provider, token
+usage, and the tool's arguments and result. A slow request shows whether the
+model or a tool took the time. `chat.delta` frames carry streamed text
+chunks; the authoritative text arrives on `request.completed`.
 
 ## Cancel
 
-A request runs until it ends or someone cancels its event: `POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`. The host cancels the event's request on the companion and the request it routed the message to, each through its own agent.
+`POST /sessions/{sid}/events/{eid}/cancel` cancels the event's requests on
+the companion and on the agent it routed to. A request stops at its next step
+boundary: the step in flight finishes and appends its events first, so a tool
+call that already started completes and its result is recorded. A request
+waiting on an interaction has it closed as cancelled.
 
-Cancel stops a running request at the next step boundary. The step in flight finishes and appends its events first, so a tool call that already started completes and its result is recorded. A request parked on an approval or `AskUser` has that interaction acked as cancelled and the tool call terminated.
-
-One request's event log, cancelled while the LLM call after the seventh tool call was in flight:
+One request's log, cancelled while the model call after the seventh tool call
+was in flight:
 
 ```
 seq  event_type                     detail
@@ -117,52 +211,29 @@ seq  event_type                     detail
 45   chat.end
 ```
 
-Seq 44 is where the cancel landed. The model call that was already running finished and recorded its result, which is why its `chat.end` sits after the cancelled `invoke_agent.end`. Terminality reads the last lifecycle event for a request, so the trailing `chat.end` leaves the request cancelled and its stream closes. A cancelled or failed request stays ended. Trying again means posting the message as a new event, which runs as a new request against the session as it stands.
+The model call that was already running recorded its result after the
+cancel. Terminality reads the last lifecycle event, so the trailing
+`chat.end` leaves the request cancelled and its stream closes.
 
-## Event sourcing
+## Failures
 
-Every plan, tool call, and commit emits structured events to the `runtime_event_log` table. Those events are how the runtime recovers a request, how the streaming API works (a client reading an event's stream is reading from that log), and how the runtime provides observability into a run.
-
-The events are the same regardless of which LLM provider runs the think step. All providers (Anthropic, OpenAI, Gemini, and OSS models via `OSSCompatibleProvider`) implement the same `send(LLMRequest) -> LLMResponse` interface. The loop works only with `LLMResponse`, so `chat.end` carries the same fields whether Claude or a self-hosted Qwen model produced the plan, with the provider and model as its `gen_ai.provider.name` and `gen_ai.request.model` attributes. Swapping providers is a change to `build_llm()`; the events, the tooling, and the loop are unaffected.
-
-You can query the log after the fact to see exactly what happened in a session:
-
-```sql
-select seq, event_type, loop_index, payload
-from runtime_event_log
-where session_id = 'd8ec0a00-20df-48dc-a90b-9aa1b8393f8b'
-order by seq;
-```
-
-The event log holds both what the runtime needs to continue execution and the record of what happened. The completed trace is also written as a turn to a second store, `memory_turns`. That split is covered in the next post.
-
-## Failure handling
-
-Three layers cover different failure modes:
-
-| Failure | Handled by | You do |
+| Failure | Handled by | The app does |
 |---|---|---|
-| Transient error (rate limit, timeout, network blip) | `retry_transient()`: in-process retry with exponential backoff and jitter, three retries after the first attempt | nothing |
-| Retries exhausted, or terminal error (bad API key, context overflow) | the loop emits `request.error` with `error_code` and `retryable` | inspect; post the message again as a new event |
-| Process crash (OOM, `kill -9`, hardware) | the restarted process rebuilds the agent's running requests from their events and continues them; after 10 recoveries a request fails | nothing |
+| Transient error (rate limit, timeout, network) | `retry_transient()`: three retries with exponential backoff and jitter | nothing |
+| Retries exhausted, or a terminal error (bad key, context overflow) | `request.error` with `error_code` and `retryable` | posts the message again as a new event |
+| Process crash (OOM, `kill -9`) | the restarted process rebuilds running requests from their events | nothing |
 
-The first layer wraps LLM planning and tool execution and classifies errors by pattern:
+Errors are classified by pattern in `src/mash/runtime/errors.py`, and unknown
+errors default to retryable. A failed request leaves a `<failed_request>`
+entry on the board, so the next event in the session can retry it.
 
-```python
-# src/mash/runtime/errors.py (trimmed)
-_RETRYABLE_PATTERNS = (
-    (("rate_limit", "429", "too many requests"), "rate_limit_exceeded"),
-    (("timeout", "timed out", "deadline exceeded"), "timeout"),
-    (("connection", "network", "dns", "socket"), "network_error"),
-    ...
-)
-_TERMINAL_PATTERNS = (
-    (("authentication", "unauthorized", "401", ...), "auth_error"),
-    (("context_length_exceeded",), "context_length_exceeded"),
-    ...
-)
-```
+The events are the same whichever provider ran the think step. Every adapter
+implements one `send(LLMRequest) -> LLMResponse` contract, covered in
+[One LLM Contract](one-llm-contract.md), and `chat.end` names the provider and
+model in its attributes.
 
-Unknown errors default to retryable. A crashed process emits no `request.error`, so `GET .../request/{id}/status` covers that case by reading the request's status from `runtime_request`. A status of `running` means the request continues when its agent's process starts; `failed` means it will not continue on its own.
+The loop pauses in three places: before an approval-gated tool, at `AskUser`,
+and at a browser handoff. All three are one mechanism, and that's the next
+post.
 
-*Next: [The Runtime Store](persistence-store.md).*
+*Next: [Human-in-the-Loop](human-in-the-loop.md).*
