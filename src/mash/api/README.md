@@ -463,7 +463,7 @@ Requests start only from a session's queue. These routes read them.
 
 `POST /api/v1/agent/{agent_id}/sessions/{session_id}/compact`
 - Writes the conversation's board summary. Only `companion` compacts; any
-  other agent returns an error, since it keeps no history.
+  other agent returns `400 INVALID_REQUEST`, since it keeps no history.
 - Path params:
   - `agent_id`
   - `session_id`

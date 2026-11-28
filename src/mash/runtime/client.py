@@ -290,6 +290,9 @@ class AgentClient:
                 )
         except httpx.HTTPError as exc:
             raise self._http_error("compact failed", exc) from exc
+        if response.status_code == 400:
+            # The agent refused: it keeps no history to compact.
+            raise AgentRequestRefusedError(self._extract_message(response))
         if response.status_code != 200:
             raise AgentClientError(
                 f"compact failed (status={response.status_code}): {self._extract_message(response)}"

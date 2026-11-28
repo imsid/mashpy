@@ -2,9 +2,9 @@
 
 Status: Draft
 
-Version: 0.9.0
+Version: 0.10.0
 
-Last Updated: 2026-11-07
+Last Updated: 2026-11-28
 
 ## 1. Overview
 
@@ -115,29 +115,33 @@ H2A request flow proceeds through the three communication standards in sequence.
 
 ### 5.1 User Application To Host
 
-The user application posts work to the host as an event in a session (section 10.2).
+The user application posts work to the host as an event in a session (section 10.2). The session's id is part of the route, `POST /sessions/{session_id}/events`, and the user application chooses it: a new id starts a session, and an existing one continues it.
 
 An event includes:
 
-- `event_id`, unique in its session
+- `session_id`: the session it belongs to, from the route
+- `event_id`: unique in its session; posting the same `event_id` again returns the stored event
 - `host_id`: the host composition that runs it (section 10.3)
 - `app_id` and `policy_id` (section 6.6)
 - `message`
+- optional `context`, `metadata` and `structured_output`, passed on to the request
 
-The host stores the event, returns the id of the request it runs as, and runs a session's events one at a time on the composition's primary agent.
+A session's first event binds it to that event's `host_id` and `policy_id`. The host stores the event, returns the id of the request it runs as, and runs a session's events one at a time. Each runs as a request on the host's companion, which routes it to one of the composition's agents or workflows (section 10.3).
 
-The user application consumes the resulting lifecycle from the host through the event's stream.
+The user application consumes the event's lifecycle from the host through the event's stream, answers its interactions and cancels it, all addressed by `session_id` and `event_id`.
 
 ### 5.2 Host To Client
 
-The host resolves the requested `agent_id` to the associated client before request submission begins.
-
-The host submits a request to the resolved client using:
+The host resolves the companion's client and submits the event's request with:
 
 - `message`
-- `session_id`
-- optional `structured_output`
-- optional `metadata`
+- `session_id`: the event's session
+- `request_id`: derived from the session and event ids, so a host that restarts resubmits the same request
+- `app_id`, `policy_id` and the policy's snapshot
+- `host`: the composition's snapshot
+- optional `context`, `structured_output` and `metadata`
+
+When the companion routes the message to an agent, it submits that agent's request in the same session with a `conversation` parent (section 6.1). In a host whose agents run in separate processes it does so through the agent relay (section 10.5). The host follows the companion's request, then the routed request, and relays both to the event's stream.
 
 ### 5.3 Client To Agent
 
@@ -157,22 +161,19 @@ Illustrative request flow:
 sequenceDiagram
     participant App as User Application
     participant Host
-    participant Client as Agent Client
-    participant Agent as Agent Runtime
+    participant Companion as Companion runtime
+    participant Agent as Routed agent runtime
     participant Store as Event Store
 
-    App->>Host: submit_request(agent_id, message, session_id)
-    Host->>Host: Resolve agent_id to associated client
-    Host->>Client: post_request(message, session_id)
-    Client->>Agent: submit request
-    Agent->>Store: append invoke_agent.start
-    Agent-->>Client: request.accepted
-    Client-->>Host: request_id
-    Host-->>App: request_id
-    App->>Host: stream_request_events(agent_id, request_id)
-    Agent->>Store: append mash.context_load.start / chat.* / execute_tool.* / invoke_agent.end
-    Store-->>Client: events after cursor, as request.* and agent.trace frames
-    Client-->>Host: stream events
+    App->>Host: POST /sessions/{session_id}/events {event_id, host_id, message, ...}
+    Host-->>App: 202 {session_id, event_id, request_id, status: queued}
+    App->>Host: GET /sessions/{session_id}/events/{event_id}/stream
+    Host->>Companion: post_request(message, session_id, request_id)
+    Companion->>Store: invoke_agent.start / mash.context_load.* / chat.end (route)
+    Companion->>Agent: post_request(message, session_id, parent: conversation)
+    Companion->>Store: invoke_agent.end (routed)
+    Agent->>Store: invoke_agent.start / chat.* / execute_tool.* / invoke_agent.end
+    Store-->>Host: the companion's frames, then the routed request's
     Host-->>App: SSE request.started / agent.trace / request.completed
 ```
 
@@ -276,11 +277,12 @@ Accepted payload:
 Inputs:
 
 - `request_id: string`
+- optional `after: integer`: the sequence number of the last event the caller has; `0` by default
 
 Rules:
 
-- The stream MUST start from the request's first event.
-- The client MUST yield events in the order they were recorded.
+- The stream MUST start with the first event after `after`, which is the request's first event when `after` is `0`.
+- The client MUST yield events in the order they were recorded, each with its sequence number, so a caller whose stream broke reads on with `after`.
 - Each event MUST have a name and a JSON object payload.
 - The stream ends once the client has yielded a terminal event: `request.completed`, `request.error`, or `request.cancelled`.
 
@@ -380,7 +382,7 @@ A client also provides these operations:
 - `get_request_status`: report the execution state of a request (section 10.4)
 - `cancel_request`: stop a running request
 - `describe`: list the agent's tools and skills (section 8.7)
-- `compact_session`: summarize a session's history and reset its token accounting (section 8.8)
+- `compact_session`: write a conversation's board summary; only the companion compacts (section 8.8)
 
 Request submission is idempotent on `request_id`. When `post_request` names a `request_id` that already belongs to a request of the same agent, the runtime returns that request's accepted payload and does not start a new execution. Its stream then replays from the first event. A `request_id` that belongs to another agent is rejected. Without `request_id`, every submission creates a new request.
 
@@ -400,7 +402,7 @@ An interaction is a mid-execution pause where the agent requests information or 
 
 ### 7.1 Interaction Types
 
-H2A defines three interaction types:
+H2A defines four interaction types:
 
 | Type | Schema | Description |
 |------|--------|-------------|
@@ -426,7 +428,7 @@ Fields:
 - `agent_id: string`: the agent requesting interaction
 - `session_id: string`: current session
 - `interaction_id: string`: unique identifier for this interaction
-- `type: string`: one of `approval`, `info`, `choice`
+- `type: string`: one of `approval`, `info`, `choice`, `browser`
 - `prompt: string`: human-readable question or description
 - `schema: object`: describes the expected response shape
 - `timeout_seconds: number | null`: how long execution will wait; `null` for an interaction with no deadline
@@ -544,9 +546,10 @@ For `GET /agent/{agent_id}/request/{request_id}`, the server MUST:
 
 1. return `404 ROUTE_NOT_FOUND` if `agent_id` is not the agent it serves
 2. return `404 REQUEST_NOT_FOUND` for an unknown `request_id`, or one accepted for another agent
-3. respond `200 OK` with `Content-Type: text/event-stream`
-4. read the request's events in order from the first event, writing each as one SSE frame with `event:` and `data:` lines
-5. stop once the runtime reports the request terminal and the terminal event has been written, or the client disconnects
+3. read optional `after` from the query, returning `400 INVALID_REQUEST` when it is not an integer
+4. respond `200 OK` with `Content-Type: text/event-stream`
+5. read the request's events in order, starting after the event whose sequence number is `after` (from the first event when it is `0` or absent), writing each as one SSE frame with `id:` (the event's sequence number), `event:` and `data:` lines
+6. stop once the runtime reports the request terminal and the terminal event has been written, or the client disconnects
 
 When no new events arrive for 15 seconds and the request is not terminal, the server writes an SSE keep-alive comment (`: keep-alive`).
 
@@ -592,8 +595,8 @@ For `POST /agent/{agent_id}/session/{session_id}/compact`, the server MUST:
 1. return `404 ROUTE_NOT_FOUND` if `agent_id` is not the agent it serves
 2. read the body as JSON, returning `400 INVALID_JSON` or `400 INVALID_REQUEST` for a body that does not parse or is not an object
 3. validate optional `reason` as a non-empty string (default `"manual"`), returning `400 INVALID_REQUEST` otherwise
-4. run the runtime's compaction for the session
-5. return `200 OK` with `summary_text` and `trace_id`, each `null` when there was nothing to compact
+4. return `400 INVALID_REQUEST` when the agent keeps no history to compact. Only the companion compacts: its session is a conversation, and compaction writes the board's summary entry
+5. return `200 OK` with `summary_text` and `trace_id`, each empty when the board has no entries since its last summary
 
 ### 8.9 Runtime Requirements Behind The Server
 
@@ -657,25 +660,32 @@ A body that fails schema validation returns `422 VALIDATION_ERROR` with the vali
 
 ### 10.2 Events
 
-Every input to a host is an event in a session. A session is created by its first event and bound to that event's `host_id` and `policy_id`. The host runs a session's events one at a time, in arrival order, each as one request on the host composition's primary agent; the rest wait. When a request ends, the host records its response or error on the event.
+Every input to a host is an event in a session. The user application names the session in the route. A session is created by its first event and bound to that event's `host_id` and `policy_id`. The host runs a session's events one at a time, in arrival order, each as one request on the companion (section 10.3); the rest wait. When the event's request ends, or the request the companion routed it to, the host records its response or error on the event.
 
 - `POST /sessions/{session_id}/events`: body `{event_id, host_id, app_id, policy_id, message, context?, metadata?, structured_output?}`. Returns `202` with the event: `{"data": {"session_id", "event_id", "request_id", "seq", "status", ...}}`. `request_id` is derived from the session and event ids, so it is known while the event waits. An `event_id` the session already has returns `200` with that event and runs nothing. An unknown host or policy returns `404 HOST_NOT_FOUND` or `404 POLICY_NOT_FOUND`; a session bound to another host or policy returns `409 SESSION_HOST_MISMATCH` or `409 SESSION_POLICY_MISMATCH`.
 - `POST /sessions/{session_id}/events` with body `{event_id, interaction_id, response}` answers an interaction of the event's request (section 6.3). Returns `200`, `404 INTERACTION_NOT_FOUND` for an interaction the request has not opened, `400 INVALID_INTERACTION_RESPONSE` for a response its schema does not allow, and `409 INTERACTION_CLOSED` for one closed by another answer, a timeout or a cancel. Repeating the stored answer returns `200`.
-- `GET /sessions/{session_id}/events/{event_id}/stream`: the SSE stream of the event's request (section 6.2). While the event waits, the stream holds with an `event.queued` frame. An event cancelled before it started gets one `event.cancelled` frame. The host closes the stream after writing `request.completed`, `request.error`, `request.cancelled` or `event.cancelled`.
+- `GET /sessions/{session_id}/events/{event_id}/stream?after=`: the SSE stream of the event's request (section 6.2). Each frame's `id:` is its sequence number, and `after` resumes after it. The companion's frames come first; when it routed the message, its terminal frame is left out and the routed request's frames follow, numbered on from the companion's, so one `after` covers both. While the event waits, the stream holds with an `event.queued` frame. An event cancelled before it started gets one `event.cancelled` frame. The host closes the stream after writing `request.completed`, `request.error`, `request.cancelled` or `event.cancelled`.
 - `GET /sessions/{session_id}/events/{event_id}`: the event's `status` (`queued`, `running`, `waiting`, `completed`, `failed` or `cancelled`), its request's open interactions, `response` and `error`.
 - `GET /sessions/{session_id}/events` and `GET /hosts/{host_id}/events`: the events of a session, or of every session on a host, in arrival order.
 - `POST /sessions/{session_id}/events/{event_id}/interactions/{interaction_id}/handoff`: for an open `browser` interaction, mints a short-lived link to the browser and returns `{url, expires_at}`.
 
-The host is the trust boundary for `app_id` and `policy_id`: the user application authenticates to the host and asserts them, and the host passes them, with the policy's snapshot, to the primary.
+The host is the trust boundary for `app_id` and `policy_id`: the user application authenticates to the host and asserts them, and the host passes them, with the policy's snapshot, to the companion. The relay copies them from the companion's request onto the request it routes (section 10.5).
 
 ### 10.3 Host Compositions
 
-A host MAY expose named compositions of agents and workflows. An event names one with `host_id`. Its request runs on the companion with a snapshot of the composition taken when the request starts, so redefining the composition does not affect requests already running.
+A host MAY expose named compositions of agents and workflows, defined with `PUT /hosts/{host_id}` and body `{agents, workflows}`. An event names one with `host_id`. Its request runs on the companion with a snapshot of the composition taken when the request starts, so redefining the composition does not affect requests already running.
+
+The companion reads the conversation's board and classifies the message with one structured output call whose only field is an enum of the composition's agent ids, its workflow ids, `about` and `unclear`. Then it:
+
+- for an agent: submits that agent's request in the event's session, with a `conversation` parent and a request id derived from its own, and ends. The routed request reads the board and writes its entry. The event's response is the routed request's.
+- for a workflow: fills the workflow's input with a second structured output call, asks the user for each required field it could not fill (an `info` interaction), runs the workflow and waits for it, writes one board entry with the outcome, and ends with it as its reply.
+- for `about`: replies with the composition's agent and workflow descriptions, with no model call.
+- for `unclear`: asks the user to pick an agent (a `choice` interaction), then routes to it.
 
 ### 10.4 Request Control
 
 - `GET /agent/{agent_id}/request/{request_id}/status` returns `request_id` and `status`, the request's recorded lifecycle state: `running`, `completed`, `failed` or `cancelled`. A request the runtime does not know returns `404 REQUEST_NOT_FOUND`. This is useful when a stream goes silent after a process crash: `running` means the request continues once the agent's runtime restarts.
-- `GET /agent/{agent_id}/request/{request_id}/events`: the SSE stream of any request, such as the one the companion routed.
+- `GET /agent/{agent_id}/request/{request_id}/events?after=`: the SSE stream of one request on its own, such as the one the companion routed.
 - `POST /sessions/{session_id}/events/{event_id}/cancel` cancels an event. A waiting event is cancelled before it starts. A running event's request stops at its next step boundary. The step in flight finishes and is recorded. If the request is waiting on an interaction, that interaction is acked with `response: null` (section 7.7). The runtime then appends `request.cancelled`, and the host cancels the request the companion routed the event to through its own agent; one whose agent is disabled is skipped. An event that has ended returns `409 EVENT_TERMINAL`.
 
 ### 10.5 Agent Relay
@@ -688,6 +698,15 @@ A host whose agents run in separate processes MAY expose a relay that the compan
 - `agent_id` MUST be in the `agents` of the `host` snapshot stored with the parent request; a parent without one has no targets. Otherwise the relay returns `403 FORBIDDEN`. The relay forwards that stored snapshot and ignores a `host` in the body, so an agent cannot widen its composition.
 - The relay sets the forwarded request's `app_id`, `policy_id` and `policy` to the parent request's. A value in the body that differs from the parent's returns `403 FORBIDDEN`. The companion cannot act for another app or under another policy through the requests it routes.
 - An allowed request is forwarded to the agent's client. A `409 SESSION_POLICY_MISMATCH` from the agent is returned as is.
+- `POST /workflow/{workflow_id}/run` with body `{parent: {request_id}, input, dedup_key?}` starts a workflow run for the companion's request. The workflow MUST be in the `workflows` of the stored `host` snapshot, and the run acts for the parent request's app and policy. `dedup_key` MUST begin with the parent request id; a key that names a queued or running run returns that run. `GET /workflow/{workflow_id}/runs/{run_id}?parent_request_id=` reads it.
+
+### 10.6 Policies
+
+A policy is the resource boundary an event runs in (section 6.6). The user application defines it before its first event names it.
+
+- `PUT /policies/{policy_id}` with body `{sandbox, browser_sites, wait_max_seconds}` creates the policy or replaces it whole. Requests already running keep their snapshot.
+- `GET /policies/{policy_id}` returns it, or `404 POLICY_NOT_FOUND`.
+- `DELETE /policies/{policy_id}` deletes it with its resources. It returns `409 POLICY_IN_USE` while a session on the policy has a queued or running event.
 
 ## 11. Error Model
 
@@ -715,7 +734,7 @@ HTTP status codes used by the bindings:
 - `401 Unauthorized` for a missing or invalid bearer token
 - `403 Forbidden` for an agent relay call the caller's token or the parent request does not permit (section 10.5)
 - `404 Not Found` for unknown routes, agents, hosts, or request ids
-- `409 Conflict` for answering an interaction that already has an answer, a `request_id` that belongs to another agent, a request to a disabled agent, a session bound to another host or policy, or cancelling an event that has ended
+- `409 Conflict` for answering an interaction that already has an answer, a `request_id` that belongs to another agent, a request to a disabled agent, a session bound to another host or policy, deleting a policy in use, or cancelling an event that has ended
 - `422 Unprocessable Entity` for host request bodies that fail schema validation
 - `500 Internal Server Error` for unexpected failures
 

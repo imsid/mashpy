@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 
 from mash.runtime import AgentClientError
 from mash.runtime.client import (
+    AgentRequestRefusedError,
     AgentUnavailableError,
 )
 from mash.runtime.host.host import AgentInUseError
@@ -376,7 +377,10 @@ def build_agent_router() -> APIRouter:
                 message="session_id is required",
                 status_code=400,
             )
-        result = await client.compact_session(session_id.strip(), reason=body.reason)
+        try:
+            result = await client.compact_session(session_id.strip(), reason=body.reason)
+        except AgentRequestRefusedError as exc:
+            raise APIError(code="INVALID_REQUEST", message=str(exc), status_code=400) from exc
         return success(
             {"summary_text": result.get("summary_text"), "trace_id": result.get("trace_id")}
         )
