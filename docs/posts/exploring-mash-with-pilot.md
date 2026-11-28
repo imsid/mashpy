@@ -136,7 +136,7 @@ also serves the admin dashboard, with the trace drawer and span tree, at
 | REPL command | What it does |
 |---|---|
 | `/agents`, `/tools` | the host's agents, and their tools and skills |
-| `/subagent [n]`, `/trace [N]` | the last request's children; latency analysis |
+| `/trace [N]` | latency analysis of recent requests |
 | `/workflow list\|run\|status` | inspect or run the workflows attached to this host |
 | `/new`, `/resume` | a new session, or an earlier one |
 | `/help`, `/clear`, `/exit` | shell basics |

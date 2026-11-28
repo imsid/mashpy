@@ -154,15 +154,16 @@ curl -X POST http://127.0.0.1:8000/api/v1/sessions/s-1/events \
 The first event binds session `s-1` to the `assistant` host and the `acme`
 policy. Events in a session run one at a time, in arrival order; each runs as
 one request on the companion. When the event starts, the server resolves the
-host and snapshots `{host_id, agents, workflows}` onto the request. For every
-turn of that request, the companion's system prompt carries a directory of
-exactly those agents, and its `RunSubAgents` tool accepts only those ids.
+host and snapshots `{host_id, agents, workflows}` onto the request. The
+companion classifies the message with one structured output call whose only
+field is an enum of exactly those agent and workflow ids, plus `about` and
+`unclear`, so it can only route to a member of the host.
 
-`session_id` and `event_id` are yours to choose. Conversation history lives
-with the companion, keyed by agent and session, so a later event in the same
-session continues the conversation. Each agent the companion runs works in a
-session of its own, and a follow-up goes back to the session that answered.
-Posting an `event_id` the session already has returns the existing row, so a
+`session_id` and `event_id` are yours to choose. The session is the
+conversation: the agent the companion routes to runs in the same session and
+writes one entry to its board, and every later event's routed request reads
+the board, whichever agent it goes to. A follow-up on an earlier answer goes
+back to the agent that wrote it. Posting an `event_id` the session already has returns the existing row, so a
 retried POST runs once. The body also accepts `context`, `metadata` and a
 `structured_output` JSON schema.
 
@@ -174,29 +175,30 @@ curl -N http://127.0.0.1:8000/api/v1/sessions/s-1/events/e-1/stream
 
 While the event waits behind earlier ones, the stream holds with an
 `event.queued` frame. Then it relays the companion request's frames, the same
-SSE stream every Mash request has:
+SSE stream every Mash request has, and then the frames of the request it
+routed to:
 
 | Event | Meaning |
 |---|---|
 | `request.started` | the request's loop began executing |
-| `agent.trace` | a step happened: a think, a tool call, a `RunSubAgents` call |
+| `agent.trace` | a step happened: the companion's classifier call, a think, a tool call |
 | `request.interaction.create` | the agent paused for human input (see below) |
 | `request.interaction.ack` | the input was received |
 | `request.completed` | terminal; `data.response.text` holds the answer |
 | `request.error` | terminal; `data.error` holds the failure |
 
-While the companion routes, each child request runs on its agent with its own
-stream. The companion's `agent.trace` frame for the `RunSubAgents` call
-(`event_type: execute_tool.start`) lists each child's `agent_id` and
-`request_id` under `payload.subagents`; open
-`GET /v1/agent/{agent_id}/request/{request_id}/events` for each one to show
-the whole team working.
+When the companion routes to an agent, its request ends with `routed` in its
+response metadata, naming the agent and the request, and leaves out its own
+terminal frame. The routed request's frames follow on the same stream,
+numbered on from the companion's last, so `?after=` with the last frame id
+resumes either part. The routed request also has its own stream at
+`GET /v1/agent/{agent_id}/request/{request_id}/events`.
 
 An event can carry a W3C `traceparent` header (and `tracestate`). The request
 then exports inside the caller's trace when the host sends traces over OTLP;
 see the [trace post](reading-a-trace.md).
 
-If the companion, or an agent it runs, asks the user something, the stream
+If the companion, or the agent it routed to, asks the user something, the stream
 emits `request.interaction.create` with an `interaction_id` and the request
 parks durably until the application answers on the same endpoint, naming the
 event:
@@ -222,7 +224,7 @@ sequenceDiagram
     API->>H: event starts: resolve + snapshot
     H->>C: submit to the companion
     App->>API: GET /v1/sessions/s-1/events/e-1/stream
-    C->>H: RunSubAgents via /h2a relay
+    C->>H: routed request via /h2a relay
     H->>E: checked against snapshot, forwarded
     API-->>App: SSE: agent.trace, request.completed
 ```

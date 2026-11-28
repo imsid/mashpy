@@ -1,6 +1,6 @@
 ---
 title: Composing Agents Under One Host
-description: How a flat pool of agents gets composed into hosts, how the built-in companion routes each host request with RunSubAgents, and how traces and infrastructure stay shared.
+description: How a flat pool of agents gets composed into hosts, how the built-in companion classifies each message and routes it to one agent, and how a conversation's board carries context between them.
 date: 2026-06-10
 author: imsid
 tags:
@@ -46,76 +46,85 @@ An event posted to a host (`POST /v1/sessions/{session_id}/events` with its `hos
 
 An agent can be in any number of hosts at once. Hosts are a few strings, so they're cheap to create: a client application can compose a host per task, post a few events to it, and forget it.
 
-## Metadata and the agent directory
+## Metadata and the classifier
 
-`AgentMetadata` is required at registration; `register_agent` rejects an agent without it. The companion routes by it. When a request carries a host snapshot, the per-turn agent build appends an `AGENTS` directory to the companion's system prompt: each of the host's agents with its display name, description, capabilities and usage guidance. The companion's model reads that directory to decide which agents a message belongs to.
-
-Routing quality is therefore a prompt-engineering surface. Vague `usage_guidance` produces vague routing.
-
-The directory is per request. A workflow's agent step runs on its agent directly, without the companion, and that agent gets neither the directory nor a routing tool.
-
-## RunSubAgents
-
-Alongside the directory, the per-turn build installs one tool on the companion, and on no other agent:
+`AgentMetadata` is required at registration; `register_agent` rejects an agent without it. The companion routes by it. It runs no agent loop: for each message its request makes one structured output call whose only field is an enum.
 
 ```python
-# src/mash/tools/subagent.py
-class RunSubAgentsTool:
-    name = "RunSubAgents"
-    parameters = {
+# src/mash/agents/companion/classifier.py
+def classifier_schema(choices: list[str]) -> dict[str, Any]:
+    return {
         "type": "object",
-        "properties": {
-            "requests": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "agent_id": {"type": "string", ...},
-                        "prompt": {"type": "string"},
-                        "session_id": {"type": "string", ...},
-                        "output_schema": {"type": "object", ...},
-                    },
-                    "required": ["agent_id", "prompt"],
-                },
-            },
-            "timeout_seconds": {"type": "integer", ...},  # defaults to AgentConfig.subagent_timeout_seconds (3600), at most that
-        },
-        "required": ["requests"],
+        "properties": {"route": {"type": "string", "enum": list(choices)}},
+        "required": ["route"],
+        "additionalProperties": False,
     }
 ```
 
-Each item runs as its own child request on one of the host's agents, and all of them run at the same time. One item hands a message to one agent. Several items split a request whose parts don't depend on each other, to different agents or to the same agent more than once. The tool returns when every child has ended, with one entry per item in order: the child's request id, the session it ran in, its trace id, its status, and its response or error. The user talks only to the companion. When a child stops to ask for an approval or a question, `RunSubAgents` opens the same interaction on the companion's request, marked with the child it came from, and passes the user's answer back to the child. The child's entry lists what it asked and what the user said.
+The choices are the host's agent ids, its workflow ids, `about` and `unclear`. The model's input has four parts: `AGENTS`, one line per agent with its display name and description and then its capabilities and usage guidance; `WORKFLOWS`; `BOARD`, the conversation so far; and `MESSAGE`. The prompt tells it that a follow-up on an earlier entry goes to the agent that wrote that entry. The model can only answer with one of the enum's values, so a route always names something the host has.
 
-Each agent runs in its own process, so starting a child is an HTTP call. The companion's process submits a normal Mash request to the host's `/h2a` relay with its agent token, a `parent` naming the calling request, and the request's host snapshot. The relay refuses an agent id that isn't in the `agents` of the snapshot stored with the parent request, even if it exists in the pool, and forwards the rest to that agent's process. The child request goes down the same `submit_request` path and durable loop as the companion's own request, and its response streams back through the relay to become the tool result the companion observes on its next think.
+Routing quality is therefore a metadata surface. Vague `usage_guidance` produces vague routing, and two agents with overlapping descriptions produce `unclear`.
 
-Each child runs in a session of its own. Without a `session_id` in its item, the child starts a new session named after its request id, so a replayed call lands in the same one. With the `session_id` of an earlier entry, it continues that session and replays its own earlier briefs and answers. Two runs of one agent in two sessions never see each other's work, and the companion's conversation never replays a child's turns, since memory is keyed by session and `agent_id`. The relay lets a child continue only a session of the same agent that was started from the companion's session.
+A workflow's agent step runs on its agent directly, without the companion.
 
-The companion keeps track of which session produced which answer in its routes. When its turn is saved, every `RunSubAgents` entry of the request becomes a route in the turn's metadata: the agent, its session, its trace and the status. The companion replays its last 10 turns as text, and puts each reply's routes at the top of the user message that follows it, for the model only, so a follow-up such as "why did you use feedparser?" goes back to the session the routes list for that reply. They stay out of the reply itself, where the model would copy them into new answers. What the agent was asked and answered stays in the event log; the companion reads it with its log tools when it needs to.
+## Routing to an agent
 
-After reading the results, the companion picks how to answer. When one agent's answer answers the message as asked, it calls `ForwardAnswer` with that entry's request id, and the user gets the answer unchanged with no further model call. When the answer misses, it runs the same session again with a corrected brief. When several agents answered, or the results need combining, it writes its own reply.
+When the choice is an agent, the companion submits that agent's request and ends. The request runs in the event's session, with a `parent` of kind `conversation` that names the companion's request and records the choice:
 
-The child's events stay in its own log, under its own request id. The companion's `execute_tool.start` for `RunSubAgents` names each child's agent and request id, so a client streaming the companion's request can open each child's stream and watch the routing happen live, which is what the REPL does. The [trace projection](reading-a-trace.md) uses the same ids to nest each child's `invoke_agent` span under the call that started it, so the admin UI, trace analysis and an OTLP export all show the request as one trace.
+```python
+# src/mash/runtime/engine/route.py
+route = {"choice": agent_id, "picked_by": picked_by}
+parent = {
+    "kind": "conversation",
+    "request_id": run.request_id,
+    "agent_id": self.companion_id,
+    "session_id": run.session_id,
+    ...
+    "route": route,
+}
+```
+
+Each agent runs in its own process, so this is an HTTP call: the companion's process posts the request to the host's `/h2a` relay with its agent token. The relay accepts a `conversation` parent only from the companion, only in the parent request's session, and only for an agent in the `agents` of the host snapshot stored with the parent request. It copies the parent's app and policy onto the routed request, so the companion cannot widen its host or act for another app.
+
+The companion's request ends with `routed` in its response metadata, naming the agent and the request. The host's `EventService` watches the event: it follows the companion's request, sees `routed`, and follows the routed request to its end. The routed request's answer, approvals and questions reach the user on the event's stream with no model call in between. Its frames follow the companion's, numbered on from the companion's last, so a client resumes the whole event with one `?after=`. The event's outcome is the routed request's.
+
+The other choices end on the companion's request. `about` answers from the host's descriptions with no model call. `unclear` asks the user to pick an agent with a `choice` interaction, then routes to the one picked, with `picked_by` set to `user`. A workflow choice makes a second structured output call whose schema is the workflow's input with every field nullable, asks the user for each required field it could not fill, runs the workflow and waits for it.
+
+## The board
+
+The agents a conversation reaches share its context through the board. A conversation's board is the companion session's turns in order, numbered by `seq`. Every routed request writes one entry when it commits: the user's message, its reply, and its agent as the author. A workflow route writes one entry with the run's input and outcome. Tool calls, tool results and thinking stay in each request's event log.
+
+A routed request reads the board when it loads its context: the latest summary entry and every entry after it, in full, each headed with its number and author.
+
+```text
+[entry 1 · cli-copilot]
+how do I resume a session?
+cli-copilot: Run /resume and pick it from the list.
+
+[entry 2 · api-copilot]
+and over the API?
+api-copilot: Post the next event to the same session id.
+```
+
+The context load records the position it read, `board.up_to`, so a recovered request rebuilds the same context even after later entries land. A routed request also gets `read_board` and `search_board` over its own session, for entries before the latest summary.
+
+Each entry records `tokens`, the size of its request's context, and `board_tokens`, the board's size since its last summary. Before it routes a message, the companion checks the last entry: once `board_tokens` reaches its `compaction_token_threshold` (100,000), it writes one summary entry with its own model. The next routed request starts from that summary. No other agent compacts, since no other agent keeps history of its own: a request outside a conversation, such as a workflow step, starts from its system prompt and its message.
 
 ```mermaid
 flowchart TD
-    H["host: guide\n(agent and workflow ids, /h2a relay)"]
-    C["process: companion\n(directory + RunSubAgents, per request)"]
-    A["process: cli-copilot\nown model, memory scope"]
-    B["process: api-copilot"]
-    W["workflow-only agents\n(not in hosts)"]
-    H -- "request + snapshot" --> C
-    C -- "child request" --> H
-    H -- "checked against snapshot" --> A
-    H -- "checked against snapshot" --> B
-    PG[("Postgres\nevents, sessions, event logs")]
-    H --- PG
-    C --- PG
-    A --- PG
+    E["event in session s-1\n(host: guide)"]
+    C["process: companion\nclassifier call"]
+    R["host /h2a relay\nchecked against the snapshot"]
+    A["process: cli-copilot\nreads the board"]
+    B["board: s-1 turns\nentry 1, entry 2, ..."]
+    E --> C
+    C -- "routed request\n(parent: conversation)" --> R
+    R --> A
+    C -. "reads" .-> B
+    A -. "reads, writes one entry" .-> B
 ```
 
-`RunSubAgents` runs as an ordinary step. Each child request is submitted under an id derived from the companion's request id, the call's position and the item's index: a UUID5 of `{request_id}-sub-{loop}-{call}-{index}`. A replayed or retried step resubmits those ids, and each child's runtime returns the request it already started instead of starting a second. Cancelling the event cancels the companion's request and its running children.
-
-When the host lists workflows, the companion also gets a `WORKFLOWS` list in its context and a `RunWorkflow` tool, which starts a run under the request's app and policy through the same relay and waits for its result.
+Every step of the companion's request records its output as an event with a dedupe key: the board position, the classifier's choice, the workflow input, each answer. The routed request's id is a UUID5 of the companion's request id. A recovered companion request reads its choice back instead of asking the model again, and resubmitting the same id returns the request it already started. Cancelling the event cancels the companion's request and the request it routed.
 
 ## The second registration kind
 
@@ -127,7 +136,7 @@ The bundled eval agent uses the normal registration kind instead. It appears in 
 
 The pool owns the stores, as [the runtime store post](persistence-store.md) covered: every agent using the default `build_memory_store()` shares one pool, one LISTEN connection, and one memory connection, regardless of agent count.
 
-Sharing stops at infrastructure. Memory reads and writes are scoped by `agent_id`, and runtime events carry it too, so two agents in one pool stay as isolated as two agents in separate processes. One consequence worth knowing: memory is keyed by agent id, not by host, so an agent keeps its memory whether it's serving one host or three. If you need isolated instances of the same spec, register it twice under different ids.
+Sharing stops at infrastructure. Runtime events carry the agent's id, and the board belongs to a conversation, not to an agent: every agent the companion routes to in a session reads the same board, and the same agent reads a different board in another session. The agent's own state between requests is what its tools keep, such as files in its sandbox folder, and what [Cortex](cortex.md) holds for the app.
 
 Routing covers work that arrives as conversation. Scheduled, repeatable pipelines get their own layer, built from the same parts, and that's the next post.
 

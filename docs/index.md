@@ -294,7 +294,7 @@ mash repl --host assistant
 - [**One LLM contract**](posts/one-llm-contract.md): normalized requests, caching, streaming
 - [**Open-source models**](posts/oss-models.md): running Gemma, Qwen, and DeepSeek on the same harness, self-hosted or hosted
 - [**Skills: Instructions on demand**](posts/skills-on-demand.md): markdown bundles loaded through one meta-tool
-- [**Memory and compaction**](posts/memory-and-compaction.md): history, summary checkpoints, and signals
+- [**Memory and compaction**](posts/memory-and-compaction.md): the board, its summary, and signals
 - [**Composing agents**](posts/composing-agents.md): hosts, the companion's routing, shared plumbing
 - [**Workflows**](posts/workflows-as-step-pipelines.md): durable step pipelines mixing code steps and agent steps
 - [**Reading a trace**](posts/reading-a-trace.md): events to spans to latency answers

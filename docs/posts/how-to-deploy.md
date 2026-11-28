@@ -361,13 +361,10 @@ hour after:
 
 - requests that finished (completed, failed or cancelled) more than that many
   days ago, with their event logs, unless the session event they ran is
-  still running or a session still replays their turn;
+  still running;
 - event log rows that belong to no request, older than the window;
 - workflow runs that finished before the window, with their steps and step
   events, unless an eval experiment points at the run.
-
-A request whose turn a session still replays (no summary checkpoint after it)
-is kept with its events, since replay rebuilds the turn from them.
 
 A request that is still running is kept however old it is. A deleted
 request's trace is gone from the admin UI and the telemetry API; its session

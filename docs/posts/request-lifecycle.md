@@ -123,7 +123,7 @@ Each record also carries identity fields: `agent_id`, `session_id`, the `request
 
 ## Reading one request, frame by frame
 
-Here's the stream for the commit-summary request on the Pilot agent with a `bash` tool, annotated. The companion starts that request as its child, and the host serves its frames at `GET /api/v1/agent/pilot/request/{request_id}/events`; the companion's own request emits the same kinds of frames around its `RunSubAgents` call:
+Here's the stream for the commit-summary request on the Pilot agent with a `bash` tool, annotated. The companion routed the message to Pilot and started that request in the same session. The event's stream carries the companion's frames and then these, and the host also serves them alone at `GET /api/v1/agent/pilot/request/{request_id}/events`:
 
 ```text
 event: request.accepted          ← the request exists; execution may not have started yet
