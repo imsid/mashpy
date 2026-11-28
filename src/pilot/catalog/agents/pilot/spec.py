@@ -31,7 +31,7 @@ DOC_MAP = (
     ("src/mash/README.md", "the package map and how the parts fit"),
     ("src/mash/<module>/README.md", "each module: core, tools, skills, runtime, workflows, api, cli, mcp, memory, evals, agents"),
     ("src/mash/<module>/AGENTS.md", "rules that must stay true in that module"),
-    ("docs/posts/*.md", "the internals series and guides (request-lifecycle, composing-agents, how-to-deploy, ...)"),
+    ("docs/posts/*.md", "the architecture series and guides (architecture-overview, events-and-sessions, companion, shared-board, how-to-deploy, ...)"),
     ("docs/rfcs/host-to-agent-protocol.md", "the H2A protocol between the host and its agents"),
     ("CHANGELOG.md", "what changed in each release"),
 )

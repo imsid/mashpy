@@ -30,7 +30,7 @@ A web browser the agent drives through tools: it opens pages, reads them, clicks
 
 ### User
 
-The person an agent works for in a given request. The application identifies the user, and that identity decides what the request can reach: the user's past conversations, their memory, their sandbox and their browser. When one agent delegates to another, the delegate works for the same user. In Mash, the application decides this through the app and the policy each event names.
+The person an agent works for in a given request. The application identifies who that is, and that identity decides what the request can reach: past conversations, memory, a sandbox and a browser. When one agent hands work to another, the second works for the same people. Mash has no user record: the app each event names scopes memory, and the policy scopes the sandbox and the browser.
 
 ### Skill
 
@@ -38,11 +38,11 @@ A markdown file containing instructions for a specific task. Each skill has a sh
 
 ### Memory
 
-Where conversations are stored across sessions. In Mash, memory lives in a Postgres table. Each row holds a user message and the model's response. The model can reach into memory through a tool to retrieve information from past sessions.
+What an agent keeps beyond one conversation: facts, preferences and past exchanges it can draw on in a later session. It is usually stored outside the model and reached through a tool or loaded into the prompt. In Mash, memory belongs to the app, and Cortex builds it from the app's conversations.
 
 ### Conversation
 
-Models are stateless. To preserve continuity within a session, the back-and-forth between user and model is chained together and loaded into the context window. Long conversations can exceed the context window limit, so they need to be capped. Mash defaults to the most recent three turns. For longer sessions, conversations can be compacted: summarized into a shorter form once they pass a token or turn threshold.
+Models are stateless. To preserve continuity within a session, the back-and-forth between user and model is chained together and loaded into the context window. Long conversations can exceed the context window limit, so they are capped to recent turns or compacted: summarized into a shorter form once they pass a token or turn threshold. In Mash, every agent in a conversation reads its shared board, which is compacted by size.
 
 ### Provider
 
@@ -65,13 +65,13 @@ To make the spec concrete, here is what a Morning Brief agent looks like, one th
 
 ### Events
 
-Events let you observe the agent loop while it is running. Each event has a defined schema and is recorded in the database. Common events include tool calls, model invocations, and terminal states. Events are sequential and ordered, which underpins the durable execution model. Mash names its 14 events after the OpenTelemetry spans they start and end, so a request's events read as a trace; see [Everything is an event](request-lifecycle.md#everything-is-an-event).
+Events let you observe the agent loop while it is running. Each event has a defined schema and is recorded in the database. Common events include tool calls, model invocations, and terminal states. Events are sequential and ordered, which underpins the durable execution model. Mash names its events after the OpenTelemetry spans they start and end, so a request's events read as a trace; see [The Durable Agent Loop](durable-agent-loop.md#the-event-log).
 
 ### Host
 
 A host is a pool of agents composed together. It is the bridge between a user application and one or more agents. A host holds agents and workflows, all as equal members, and a router decides for each message which of them handle it. Workflow agents run a deterministic sequence of tasks and return structured output.
 
-Host is a Mash-only concept for structuring how applications interface with agents. The interaction model between user application, host, and agents is governed by the [H2A Protocol](../rfcs/host-to-agent-protocol.md). Composing agents through a host means you can add or remove agents without changing the application. Hosts are self-hosted services, accessible over HTTP or via the CLI. The host is also the trust boundary: the application tells it which user each request acts for.
+Host is a Mash-only concept for structuring how applications interface with agents. The interaction model between user application, host, and agents is governed by the [H2A Protocol](../rfcs/host-to-agent-protocol.md). Composing agents through a host means you can add or remove agents without changing the application. Hosts are self-hosted services, accessible over HTTP or via the CLI. The host is also the trust boundary: the application tells it which app and policy each request acts under.
 
 ### Eval
 

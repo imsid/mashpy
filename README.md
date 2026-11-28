@@ -100,8 +100,8 @@ The [product brief](docs/posts/product-brief.md) has the full pitch.
   that run it through the live host, and comparisons of quality and cost
   across runs. Turn them on with `HostBuilder.enable_evals()`.
 
-See [Mash under the hood](docs/posts/mash-under-the-hood.md) for a deeper look
-at each capability.
+See the [architecture overview](docs/posts/architecture-overview.md) for how
+the parts fit together.
 
 ## Quick Start
 
@@ -414,7 +414,7 @@ console entrypoint. It includes the live REPL and one-shot commands. See the
 [CLI README](src/mash/cli/README.md#ship-your-own-client) for the app kit.
 
 - [Product brief](docs/posts/product-brief.md): what Mash offers, with a Slack team bot as the example
-- [Mash under the hood](docs/posts/mash-under-the-hood.md) — what Mash offers and where it fits
+- [Architecture overview](docs/posts/architecture-overview.md): the parts of a deployment and how an event moves through them
 - [Synthetic evals](docs/posts/synthetic-evals.md) — datasets, rubrics, experiments, and scoring for the cold-start problem
 - [Deployment guide](docs/posts/how-to-deploy.md): agent processes, sandboxes, browsers, Docker, the host on a server
 - [Building agent CLIs](docs/posts/building-agent-clis.md) — custom CLI development

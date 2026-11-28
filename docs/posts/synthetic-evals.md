@@ -277,11 +277,11 @@ One row per dataset row per experiment. This is the leaf-level record; all scori
 
 ### Operational Metrics
 
-Every dataset row runs through the host as one companion request, plus the child requests it starts on the host's agents, each in a session of its own. The events of that request and its children are a self-contained record of what the run cost, independent of the qualitative score. After a row finishes, the workflow folds those events into a `metrics` object and stores it on the run:
+Every dataset row runs through the host as one companion request, plus the request it routes the row to on one of the host's agents, in the same session. The events of those two requests are a self-contained record of what the run cost, independent of the qualitative score. After a row finishes, the workflow folds those events into a `metrics` object and stores it on the run:
 
 ```python
 {
-    "latency_ms": float | None,     # wall time across the request and its children
+    "latency_ms": float | None,     # wall time across both requests
     "llm_calls": int,
     "steps": int,
     "tool_calls": int,

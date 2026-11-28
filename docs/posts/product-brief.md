@@ -101,10 +101,10 @@ cost.
 
 - [**Getting started**](../index.md): install, define agents and a host, and
   send your first event
-- [**Mash Under the Hood**](mash-under-the-hood.md): each capability in
-  more depth
-- [**Code as the Source of Truth**](code-as-the-source-of-truth.md): taking
-  a workflow from pure code to an agent step to a deployment
+- [**Architecture Overview**](architecture-overview.md): the parts of a
+  deployment and how this bot's messages move through them
+- [**Workflows**](workflows-as-step-pipelines.md): typed step pipelines that
+  code owns, with agents where they are needed
 - [**Synthetic Evals**](synthetic-evals.md): datasets, rubrics and
   experiments over the live host
 - [**Building an agent CLI**](building-agent-clis.md): ship your own client

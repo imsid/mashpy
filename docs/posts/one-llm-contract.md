@@ -57,7 +57,7 @@ Prompt caching is where the gap is widest. The developer-facing surface is one b
 
 `send()` stays the single generation entry point with the same return type whether or not the response streams.
 
-When `request.streaming` is set and the adapter supports it, the provider streams internally. As text arrives it emits coalesced `chat.delta` events, the frames you saw riding the SSE stream in [the request lifecycle post](request-lifecycle.md), and then returns the fully accumulated `LLMResponse`, identical in shape to the non-streaming case. Chunks are flushed by size or interval so event volume stays at tens of events per turn rather than hundreds. The request's `chat.end` remains the source of truth for duration and token counts; deltas are a progress channel.
+When `request.streaming` is set and the adapter supports it, the provider streams internally. As text arrives it emits coalesced `chat.delta` events, the frames you saw riding the SSE stream in [the durable loop post](durable-agent-loop.md), and then returns the fully accumulated `LLMResponse`, identical in shape to the non-streaming case. Chunks are flushed by size or interval so event volume stays at tens of events per turn rather than hundreds. The request's `chat.end` remains the source of truth for duration and token counts; deltas are a progress channel.
 
 An adapter without streaming support ignores the hint and returns the same response shape. The answer just arrives all at once.
 

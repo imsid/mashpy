@@ -138,8 +138,7 @@ composition. With a code-defined host (`.host(...)` in `build_pool()`), skip
 ## Reference Documentation
 
 - Runtime & hosting: `src/mash/runtime/README.md`
-- How composition works under the hood (routing, child sessions, traces):
-  `docs/posts/composing-agents.md`
-- Driving composition purely over HTTP: `docs/posts/building-dynamic-hosts-apis.md`
+- How composition and routing work: `docs/posts/companion.md`
+- Events, sessions and the HTTP flow: `docs/posts/events-and-sessions.md`
 - API server: `src/mash/api/README.md`
 - CLI: `src/mash/cli/README.md`

@@ -4,13 +4,13 @@ description: The HTTP surface a user application integrates with, and the CLI an
 date: 2026-06-10
 author: imsid
 tags:
-  - internals
+  - guides
   - interfaces
 ---
 
 # The Host API and CLI
 
-Everything in this series so far ran inside an agent's runtime. This post covers the boundary where applications meet a deployment: an HTTP API under `/api/v1`, and a `mash` CLI whose every command is a client of that same API. Together they are the concrete form of the seam the [product brief](product-brief.md) argues for.
+This guide covers the boundary where applications meet a deployment: an HTTP API under `/api/v1`, and a `mash` CLI whose every command is a client of that same API. Together they are the concrete form of the seam the [product brief](product-brief.md) argues for.
 
 ## Three API conventions
 
@@ -24,13 +24,13 @@ The API is REST plus SSE, composed in `src/mash/api`. Three conventions apply ac
 
 ## The endpoint groups
 
-Each group of endpoints projects one subsystem from earlier in the series.
+Each group of endpoints projects one subsystem from the [architecture series](architecture-overview.md).
 
 **Agents.** `GET /agent` lists every agent in the pool with their metadata. `GET /agent/{agent_id}` returns one agent's detail.
 
 **Policies.** `PUT /policies/{policy_id}` creates or replaces a policy: whether agents get the sandbox, which browser sites they may open, and how long an interaction may wait. `GET` reads it and `DELETE` removes it with its sandbox and browser. Every event names one.
 
-**Events.** Every input to a host is an event in a session, from [the lifecycle post](request-lifecycle.md):
+**Events.** Every input to a host is an event in a session, from [the events post](events-and-sessions.md):
 
 | Method | Path (under `/api/v1`) | Purpose |
 |---|---|---|
@@ -55,7 +55,7 @@ Events in a session run one at a time, in arrival order, each as one request on 
 
 A request snapshots the host composition when its event starts, so redefining a host never affects running requests.
 
-**Sessions.** The [memory layer](memory-and-compaction.md), read over HTTP: `GET .../sessions` and `.../sessions/{session_id}` for listings, `.../history` for turns, `.../signals` for per-turn signal payloads with their definitions, and `POST .../compact` to trigger compaction manually. A reasoning endpoint (`GET .../session/{session_id}/trace/{trace_id}/reasoning`) returns the compact step-by-step trace for one turn.
+**Sessions.** The [board](shared-board.md), read over HTTP: `GET .../sessions` and `.../sessions/{session_id}` for listings, `.../history` for turns, `.../signals` for per-turn signal payloads with their definitions, and `POST .../compact` to trigger compaction manually. A reasoning endpoint (`GET .../session/{session_id}/trace/{trace_id}/reasoning`) returns the compact step-by-step trace for one turn.
 
 **Workflows.** `GET /workflow` lists definition summaries, `GET /workflow/{workflow_id}` returns a complete definition, `POST /workflow/{workflow_id}/run` starts a run under an `app_id` and a `policy_id`, with an optional `dedup_key` and `input`, `GET .../runs` pages through run summaries, `GET .../runs/{run_id}` returns one run with its result and step snapshots, and `GET .../runs/{run_id}/events` streams step lifecycle events over SSE.
 
@@ -113,7 +113,3 @@ Streaming renders as formatted markdown. The chain renderer buffers `chat.delta`
 ## Building on it
 
 The same pieces are public for your own interface: `MashHostClient` for any Python application, and `Repl`, `Command`, and `CLIContext` for a CLI with your own slash commands. [Building an Agent CLI](building-agent-clis.md) walks through that end to end, and [the deploy guide](how-to-deploy.md) covers putting the API on the network.
-
-Every request that crosses this surface leaves runtime events behind. The next post covers the pauses for people built into the loop: tool approval and `AskUser`.
-
-*Next: [Human-in-the-Loop](human-in-the-loop.md).*

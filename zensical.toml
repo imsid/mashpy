@@ -10,44 +10,41 @@ site_dir = "site"
 repo_url = "https://github.com/imsid/mashpy"
 repo_name = "imsid/mashpy"
 copyright = "Copyright &copy; 2026 The Mash authors"
-extra_css = ["assets/interactive/interactive.css"]
-extra_javascript = [
-    "assets/interactive/h2a.js",
-]
 nav = [
     { "Home" = "index.md" },
     { "Posts" = [
         { "Start Here" = [
             { "General Concepts" = "posts/concepts.md" },
             { "Mash Product Brief" = "posts/product-brief.md" },
-            { "Code as the Source of Truth" = "posts/code-as-the-source-of-truth.md" },
-            { "Mash Under the Hood" = "posts/mash-under-the-hood.md" },
-            { "Host-to-Agent Protocol (H2A)" = "rfcs/host-to-agent-protocol.md" },
-            { "Case Study: Moma" = "posts/case-study-moma.html" },
-            { "Case Study: Pilot" = "posts/case-study-pilot.html" },
+            { "Architecture Overview" = "posts/architecture-overview.md" },
         ] },
-        { "Internals" = [
-            { "The Life of a Mash Request" = "posts/request-lifecycle.md" },
-            { "H2A Envelope Walkthrough" = "posts/h2a-envelope-walkthrough.md" },
-            { "Durable Agent Loop" = "posts/durable-agent-loop.md" },
-            { "Persistence Store" = "posts/persistence-store.md" },
-            { "Host API and CLI" = "posts/host-api-and-cli.md" },
+        { "Architecture" = [
+            { "Events and Sessions" = "posts/events-and-sessions.md" },
+            { "The Companion" = "posts/companion.md" },
+            { "The Shared Board" = "posts/shared-board.md" },
+            { "Apps and Cortex" = "posts/apps-and-cortex.md" },
+            { "Policies: Sandbox and Browser" = "posts/policies-sandbox-browser.md" },
+            { "The Durable Agent Loop" = "posts/durable-agent-loop.md" },
             { "Human-in-the-Loop" = "posts/human-in-the-loop.md" },
-            { "Remote Tools over MCP" = "posts/remote-tools-mcp.md" },
+            { "Workflows" = "posts/workflows-as-step-pipelines.md" },
+        ] },
+        { "Agent Building Blocks" = [
             { "One LLM Contract" = "posts/one-llm-contract.md" },
             { "Open-Source Models" = "posts/oss-models.md" },
             { "Skills: Instructions on Demand" = "posts/skills-on-demand.md" },
-            { "Memory and Compaction" = "posts/memory-and-compaction.md" },
-            { "Composing Agents" = "posts/composing-agents.md" },
-            { "Workflows" = "posts/workflows-as-step-pipelines.md" },
+            { "Remote Tools over MCP" = "posts/remote-tools-mcp.md" },
+        ] },
+        { "Operating" = [
             { "Reading a Trace" = "posts/reading-a-trace.md" },
             { "Synthetic Evals" = "posts/synthetic-evals.md" },
-            { "Cortex" = "posts/cortex.md" },
+        ] },
+        { "Reference" = [
+            { "Host-to-Agent Protocol (H2A)" = "rfcs/host-to-agent-protocol.md" },
         ] },
         { "Guides" = [
             { "Exploring Mash with Pilot" = "posts/exploring-mash-with-pilot.md" },
+            { "Host API and CLI" = "posts/host-api-and-cli.md" },
             { "Building an Agent CLI" = "posts/building-agent-clis.md" },
-            { "Building Dynamic Hosts over the API" = "posts/building-dynamic-hosts-apis.md" },
             { "How to Deploy a Mash Host" = "posts/how-to-deploy.md" },
             { "Releasing Mash" = "posts/releasing.md" },
         ] },

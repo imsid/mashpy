@@ -59,44 +59,71 @@ uv add mashpy
 uv tool install mashpy 
 ```
 
+The rest of this page builds the Slack team bot from the
+[product brief](posts/product-brief.md): a `#growth` channel whose bot
+answers metrics questions, researches the market, and posts a weekly metrics
+digest.
+
 **Define your agents:**
 
 Each agent is an `AgentSpec` subclass. It names itself, picks an LLM, and
-declares a system prompt, tools, skills and agent config.
+declares a system prompt, tools, skills and agent config. The analyst's
+`run_query` tool needs approval, so the bot asks in the thread before it
+touches the database.
 
 ```python
-## my_app/agents.py
+## team_bot/agents.py
 
 from mash import AgentSpec
 from mash.core.config import AgentConfig
 from mash.core.llm import AnthropicProvider
 from mash.skills import SkillRegistry
+from mash.tools.base import FunctionTool, ToolResult
 from mash.tools.registry import ToolRegistry
 
+from .warehouse import query_replica  # your own database code
 
-class SupportAgent(AgentSpec):
+
+async def run_query(args):
+    rows = await query_replica(args["sql"])
+    return ToolResult.success(rows)
+
+
+class AnalystAgent(AgentSpec):
     def get_agent_id(self):
-        return "support"
+        return "analyst"
 
     def build_tools(self):
-        return ToolRegistry()
+        tools = ToolRegistry()
+        tools.register(FunctionTool(
+            name="run_query",
+            description="Run a read-only SQL query on the analytics replica.",
+            parameters={
+                "type": "object",
+                "properties": {"sql": {"type": "string"}},
+                "required": ["sql"],
+            },
+            requires_approval=True,
+            _executor=run_query,
+        ))
+        return tools
 
     def build_skills(self):
         return SkillRegistry()
 
     def build_llm(self):
-        return AnthropicProvider(agent_id="support")
+        return AnthropicProvider(agent_id="analyst")
 
     def build_agent_config(self):
         return AgentConfig(
-            agent_id="support",
-            system_prompt="You answer product and account questions.",
+            agent_id="analyst",
+            system_prompt="You answer product metrics questions from the analytics replica.",
         )
 
 
 class ResearchAgent(AgentSpec):
     def get_agent_id(self):
-        return "research"
+        return "researcher"
 
     def build_tools(self):
         return ToolRegistry()
@@ -105,71 +132,74 @@ class ResearchAgent(AgentSpec):
         return SkillRegistry()
 
     def build_llm(self):
-        return AnthropicProvider(agent_id="research")
+        return AnthropicProvider(agent_id="researcher")
 
     def build_agent_config(self):
         return AgentConfig(
-            agent_id="research",
-            system_prompt="You handle research-heavy questions in depth.",
+            agent_id="researcher",
+            system_prompt="You research competitors, pricing and market questions.",
         )
 ```
 
 **Author the workflow:**
 
-The workflow is the automation: an ordered pipeline of typed steps that code
-owns end to end. Use a `CodeStep` for deterministic Python and an `AgentStep`
-when the work needs an agent.
+The workflow is the automation that should run the same way every week: an
+ordered pipeline of typed steps that code owns end to end. Use a `CodeStep`
+for deterministic Python and an `AgentStep` when the work needs an agent.
 
 ```python
-## my_app/workflows.py
+## team_bot/workflows.py
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from mash import AgentStep, CodeStep, StepContext, WorkflowSpec
 
-
-class ResearchRequest(BaseModel):
-    topic: str
+from .warehouse import weekly_metrics  # your own database code
 
 
-class ResearchPlan(BaseModel):
-    topic: str
-    questions: list[str]
+class WeeklyMetricsRequest(BaseModel):
+    week_start: str = Field(description="The Monday the week starts on, as YYYY-MM-DD")
 
 
-class ResearchBrief(BaseModel):
+class MetricsSnapshot(BaseModel):
+    week_start: str
+    signups: int
+    churn_rate: float
+    churn_by_plan: dict[str, float]
+
+
+class MetricsDigest(BaseModel):
     summary: str
-    sources: list[str]
+    highlights: list[str]
 
 
-def plan_research(
-    request: ResearchRequest,
+def pull_metrics(
+    request: WeeklyMetricsRequest,
     _context: StepContext,
-) -> ResearchPlan:
-    return ResearchPlan(
-        topic=request.topic,
-        questions=[
-            f"What are the key facts about {request.topic}?",
-            f"What should a reader understand about {request.topic}?",
-        ],
-    )
+) -> MetricsSnapshot:
+    row = weekly_metrics(request.week_start)
+    return MetricsSnapshot(week_start=request.week_start, **row)
 
 
-RESEARCH_BRIEF = WorkflowSpec(
-    workflow_id="research-brief",
-    input_model=ResearchRequest,
+WEEKLY_METRICS = WorkflowSpec(
+    workflow_id="weekly-metrics",
+    input_model=WeeklyMetricsRequest,
+    metadata={
+        "display_name": "Weekly metrics digest",
+        "description": "Pulls one week's signups and churn and writes a digest.",
+    },
     steps=[
         CodeStep(
-            step_id="plan",
-            run=plan_research,
-            input=ResearchRequest,
-            output=ResearchPlan,
+            step_id="pull",
+            run=pull_metrics,
+            input=WeeklyMetricsRequest,
+            output=MetricsSnapshot,
         ),
         AgentStep(
-            step_id="research",
-            agent_id="research",
-            input=ResearchPlan,
-            output=ResearchBrief,
+            step_id="digest",
+            agent_id="analyst",
+            input=MetricsSnapshot,
+            output=MetricsDigest,
         ),
     ],
 )
@@ -180,42 +210,42 @@ runs each step durably, and uses the last step's output as the workflow result.
 
 **Build the pool:**
 
-The pool is the unit of deploy: agents and workflows registered together.
+The pool is the unit of deploy: agents and workflows registered together. The
+metadata is what the companion reads when it routes a message.
 
 ```python
-## my_app/host.py
+## team_bot/host.py
 
 from mash import AgentMetadata, HostBuilder
 
-from .agents import ResearchAgent, SupportAgent
-from .workflows import RESEARCH_BRIEF
+from .agents import AnalystAgent, ResearchAgent
+from .workflows import WEEKLY_METRICS
 
 
 def build_pool():
-    pool = (
+    return (
         HostBuilder()
         .agent(
-            SupportAgent(),
+            AnalystAgent(),
             metadata=AgentMetadata(
-                display_name="Support",
-                description="Answers product and account questions.",
-                capabilities=["product questions", "account help"],
-                usage_guidance="Questions about the product or a user's account.",
+                display_name="Analyst",
+                description="Answers product metrics questions from the analytics replica.",
+                capabilities=["signups", "churn", "revenue", "SQL"],
+                usage_guidance="Questions about the product's own numbers.",
             ),
         )
         .agent(
             ResearchAgent(),
             metadata=AgentMetadata(
-                display_name="Research",
-                description="Handles research-heavy questions in depth.",
-                capabilities=["research", "analysis"],
-                usage_guidance="Use for questions that need digging.",
+                display_name="Researcher",
+                description="Researches competitors, pricing and the market.",
+                capabilities=["web research", "competitor pricing"],
+                usage_guidance="Questions about anything outside the product's data.",
             ),
         )
-        .workflow(RESEARCH_BRIEF)
+        .workflow(WEEKLY_METRICS)
         .build()
     )
-    return pool
 ```
 
 A pool can also be workflows alone. A workflow of pure `CodeStep`s references
@@ -250,62 +280,78 @@ runs, and its agents get no sandbox tools. Agents whose specs list sites with
 image, `ghcr.io/imsid/mash-browser`, the first time one opens a page.
 
 ```bash
-mash host serve --host-app my_app.host:build_pool --host 127.0.0.1 --port 8000
+mash host serve --host-app team_bot.host:build_pool --host 127.0.0.1 --port 8000
 ```
 
 **Create a policy, connect, and browse available agents.** Every message is
-an event that names the app posting it and the policy it runs under, so the
-connection saves both:
+an event that names the app posting it and the policy it runs under. For the
+bot, the `#growth` channel is the app `growth`, and its policy is also
+`growth`. The connection saves both:
+
 ```bash
-echo '{"sandbox": true}' | mash policy put dev --file - \
+echo '{"sandbox": true}' | mash policy put growth --file - \
   --api-base-url http://127.0.0.1:8000
-mash connect --api-base-url http://127.0.0.1:8000 --app-id my-app --policy-id dev
+mash connect --api-base-url http://127.0.0.1:8000 --app-id growth --policy-id growth
 mash browse
 ```
 
-**Compose an assistant host from agents and a workflow.** Every event to it
-runs on the built-in companion, which routes it:
+**Compose the team bot's host from both agents and the workflow.** Every
+event to it runs on the built-in companion, which routes it:
+
 ```bash
-mash compose --host assistant --agents support,research \
-  --workflows research-brief
+mash compose --host team-bot --agents analyst,researcher \
+  --workflows weekly-metrics
 ```
 
-**Talk to the host or execute `/` commands using Mash repl:**
+**Talk to the host or execute `/` commands using the Mash REPL:**
+
 ```bash
-mash repl --host assistant
+mash repl --host team-bot
 ```
+
+The Slack bot itself posts each message to
+`POST /api/v1/sessions/{session_id}/events`, with the thread as the session.
+[Events and sessions](posts/events-and-sessions.md) covers that API.
 
 ## Learn More
 
 - [**General concepts**](posts/concepts.md): the building blocks behind every agentic platform
 - [**Product brief**](posts/product-brief.md): what Mash offers, with a Slack team bot as the example
-- [**Mash under the hood**](posts/mash-under-the-hood.md): what Mash provides and where it fits
-- [**H2A Protocol RFC**](rfcs/host-to-agent-protocol.md): the host-to-agent boundary
+- [**Architecture overview**](posts/architecture-overview.md): the parts of a Mash deployment and how an event moves through them
 
-## Internals
+## Architecture
 
-- [**Life of a Mash request**](posts/request-lifecycle.md): follow one message from POST to `request.completed`
-- [**H2A envelope walkthrough**](posts/h2a-envelope-walkthrough.md): interactive, submit, stream, and interaction calls hop by hop
-- [**Durable agent loop**](posts/durable-agent-loop.md): recovery from the event log, retries, cancel, and surviving `kill -9`
-- [**Persistence store**](posts/persistence-store.md): the event log, feedback, and memory tables a request touches
-- [**Host API and CLI**](posts/host-api-and-cli.md): the HTTP surface applications integrate with, and the REPL built on it
-- [**Human-in-the-loop**](posts/human-in-the-loop.md): tool approval and ask-user on one durable mechanism
-- [**Remote tools over MCP**](posts/remote-tools-mcp.md): connecting MCP servers and their tools
+- [**Events and sessions**](posts/events-and-sessions.md): how an app posts work, and how a session orders it
+- [**The companion**](posts/companion.md): hosts, the classifier, and routing each message to one agent or workflow
+- [**The shared board**](posts/shared-board.md): the context every agent in a conversation reads, and its one summary
+- [**Apps and Cortex**](posts/apps-and-cortex.md): memory across sessions, scoped to the app
+- [**Policies: sandbox and browser**](posts/policies-sandbox-browser.md): what agents can use, and the computer they work on
+- [**The durable agent loop**](posts/durable-agent-loop.md): the event log as a request's only state, recovery, and cancel
+- [**Human-in-the-loop**](posts/human-in-the-loop.md): approvals, questions and browser sign-ins on one durable mechanism
+- [**Workflows**](posts/workflows-as-step-pipelines.md): typed step pipelines mixing code steps and agent steps
+
+## Agent Building Blocks
+
 - [**One LLM contract**](posts/one-llm-contract.md): normalized requests, caching, streaming
 - [**Open-source models**](posts/oss-models.md): running Gemma, Qwen, and DeepSeek on the same harness, self-hosted or hosted
 - [**Skills: Instructions on demand**](posts/skills-on-demand.md): markdown bundles loaded through one meta-tool
-- [**Memory and compaction**](posts/memory-and-compaction.md): the board, its summary, and signals
-- [**Composing agents**](posts/composing-agents.md): hosts, the companion's routing, shared plumbing
-- [**Workflows**](posts/workflows-as-step-pipelines.md): durable step pipelines mixing code steps and agent steps
+- [**Remote tools over MCP**](posts/remote-tools-mcp.md): connecting MCP servers and their tools
+
+## Operating
+
 - [**Reading a trace**](posts/reading-a-trace.md): events to spans to latency answers
 - [**Synthetic evals**](posts/synthetic-evals.md): generated datasets and rubrics, experiments over the live host, read-time comparison
-- [**Cortex**](posts/cortex.md): per-app memory managed by the host, built on demand, edited by apps
+
+## Reference
+
+- [**H2A Protocol RFC**](rfcs/host-to-agent-protocol.md): the host-to-agent boundary
+- [**SDK reference**](sdk-reference.md): the authoring surface for specs, tools, providers, hosts, workflows and policies
 
 ## Guides
 
 - [**Exploring Mash with Pilot**](posts/exploring-mash-with-pilot.md): ask the Pilot CLI questions about the Mash codebase
+- [**Host API and CLI**](posts/host-api-and-cli.md): the HTTP surface applications integrate with, and the REPL built on it
 - [**Building an agent CLI**](posts/building-agent-clis.md): custom CLI development with dynamic host composition
-- [**Building dynamic hosts over the API**](posts/building-dynamic-hosts-apis.md): compose agent teams at runtime over plain HTTP
 - [**Deploying a Mash Host**](posts/how-to-deploy.md): agent processes, per-policy sandboxes and browsers, on a laptop or a server
 - [**Release process**](posts/releasing.md): how versioning, changelogs, and releases work
 

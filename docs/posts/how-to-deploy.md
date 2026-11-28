@@ -299,7 +299,7 @@ curl http://127.0.0.1:8000/api/v1/agent -H "Authorization: Bearer dev-key"   # e
   composition or workflow names the agent.
 - Requests in flight are not cancelled. They stay running and continue from
   their events when the agent is enabled again. A host cannot name a
-  disabled agent, and a companion child or workflow step for one gets
+  disabled agent, and a routed request or workflow step for one gets
   `409 AGENT_DISABLED`.
 - The enabled set is in memory and resets on restart. Adding an agent that is
   not in `build_pool()` takes a deploy.
@@ -346,7 +346,7 @@ mash sandbox stop acme-ws                        # stop now and remove its netwo
   submitted again under the same request id.
 - The host continues the workflow runs under its runner id that are queued
   or running, from their completed steps.
-- The companion's child requests and workflow agent steps submit with fixed request ids, so a
+- The companion's routed requests and workflow agent steps submit with fixed request ids, so a
   step that runs again reattaches to the request it already started.
 - A `run_code` call is a tool step. If the process dies during it, the step
   runs again after recovery, and the code runs again in the same sandbox.
