@@ -261,48 +261,79 @@ To exercise `browser_handoff` by hand, ask pilot for a GitHub code search,
 which asks a signed-out browser to sign in. In the REPL, pilot gives you the
 live-view link and waits for Enter.
 
-### Case: background requests
+### Case: session queues and cancel
 
-Use this when a change touches request mode, the mode or session-requests
-routes, cancel, the `/h2a` relay, or the REPL's `/bg`,
-Ctrl-Z and idle watching. Pilot has no sleep tool, so a long-running request
-asks the agent to run `sleep N` through `run_code`; give it a `timeout` above
-N. Send the timer requests to `pilot` (Gemini) directly, since the companion
-has no `run_code`.
+Use this when a change touches the event API, the session queue
+(`EventService`, the `sessions` and `events` tables), the event stream, cancel,
+recovery after a host restart, the `/h2a` relay, or the REPL's queue and
+cancel keys. A session runs one event at a time; an event posted while another
+runs waits as `queued`. Every event runs on the companion, which routes it to
+one of the host's agents in the same session.
+
+Pilot has no sleep tool, so a long-running event asks for `sleep N` through
+`run_code`, with a `timeout` above N. Word it for `builder` ("Builder: ..."):
+it runs on OpenRouter and has `run_code`, so the only Gemini call per event is
+the companion's classifier.
 
 ```bash
-# a bg request to pilot
-curl -s -X POST http://127.0.0.1:8000/api/v1/agent/pilot/request \
-  -H 'Content-Type: application/json' -d '{"session_id":"s-bg-1","user_id":"u-bg-1","mode":"bg",
-  "message":"Use run_code to run the shell command `sleep 45` in your sandbox (timeout 90). When it finishes, reply with exactly: timer done"}'
-# the session's requests, and the columns behind them
-curl -s 'http://127.0.0.1:8000/api/v1/agent/pilot/sessions/s-bg-1/requests?mode=bg&status=running'
-psql ... -c "select request_id,agent_id,mode,status,started_by,parent_request_id from runtime_request where session_id='s-bg-1'"
+KEY=$(grep -E '^MASH_API_KEY=' .env | cut -d= -f2- | tr -d '"')
+api() { curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' "$@"; }
+H=http://127.0.0.1:8000/api/v1
+api -X PUT $H/policies/p-queue -d '{"sandbox": true}'
+# post <session> <event> <message>
+post() { api -X POST $H/sessions/$1/events -d "{\"event_id\":\"$2\",\"host_id\":\"guide\",\"app_id\":\"app-queue\",\"policy_id\":\"p-queue\",\"message\":\"$3\"}"; }
+SLEEP='Builder: use run_code to run the shell command `sleep 40` in your sandbox (timeout 90). When it finishes, reply with exactly: timer done'
+psql ... -c "select event_id,status,request_id,started_at,closed_at from events where session_id='s-q-1' order by seq"
+psql ... -c "select request_id,agent_id,status,started_by,parent_request_id,recoveries from runtime_request where session_id='s-q-1' order by started_at"
 ```
 
-1. **Mode** (API, tables): the submit returns while the request runs. Its row
-   has `mode=bg`, `started_by=user`, and the list route returns it with
-   `agent_id=pilot`. `POST .../request/<id>/mode` with `fg`, then `bg`,
-   returns 200 each, and the event log holds two
-   `mash.request.mode_changed` rows in that order. After completion the
-   mode route returns `409 REQUEST_TERMINAL`, and `/status` (DBOS) agrees with
-   the row's `completed`.
-2. **REPL** (CLI): `/bg` notices print from a background thread while the
-   prompt is up, and Ctrl-Z must reach the shell as SIGTSTP, so piped stdin
-   cannot test this. Drive the REPL in a pty from the Mac with pexpect
+1. **Queue** (API, tables): `post s-q-1 e-1 "$SLEEP"`, then at once
+   `post s-q-1 e-2 'Builder: reply with exactly: second'`. Check:
+   - both posts return `202`; e-2's body has `status` `queued` and a
+     `request_id` already (derived from the session and event ids);
+   - `GET $H/sessions/s-q-1/events/e-2` stays `queued` while e-1 is
+     `running`, and e-2's `started_at` is not before e-1's `closed_at`;
+   - each event has two `runtime_request` rows: the companion's
+     (`started_by=user`) and the routed `builder` request
+     (`started_by=companion`, `parent_request_id` = the companion's);
+   - posting e-1 again returns `200` with the stored row, and no new
+     `runtime_request` row appears.
+2. **Stream** (API): `curl -N` e-2's
+   `.../events/e-2/stream` while it is queued. The first frame is
+   `event.queued`; then frames with `id:` lines, the companion's first and
+   the routed request's after them with ids numbered on, ending at
+   `request.completed`. Reconnecting with `?after=<an id in the middle>`
+   returns only the frames after it and the same terminal frame.
+3. **Cancel** (API, tables): in a fresh session, post a `$SLEEP` event
+   and a second event behind it. Cancel the queued one with
+   `POST $H/sessions/<s>/events/<e>/cancel`: it is `cancelled` with no
+   `runtime_request` rows. Once the running event's builder request has an
+   `execute_tool.start` row, cancel it: within a few seconds the event is
+   `cancelled`. The companion's request had already ended `ok` with
+   `routed` in its response metadata; the builder request has one
+   `invoke_agent.end`, with `status` `cancelled`, and none with `ok`. A second
+   cancel returns `409 EVENT_TERMINAL`.
+4. **Restart** (API, tables): in a fresh session, post a `$SLEEP` event and
+   a second event behind it. Once the builder request has an
+   `execute_tool.start` row for `run_code`,
+   `docker compose -f docker-compose.pilot.yml restart pilot`. After the API
+   is back: the first event ends `completed` with `timer done`; its builder
+   request has `recoveries` 1, the interrupted `run_code` call ran again and
+   has exactly one `execute_tool.end`, and each finished step has one
+   `chat.end`. The second event then starts and completes. No event is stuck
+   `queued` or `started`.
+5. **REPL** (CLI): the queue keys need a terminal, so piped stdin cannot test
+   them. Drive the REPL in a pty from the Mac with pexpect
    (`uv run --with pexpect python drive.py`), spawning
-   `docker compose -f docker-compose.pilot.yml exec -it -w /tmp -e HOME=/tmp pilot pilot repl --agent pilot --user-id u-repl-1 --session-id <fresh>`
-   and sending Ctrl-Z with `child.sendcontrol("z")`. Strip ANSI codes before
-   matching: Rich colors the brackets around a short id separately from the
-   id. Check:
-   - `/bg <sleep 40, then reply>` prints `[xxxxxxxx] running in the background`
-     and the prompt comes back; `/bg list` shows it running; while idle,
-     `[xxxxxxxx] done` prints with the reply.
-   - Ctrl-Z while a `sleep 30` request streams prints
-     `[xxxxxxxx] moved to the background`, and its row is `bg` and running.
-   - `/bg switch <prefix>` replays the earlier steps (the `run_code` line
-     shows again), renders the reply, and the row ends `fg` and `completed`.
-   - `/bg switch zz` prints `No background request matches 'zz'.`
+   `docker compose -f docker-compose.pilot.yml exec -it -w /tmp -e HOME=/tmp pilot pilot repl --host guide --app-id app-queue --policy-id p-queue --session-id <fresh>`.
+   Strip ANSI codes before matching. Check:
+   - typing a message while `$SLEEP` runs prints `queued: <message>` under
+     the live row, and its event row is `queued`;
+   - Up on the empty input (`child.send("\x1b[A")`) puts that message back
+     in the input, and its event row turns `cancelled`;
+   - Ctrl-C on the empty input (`child.sendcontrol("c")`) while the request
+     runs prints `Request cancelled.`, and the event row is `cancelled`;
+   - `/subagent` prints `Unknown command`.
 
 ---
 
