@@ -1130,7 +1130,7 @@ are kept.
 
 For full deployment instructions (compose file, server deployment, the
 environment reference, and external API access), see
-[how-to-deploy.md](docs/posts/how-to-deploy.md).
+[how-to-deploy.md](posts/how-to-deploy.md).
 
 ## Project Structure Convention
 

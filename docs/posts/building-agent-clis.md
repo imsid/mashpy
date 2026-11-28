@@ -101,4 +101,4 @@ callback for that workflow's result, in the REPL and top-level workflow
 commands.
 
 For the complete command and customization reference, see the
-[CLI README](../../src/mash/cli/README.md).
+[CLI README](https://github.com/imsid/mashpy/blob/main/src/mash/cli/README.md).
