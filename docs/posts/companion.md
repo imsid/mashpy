@@ -1,5 +1,5 @@
 ---
-title: The Companion
+title: Companion
 description: What a host is made of, and how the built-in companion classifies each message and routes it to one agent or workflow, with no model call between the agent and the user.
 date: 2026-11-28
 author: imsid
@@ -8,7 +8,7 @@ tags:
   - routing
 ---
 
-# The Companion
+# Companion
 
 The team bot's host has two agents and one workflow. Alice's
 `pull last week's churn` belongs to the analyst. Carol's
@@ -194,4 +194,4 @@ conversation: the analyst and the researcher answer in the same thread, and
 each reads what the other said. That shared record is the board, and it's
 the next post.
 
-*Next: [The Shared Board](shared-board.md).*
+*Next: [Shared Board](shared-board.md).*

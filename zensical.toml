@@ -15,16 +15,15 @@ nav = [
     { "Posts" = [
         { "Start Here" = [
             { "General Concepts" = "posts/concepts.md" },
-            { "Mash Product Brief" = "posts/product-brief.md" },
             { "Architecture Overview" = "posts/architecture-overview.md" },
         ] },
         { "Architecture" = [
             { "Events and Sessions" = "posts/events-and-sessions.md" },
-            { "The Companion" = "posts/companion.md" },
-            { "The Shared Board" = "posts/shared-board.md" },
-            { "Apps and Cortex" = "posts/apps-and-cortex.md" },
+            { "Companion" = "posts/companion.md" },
+            { "Shared Board" = "posts/shared-board.md" },
+            { "Cortex" = "posts/cortex.md" },
             { "Policies: Sandbox and Browser" = "posts/policies-sandbox-browser.md" },
-            { "The Durable Agent Loop" = "posts/durable-agent-loop.md" },
+            { "Durable Agent Loop" = "posts/durable-agent-loop.md" },
             { "Human-in-the-Loop" = "posts/human-in-the-loop.md" },
             { "Workflows" = "posts/workflows-as-step-pipelines.md" },
         ] },
@@ -34,11 +33,12 @@ nav = [
             { "Skills: Instructions on Demand" = "posts/skills-on-demand.md" },
             { "Remote Tools over MCP" = "posts/remote-tools-mcp.md" },
         ] },
-        { "Operating" = [
+        { "Observability & Evals" = [
             { "Reading a Trace" = "posts/reading-a-trace.md" },
             { "Synthetic Evals" = "posts/synthetic-evals.md" },
         ] },
         { "Reference" = [
+            { "Reference Documentation" = "posts/reference-documentation.md" },
             { "Host-to-Agent Protocol (H2A)" = "rfcs/host-to-agent-protocol.md" },
         ] },
         { "Guides" = [

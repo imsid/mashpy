@@ -1,5 +1,5 @@
 ---
-title: The Host API and CLI
+title: Host API and CLI
 description: The HTTP surface a user application integrates with, and the CLI and REPL built on the same client.
 date: 2026-06-10
 author: imsid
@@ -8,9 +8,9 @@ tags:
   - interfaces
 ---
 
-# The Host API and CLI
+# Host API and CLI
 
-This guide covers the boundary where applications meet a deployment: an HTTP API under `/api/v1`, and a `mash` CLI whose every command is a client of that same API. Together they are the concrete form of the seam the [product brief](product-brief.md) argues for.
+This guide covers the boundary where applications meet a deployment: an HTTP API under `/api/v1`, and a `mash` CLI whose every command is a client of that same API. Together they are the concrete form of the seam the [architecture overview](architecture-overview.md) argues for.
 
 ## Three API conventions
 

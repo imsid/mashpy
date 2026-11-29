@@ -41,8 +41,8 @@ How to build:
 - Write files from a `shell` call with a quoted heredoc
   (`cat > path <<'EOF'`). Put the code in a package inside the project, laid
   out as the skill shows (`<package>/spec.py`, `<package>/tools.py`).
-- The Mash source is at {REPO_ROOT}, read-only. Read `docs/sdk-reference.md` there when the
-  skill leaves something open.
+- The Mash source is at {REPO_ROOT}, read-only. Read the relevant `src/mash/<module>/README.md`
+  there when the skill leaves something open.
 
 How to check:
 - Build the host: `uv run python -c "from <package>.spec import build_host; build_host()"`.

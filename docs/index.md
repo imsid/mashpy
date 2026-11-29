@@ -15,8 +15,8 @@ your own Postgres, and connect them to the places your users already are: a
 Slack workspace, your product, a terminal. Your application sends Mash
 events, a session holds the context of one conversation, an app holds memory
 across its sessions, and a policy controls what agents can access. The
-[product brief](posts/product-brief.md) walks through a Slack team bot built
-this way.
+[architecture overview](posts/architecture-overview.md) walks through a Slack
+team bot built this way.
 
 Agents get a sandbox to run code in, a browser for the sites users sign in
 to, web search, local and remote (MCP) tools, skills, and pauses for
@@ -60,7 +60,7 @@ uv tool install mashpy
 ```
 
 The rest of this page builds the Slack team bot from the
-[product brief](posts/product-brief.md): a `#growth` channel whose bot
+[architecture overview](posts/architecture-overview.md): a `#growth` channel whose bot
 answers metrics questions, researches the market, and posts a weekly metrics
 digest.
 
@@ -309,17 +309,16 @@ The Slack bot itself posts each message to
 ## Learn More
 
 - [**General concepts**](posts/concepts.md): the building blocks behind every agentic platform
-- [**Product brief**](posts/product-brief.md): what Mash offers, with a Slack team bot as the example
-- [**Architecture overview**](posts/architecture-overview.md): the parts of a Mash deployment and how an event moves through them
+- [**Architecture overview**](posts/architecture-overview.md): what Mash offers, the parts of a deployment, and how an event moves through them
 
 ## Architecture
 
 - [**Events and sessions**](posts/events-and-sessions.md): how an app posts work, and how a session orders it
-- [**The companion**](posts/companion.md): the classifier, and routing each message to one agent or workflow
-- [**The shared board**](posts/shared-board.md): the context every agent in a conversation reads, and its one summary
-- [**Apps and Cortex**](posts/apps-and-cortex.md): memory across sessions, scoped to the app
+- [**Companion**](posts/companion.md): the classifier, and routing each message to one agent or workflow
+- [**Shared board**](posts/shared-board.md): the context every agent in a conversation reads, and its one summary
+- [**Cortex**](posts/cortex.md): memory across sessions, scoped to the app
 - [**Policies: sandbox and browser**](posts/policies-sandbox-browser.md): what agents can use, and the computer they work on
-- [**The durable agent loop**](posts/durable-agent-loop.md): the event log as a request's only state, recovery, and cancel
+- [**Durable agent loop**](posts/durable-agent-loop.md): the event log as a request's only state, recovery, and cancel
 - [**Human-in-the-loop**](posts/human-in-the-loop.md): approvals, questions and browser sign-ins on one durable mechanism
 - [**Workflows**](posts/workflows-as-step-pipelines.md): typed step pipelines mixing code steps and agent steps
 
@@ -330,7 +329,7 @@ The Slack bot itself posts each message to
 - [**Skills: Instructions on demand**](posts/skills-on-demand.md): markdown bundles loaded through one meta-tool
 - [**Remote tools over MCP**](posts/remote-tools-mcp.md): connecting MCP servers and their tools
 
-## Operating
+## Observability & Evals
 
 - [**Reading a trace**](posts/reading-a-trace.md): events to spans to latency answers
 - [**Synthetic evals**](posts/synthetic-evals.md): generated datasets and rubrics, experiments over the live host, read-time comparison
@@ -338,7 +337,7 @@ The Slack bot itself posts each message to
 ## Reference
 
 - [**H2A Protocol RFC**](rfcs/host-to-agent-protocol.md): the host-to-agent boundary
-- [**SDK reference**](sdk-reference.md): the authoring surface for specs, tools, providers, hosts, workflows and policies
+- [**Reference documentation**](posts/reference-documentation.md): the module READMEs for specs, tools, providers, hosts, workflows and policies
 
 ## Guides
 

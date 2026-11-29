@@ -190,4 +190,4 @@ Every pause in this post is the same mechanism underneath: a durable
 interaction in the request's event log. The next post covers that log and the
 loop that writes it.
 
-*Next: [The Durable Agent Loop](durable-agent-loop.md).*
+*Next: [Durable Agent Loop](durable-agent-loop.md).*

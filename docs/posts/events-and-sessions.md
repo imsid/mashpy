@@ -80,7 +80,7 @@ event naming another policy gets `409 SESSION_POLICY_MISMATCH`. The thread
 stays on the `growth` policy for its whole life.
 
 `app_id` is not bound. Each event carries its own, and the request stores it
-for memory scoping, which [Apps and Cortex](apps-and-cortex.md) covers.
+for memory scoping, which [Cortex](cortex.md) covers.
 
 The session row also records `host_id`, the id of the host boot that took
 its first event. The bot never sends it. Each build of the host takes a new
@@ -217,4 +217,4 @@ routed ones).
 The first request every event runs is the companion's, and the companion
 decides which agent the rest of the event belongs to. That's the next post.
 
-*Next: [The Companion](companion.md).*
+*Next: [Companion](companion.md).*
