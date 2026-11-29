@@ -205,7 +205,7 @@ rows or branching, lives inside a `CodeStep` body, deduped on stable keys
 from `StepContext`. Masher's [experiment runner](synthetic-evals.md) works
 this way: its execution and judging steps fan out over a durable row ledger
 inside a code step. Masher's other built-in workflows, and
-[Cortex](apps-and-cortex.md)'s `cortex-build`, are pipelines on the same
+[Cortex](cortex.md)'s `cortex-build`, are pipelines on the same
 layer.
 
 That ends the architecture series. The next posts cover what an agent is

@@ -58,7 +58,7 @@ approves from the thread. Bob picks up where she left off without repeating
 anything. A week later Carol opens a new thread, and the bot already knows
 what the channel has been working on.
 
-The [product brief](docs/posts/product-brief.md) has the full pitch.
+The [architecture overview](docs/posts/architecture-overview.md) has the full pitch.
 
 ## What Mash Provides
 
@@ -391,10 +391,9 @@ model overrides, the shipped workflow, and building your own app.
 
 ## Build with a Coding Agent
 
-This repo includes [`docs/sdk-reference.md`](docs/sdk-reference.md) so coding agents like Claude Code,
-Codex, and Cursor can scaffold a Mash-powered agent from a natural language
-prompt. Copy it into your project as `CLAUDE.md` or point your agent at this repo to get
-started. The Pilot guide (above) also carries the `build-mash-agent`,
+Point coding agents like Claude Code, Codex, and Cursor at this repo and its
+[module READMEs](docs/posts/reference-documentation.md) to scaffold a Mash-powered
+agent from a natural language prompt. The Pilot guide (above) also carries the `build-mash-agent`,
 `build-mash-workflow`, and `build-mash-host` skills for interactive
 scaffolding from the REPL.
 
@@ -405,12 +404,11 @@ default host, deployment URL, app and policy, then expose `app.main` as a
 console entrypoint. It includes the live REPL and one-shot commands. See the
 [CLI README](src/mash/cli/README.md#ship-your-own-client) for the app kit.
 
-- [Product brief](docs/posts/product-brief.md): what Mash offers, with a Slack team bot as the example
-- [Architecture overview](docs/posts/architecture-overview.md): the parts of a deployment and how an event moves through them
+- [Architecture overview](docs/posts/architecture-overview.md): what Mash offers, the parts of a deployment, and how an event moves through them
 - [Synthetic evals](docs/posts/synthetic-evals.md) — datasets, rubrics, experiments, and scoring for the cold-start problem
 - [Deployment guide](docs/posts/how-to-deploy.md): agent processes, sandboxes, browsers, Docker, the host on a server
 - [Building agent CLIs](docs/posts/building-agent-clis.md) — custom CLI development
-- [SDK reference](docs/sdk-reference.md) — full SDK reference for coding agents
+- [Reference documentation](docs/posts/reference-documentation.md) — the module READMEs for coding agents
 - [Package overview](src/mash/README.md) — subsystem boundaries and module guides
 - [Contributing](CONTRIBUTING.md) — development setup, tests, repo structure
 

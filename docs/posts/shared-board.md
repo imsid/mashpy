@@ -1,5 +1,5 @@
 ---
-title: The Shared Board
+title: Shared Board
 description: How a conversation's context is shared by every agent in it. One entry per request, the whole board since its last summary at context load, two tools for older entries, and one summary written by the companion.
 date: 2026-11-28
 author: imsid
@@ -8,7 +8,7 @@ tags:
   - memory
 ---
 
-# The Shared Board
+# Shared Board
 
 In the `#growth` thread, the analyst answers Alice's churn question. Bob asks
 for the breakdown by plan, and the analyst answers again. Then Alice asks
@@ -153,7 +153,7 @@ A request the companion did not route has no board. A workflow's agent step
 is the common case: it starts from its system prompt and its message, which
 carries the step's input as JSON, and each run is self-contained. The step's
 request still writes a turn in its own session, which is how
-[Cortex](apps-and-cortex.md) and the trace tools find it, but no
+[Cortex](cortex.md) and the trace tools find it, but no
 conversation reads it.
 
 ## Signals
@@ -176,4 +176,4 @@ The board ends with the thread. Carol's new thread next week starts with an
 empty board, and what the channel learned before reaches her through the app.
 That's the next post.
 
-*Next: [Apps and Cortex](apps-and-cortex.md).*
+*Next: [Cortex](cortex.md).*

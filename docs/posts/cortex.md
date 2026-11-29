@@ -1,5 +1,5 @@
 ---
-title: Apps and Cortex
+title: Cortex
 description: Memory across sessions, scoped to the app that posts the events. How app_id reaches every request, how conversation search follows it, and how Cortex builds a per-app profile from conversations and lets the app edit it.
 date: 2026-11-28
 author: imsid
@@ -8,7 +8,7 @@ tags:
   - memory
 ---
 
-# Apps and Cortex
+# Cortex
 
 Over a few weeks the `#growth` channel settles some things. Churn is reported
 monthly unless someone asks for weekly. The Team plan is the one under watch.

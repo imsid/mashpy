@@ -1,5 +1,5 @@
 ---
-title: The Durable Agent Loop
+title: Durable Agent Loop
 description: How a Mash request runs. The think, act, observe loop, the event log that is a request's only state, the frames a client streams from it, recovery after a crash, and cancel.
 date: 2026-11-28
 author: imsid
@@ -8,7 +8,7 @@ tags:
   - runtime
 ---
 
-# The Durable Agent Loop
+# Durable Agent Loop
 
 The analyst's request for Alice's churn question runs a query, waits for her
 approval, runs another query, and writes a chart. Halfway through, the host is
