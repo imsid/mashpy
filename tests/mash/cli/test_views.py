@@ -14,6 +14,7 @@ from mash.cli.views import (
     End,
     Interaction,
     RequestView,
+    Routed,
     Step,
     Text,
     Tool,
@@ -285,3 +286,16 @@ def test_after_the_answer_the_request_is_finishing() -> None:
     assert view.phase == "tool"
     reduce(view, chat_end("response", text="Done."), 2.0)
     assert view.phase == "finishing"
+
+
+def test_the_routed_agents_start_names_the_agent_once() -> None:
+    v = RequestView(agent_id="companion", request_id="r-1", started_at=100.0)
+    companion = apply(v, {"event": "request.accepted", "data": {"agent_id": "companion"}})
+    assert companion == [] and v.routed_agent is None
+    outputs = apply(
+        v,
+        {"event": "request.accepted", "data": {"agent_id": "inbox"}},
+        {"event": "request.started", "data": {"agent_id": "inbox"}},
+    )
+    assert [(type(o), o.agent_id) for o in outputs] == [(Routed, "inbox")]
+    assert v.routed_agent == "inbox"

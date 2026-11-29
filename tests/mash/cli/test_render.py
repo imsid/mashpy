@@ -350,3 +350,17 @@ def test_narrow_numeric_table_keeps_its_numbers_and_drops_the_model() -> None:
     assert lines[0].split() == ["Agent", "Runs", "In", "Out"]
     assert lines[3].split() == ["↳", "research", "3", "111k", "8.9k"]
     assert all("…" not in line for line in lines)
+
+
+def test_the_agent_the_companion_routed_to_is_named() -> None:
+    view = RequestView(agent_id="companion", request_id="r-1", started_at=0.0)
+    text = printed(
+        {"event": "request.accepted", "data": {"agent_id": "companion"}},
+        {"event": "request.accepted", "data": {"agent_id": "inbox"}},
+        tool_start("t1", "search", {"q": "x"}),
+        tool_end("t1", "search", content="3 rows"),
+        view=view,
+    )
+    assert text.splitlines()[0] == "  → inbox"
+    reduce(view, tool_start("t2", "get_thread", {"id": "a"}), 11.0)
+    assert "inbox · get_thread(id=a)" in text_of(live_rows(view, 12.0, 80))

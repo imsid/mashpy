@@ -8,7 +8,7 @@ from typing import Any
 from conftest import build_test_stores
 from mash.core.llm import LLMProvider
 from mash.core.llm.types import LLMContentBlock, LLMRequest, LLMResponse, LLMTokenUsage
-from mash.memory.board import compact_board, render_board
+from mash.memory.board import compact_board, entry_tokens, render_board
 
 SESSION = "conv-1"
 
@@ -84,8 +84,17 @@ class BoardCompactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["agent_id"], "companion")
         self.assertEqual(summary["agent_response"], "the summary")
         self.assertEqual(summary["metadata"]["covers"], [1, 2])
-        # The summary's size is the summary call's output; the count starts again.
-        self.assertEqual((summary["tokens"], summary["board_tokens"]), (12, 12))
+        # The summary's size is its text on the board; the count starts again.
+        size = entry_tokens(
+            agent_id="companion",
+            user_message="[summary of entries 1-2]",
+            agent_response="the summary",
+            metadata=summary["metadata"],
+        )
+        self.assertEqual((summary["tokens"], summary["board_tokens"]), (size, size))
+        # The summary's model call is on record in its metadata.
+        self.assertEqual(summary["metadata"]["usage"]["output"], 12)
+        self.assertIn("duration_ms", summary["metadata"])
         [text] = self.llm.inputs
         self.assertIn("[entry 1 · inbox]\nUser: asked e1\ninbox: inbox answered e1", text)
         self.assertIn("[entry 2 · fudge]", text)

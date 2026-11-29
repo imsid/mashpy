@@ -18,8 +18,12 @@ from ..core.context import ToolResult as ContextToolResult
 from ..memory.failed_turns import format_failed_request, is_failed_turn
 from ..memory.board import board_label, compact_board
 from ..memory.store import BOARD_SUMMARY
+from ..otel import semconv
 from ..tools.tool_results import context_content
 from . import sessions
+from .events import RuntimeEvent, RuntimeEventType
+from .events.types import EndStatus
+from .requests import append_runtime_event
 from .factory import is_companion
 
 if TYPE_CHECKING:
@@ -74,7 +78,11 @@ async def compact_session(
     """Write the conversation's board summary; its text and trace id.
 
     Only the companion compacts: its session is a conversation, and its board
-    gets a summary entry. Other agents keep no history to compact.
+    gets a summary entry. Other agents keep no history to compact. ``auto``
+    writes it only when the board reached ``compaction_token_threshold``; the
+    host asks for that after each turn ends. ``manual`` writes it whatever
+    the size. The summary's model call is recorded as a ``chat.end`` in the
+    summary's trace and session.
     """
     session_id_value = str(session_id or self.session_id).strip()
     if not session_id_value:
@@ -98,7 +106,41 @@ async def compact_session(
     )
     if entry is None:
         return "", ""
+    await _record_summary_call(self, session_id_value, trace_id, entry)
     return str(entry["agent_response"]), trace_id
+
+
+async def _record_summary_call(
+    self: "AgentRuntime", session_id: str, trace_id: str, entry: dict[str, Any]
+) -> None:
+    """The summary's model call as a ``chat.end`` event: its model, tokens and time."""
+    meta = entry.get("metadata") or {}
+    usage = dict(meta.get("usage") or {})
+    llm = self.agent.llm
+    await append_runtime_event(
+        self,
+        RuntimeEvent(
+            request_id=None,
+            agent_id=self.agent_id,
+            trace_id=trace_id,
+            session_id=session_id,
+            event_type=RuntimeEventType.CHAT_END.value,
+            dedupe_key=None,
+            loop_index=0,
+            payload={
+                "status": EndStatus.OK.value,
+                "phase": "board_summary",
+                "duration_ms": int(meta.get("duration_ms") or 0),
+                "board_summary": {"seq": entry.get("seq"), "covers": meta.get("covers")},
+                "attributes": {
+                    semconv.GEN_AI_OPERATION_NAME: semconv.OP_CHAT,
+                    semconv.GEN_AI_PROVIDER_NAME: str(getattr(llm, "provider_name", "unknown")),
+                    semconv.GEN_AI_REQUEST_MODEL: str(meta.get("model") or llm.model),
+                    **semconv.usage_attributes(usage),
+                },
+            },
+        ),
+    )
 
 
 def build_request_context(
@@ -185,32 +227,6 @@ async def build_board_context(
     return context, int(position)
 
 
-# A board summary's trace id is derived from the request that wrote it, so a
-# recovered request that runs the check again finds the summary stored.
-BOARD_SUMMARY_NAMESPACE = uuid.UUID("0b7a52c4-3f1e-4d0a-9c86-1e5f2a7d9b43")
-
-
-async def compact_board_if_full(
-    self: "AgentRuntime", session_id: str, request_id: str
-) -> Optional[dict[str, Any]]:
-    """Write the board's summary when its last entry reached the companion's threshold.
-
-    The companion runs this as its request starts, before it routes the
-    message, with its own model and its ``compaction_token_threshold``.
-    Returns the summary entry, or None.
-    """
-    return await compact_board(
-        self.store,
-        self.agent.llm,
-        session_id=session_id,
-        agent_id=self.agent_id,
-        trace_id=str(uuid.uuid5(BOARD_SUMMARY_NAMESPACE, request_id)),
-        threshold=self.agent.config.compaction_token_threshold,
-        max_tokens=self.agent.config.max_tokens,
-        temperature=self.agent.config.compaction_temperature,
-    )
-
-
 async def build_context_payload(
     self: "AgentRuntime",
     *,
@@ -222,8 +238,8 @@ async def build_context_payload(
     """The request's context and what its context load records.
 
     A request the companion routed (``conversation``) reads the board and
-    records the position it read; the companion compacts the board before it
-    routes. Any other request starts from its system prompt and message.
+    records the position it read. Any other request starts from its system
+    prompt and message.
     """
     if conversation:
         context, position = await build_board_context(

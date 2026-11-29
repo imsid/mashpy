@@ -39,6 +39,7 @@ from .views import (
     WAITING,
     Output,
     RequestView,
+    Routed,
     Step,
     Text,
     Tool,
@@ -625,6 +626,8 @@ class OutputPrinter:
         del now
         if isinstance(output, Text):
             self._renderer.markdown(output.markdown)
+        elif isinstance(output, Routed):
+            self._print(f"  [muted]→ {escape(output.agent_id)}[/muted]")
         elif isinstance(output, Step):
             self._step(output)
         elif isinstance(output, Tool):
@@ -684,15 +687,17 @@ Fragments = list[tuple[str, str]]
 def _activity(
     view: RequestView, tool_lines: Mapping[str, ToolLine] | None
 ) -> str:
-    """What a running request is doing, in a few words."""
+    """What a running request is doing, in a few words, after the agent
+    doing it once the companion has passed the message on."""
     if view.status == WAITING:
-        return "waiting on you"
-    tool = view.current_tool()
-    if tool is not None:
-        return tool_display(tool, tool_lines)
-    if view.phase in ("answering", "starting", "finishing"):
-        return view.phase
-    return "thinking"
+        activity = "waiting on you"
+    elif (tool := view.current_tool()) is not None:
+        activity = tool_display(tool, tool_lines)
+    elif view.phase in ("answering", "starting", "finishing"):
+        activity = view.phase
+    else:
+        activity = "thinking"
+    return f"{view.routed_agent} · {activity}" if view.routed_agent else activity
 
 
 def _row(

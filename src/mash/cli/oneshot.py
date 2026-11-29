@@ -30,6 +30,7 @@ from .views import (
     COMPLETED,
     Interaction,
     RequestView,
+    Routed,
     Tool,
     answer_text,
     reduce,
@@ -119,7 +120,7 @@ async def _run(
             for output in reduce(view, event, time.monotonic()):
                 if isinstance(output, Interaction):
                     asked = output
-                elif progress is not None and isinstance(output, Tool):
+                elif progress is not None and isinstance(output, (Routed, Tool)):
                     progress.print(output, time.monotonic())
             if asked is not None:
                 break

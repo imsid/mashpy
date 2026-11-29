@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from mash.core.llm import LLMProvider
 from mash.core.llm.types import LLMContentBlock, LLMResponse, LLMTokenUsage
+from mash.memory.board import entry_tokens
 from mash.memory.failed_turns import failed_turn_metadata, format_failed_request
 from mash.runtime import Host, HostBuilder
 from mash.runtime.engine import loop as loop_module
@@ -139,8 +140,20 @@ class FailedTurnReplayTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(failed["agent_response"], "")
                     self.assertEqual(failed["metadata"]["type"], "failed_request")
                     self.assertEqual(failed["metadata"]["error"]["error_code"], "invalid_request")
-                    # A failed entry adds nothing to the board's size.
-                    self.assertEqual(failed["board_tokens"], first["board_tokens"])
+                    # A failed entry's label and error are on the board, so they
+                    # count toward its size.
+                    self.assertEqual(
+                        failed["board_tokens"], first["board_tokens"] + failed["tokens"]
+                    )
+                    self.assertEqual(
+                        failed["tokens"],
+                        entry_tokens(
+                            agent_id="research",
+                            user_message="dive into the Nvidia story",
+                            agent_response="",
+                            metadata=failed["metadata"],
+                        ),
+                    )
 
                     self.assertEqual(await _ask("try again"), "request.completed")
 

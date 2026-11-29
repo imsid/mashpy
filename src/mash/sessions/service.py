@@ -6,8 +6,8 @@ it to the host's companion as a request whose id is derived from the session
 and event ids. The companion routes the message: it answers itself, or starts
 one agent's request in the session and ends with ``routed`` naming it. A
 watcher per started event follows the companion's request, then the routed
-request, to its end, copies the outcome onto the row, and dequeues the next
-event. Every step is idempotent, so the host can restart at any point: on
+request, to its end, has the companion summarize the board when that turn
+filled it, copies the outcome onto the row, and dequeues the next event. Every step is idempotent, so the host can restart at any point: on
 start it watches every started event again and dequeues every session with
 queued events.
 
@@ -567,6 +567,7 @@ class EventService:
                             if name == "request.error"
                             else None
                         )
+                        await self._compact_board(record)
                         await self._close(record, END_FRAMES[name], data.get("response"), error)
                         return
                     delay = _RETRY_BASE_SECONDS
@@ -595,6 +596,26 @@ class EventService:
                 )
             await asyncio.sleep(delay)
             delay = min(delay * 2, _RETRY_MAX_SECONDS)
+
+    async def _compact_board(self, record: EventRecord) -> None:
+        """Have the companion summarize the board if the turn that ended filled it.
+
+        It runs after the turn's end frame, so the reader already has the
+        answer, and before the event closes, so the session's next message
+        starts after the summary and no entry is written while it is made.
+        A failure is logged and the next turn's end tries again.
+        """
+        try:
+            await self._companion().compact_session(record.session_id, reason="auto")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the event closes either way
+            logger.warning(
+                "event %s/%s: summarizing the board failed: %s",
+                record.session_id,
+                record.event_id,
+                exc,
+            )
 
     async def _submit(
         self,

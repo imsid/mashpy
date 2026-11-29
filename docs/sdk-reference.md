@@ -701,11 +701,12 @@ taking a session id:
 - `search_board(query)`: matching entries with their number, author and a
   snippet, from the full-text indexes.
 
-Each entry records `tokens`, the request's context size, and `board_tokens`,
-the board's size since its last summary. When the last entry's `board_tokens`
-reaches the companion's `compaction_token_threshold` (100,000), the companion
-writes one summary entry with its own model before it routes the next
-message. Entries before a summary stay readable with `read_board`. A routed
+Each entry records `tokens`, its size as agents read it on the board
+(estimated from its text at about four characters per token), and
+`board_tokens`, the board's size since its last summary. When a turn ends with
+the last entry's `board_tokens` at the companion's
+`compaction_token_threshold` (100,000), the host has the companion write one
+summary entry with its own model, before the session's next message starts. Entries before a summary stay readable with `read_board`. A routed
 request never compacts on its own; `/compact` on a conversation summarizes
 the board.
 
