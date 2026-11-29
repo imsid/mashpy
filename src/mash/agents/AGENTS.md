@@ -3,7 +3,7 @@
 ## What Must Stay True
 - This package contains built-in agent specs, not core runtime primitives.
 - Built-in agents should compose existing Mash runtime, tool, and memory APIs rather than reimplement them.
-- Public exports from `src/mash/agents/__init__.py` stay stable for host composition.
+- Public exports from `src/mash/agents/__init__.py` stay stable for `HostBuilder`.
 
 ## Change Rules
 - Keep module-specific behavior and prompt text inside each built-in agent package.

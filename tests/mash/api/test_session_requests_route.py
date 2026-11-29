@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from mash.api import create_app
 from mash.api.config import MashHostConfig
-from mash.runtime import Host, HostBuilder
+from mash.runtime import HostBuilder
 from mash.testing.runtime_fixtures import (
     RoutingLLMProvider,
     build_spec,
@@ -29,14 +29,13 @@ def _client():
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
         os.environ, {"MASH_DATA_DIR": str(Path(tmp)), "MASH_DATABASE_URL": ""}
     ), patch_companion_llm(slow):
-        pool = (
+        host = (
             HostBuilder()
             .agent(build_spec(agent_id="fast", response_text="done"), metadata=metadata())
-            .host(Host(host_id="assistant", agents=("fast",)))
             .build()
         )
         app = create_app(
-            pool, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
+            host, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
         )
         with TestClient(app) as client:
             yield client
@@ -47,7 +46,6 @@ def _send(client: TestClient, event_id: str, message: str) -> str:
         "/api/v1/sessions/s-1/events",
         json={
             "event_id": event_id,
-            "host_id": "assistant",
             "app_id": "app-1",
             "policy_id": "p-1",
             "message": message,

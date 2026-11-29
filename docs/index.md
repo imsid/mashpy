@@ -42,7 +42,7 @@ docker compose -f docker-compose.pilot.yml up -d --build
 curl -fsSL https://raw.githubusercontent.com/imsid/mashpy/main/install.sh | sh
 echo '{}' | mash policy put me --file - --api-base-url http://127.0.0.1:8000
 mash connect --api-base-url http://127.0.0.1:8000 --app-id pilot --policy-id me
-pilot repl --host guide
+pilot repl
 ```
 
 Once you're ready to build your own agent, keep reading.
@@ -208,10 +208,11 @@ WEEKLY_METRICS = WorkflowSpec(
 The `CodeStep` output becomes the `AgentStep` input. Mash validates both edges,
 runs each step durably, and uses the last step's output as the workflow result.
 
-**Build the pool:**
+**Build the host:**
 
-The pool is the unit of deploy: agents and workflows registered together. The
-metadata is what the companion reads when it routes a message.
+The host is the unit of deploy: agents and workflows registered together. The
+companion routes every message to one of them, and the metadata is what it
+reads to choose.
 
 ```python
 ## team_bot/host.py
@@ -222,7 +223,7 @@ from .agents import AnalystAgent, ResearchAgent
 from .workflows import WEEKLY_METRICS
 
 
-def build_pool():
+def build_host():
     return (
         HostBuilder()
         .agent(
@@ -248,11 +249,11 @@ def build_pool():
     )
 ```
 
-A pool can also be workflows alone. A workflow of pure `CodeStep`s references
-no agents, and the resulting pool serves only workflow runs:
+A host can also be workflows alone. A workflow of pure `CodeStep`s references
+no agents, and the resulting host serves only workflow runs:
 
 ```python
-def build_pool():
+def build_host():
     # EXPORT_METRICS is a WorkflowSpec of pure CodeSteps; no agents needed.
     return HostBuilder().workflow(EXPORT_METRICS).build()
 ```
@@ -280,7 +281,7 @@ runs, and its agents get no sandbox tools. Agents whose specs list sites with
 image, `ghcr.io/imsid/mash-browser`, the first time one opens a page.
 
 ```bash
-mash host serve --host-app team_bot.host:build_pool --host 127.0.0.1 --port 8000
+mash host serve --host-app team_bot.host:build_host --host 127.0.0.1 --port 8000
 ```
 
 **Create a policy, connect, and browse available agents.** Every message is
@@ -295,18 +296,10 @@ mash connect --api-base-url http://127.0.0.1:8000 --app-id growth --policy-id gr
 mash browse
 ```
 
-**Compose the team bot's host from both agents and the workflow.** Every
-event to it runs on the built-in companion, which routes it:
-
-```bash
-mash compose --host team-bot --agents analyst,researcher \
-  --workflows weekly-metrics
-```
-
 **Talk to the host or execute `/` commands using the Mash REPL:**
 
 ```bash
-mash repl --host team-bot
+mash repl
 ```
 
 The Slack bot itself posts each message to
@@ -322,7 +315,7 @@ The Slack bot itself posts each message to
 ## Architecture
 
 - [**Events and sessions**](posts/events-and-sessions.md): how an app posts work, and how a session orders it
-- [**The companion**](posts/companion.md): hosts, the classifier, and routing each message to one agent or workflow
+- [**The companion**](posts/companion.md): the classifier, and routing each message to one agent or workflow
 - [**The shared board**](posts/shared-board.md): the context every agent in a conversation reads, and its one summary
 - [**Apps and Cortex**](posts/apps-and-cortex.md): memory across sessions, scoped to the app
 - [**Policies: sandbox and browser**](posts/policies-sandbox-browser.md): what agents can use, and the computer they work on
@@ -351,7 +344,7 @@ The Slack bot itself posts each message to
 
 - [**Exploring Mash with Pilot**](posts/exploring-mash-with-pilot.md): ask the Pilot CLI questions about the Mash codebase
 - [**Host API and CLI**](posts/host-api-and-cli.md): the HTTP surface applications integrate with, and the REPL built on it
-- [**Building an agent CLI**](posts/building-agent-clis.md): custom CLI development with dynamic host composition
+- [**Building an agent CLI**](posts/building-agent-clis.md): an app's own CLI, built on the Mash REPL
 - [**Deploying a Mash Host**](posts/how-to-deploy.md): agent processes, per-policy sandboxes and browsers, on a laptop or a server
 - [**Release process**](posts/releasing.md): how versioning, changelogs, and releases work
 

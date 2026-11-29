@@ -55,7 +55,7 @@ class SandboxRelayTests(unittest.TestCase):
     def setUp(self) -> None:
         self.store, _ = build_test_stores()
         self.sandboxes: _RecordingSandboxes | None = _RecordingSandboxes()
-        pool = SimpleNamespace(
+        host = SimpleNamespace(
             list_registered_agents=lambda: ["research", "writer"],
             get_runtime_store=lambda: self.store,
             get_sandboxes=lambda: self.sandboxes,
@@ -63,7 +63,7 @@ class SandboxRelayTests(unittest.TestCase):
         app = FastAPI()
         app.include_router(build_sandbox_router())
         app.state.runtime_state = SimpleNamespace(
-            pool=pool, host_secret=SECRET, public_url=PUBLIC
+            host=host, host_secret=SECRET, public_url=PUBLIC
         )
         self.http = TestClient(app)
         self._accept("req-1", agent_id="research", policy=DEFAULT_POLICY)
@@ -197,7 +197,7 @@ class SandboxFilesAndLinksTests(unittest.IsolatedAsyncioTestCase):
         self.store, _ = build_test_stores()
         self.provider = LocalSandboxProvider()
         self.manager = SandboxManager(self.provider)
-        pool = SimpleNamespace(
+        host = SimpleNamespace(
             list_registered_agents=lambda: ["research", "writer"],
             get_runtime_store=lambda: self.store,
             get_sandboxes=lambda: self.manager,
@@ -206,7 +206,7 @@ class SandboxFilesAndLinksTests(unittest.IsolatedAsyncioTestCase):
         app.include_router(build_sandbox_router())
         app.include_router(build_link_router())
         app.state.runtime_state = SimpleNamespace(
-            pool=pool, host_secret=SECRET, public_url=PUBLIC
+            host=host, host_secret=SECRET, public_url=PUBLIC
         )
         self.http = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://host"
@@ -376,10 +376,10 @@ class LinkStreamingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.provider = LocalSandboxProvider()
         self.manager = SandboxManager(self.provider)
-        pool = SimpleNamespace(get_sandboxes=lambda: self.manager)
+        host = SimpleNamespace(get_sandboxes=lambda: self.manager)
         app = FastAPI()
         app.include_router(build_link_router())
-        app.state.runtime_state = SimpleNamespace(pool=pool, host_secret=SECRET, public_url=PUBLIC)
+        app.state.runtime_state = SimpleNamespace(host=host, host_secret=SECRET, public_url=PUBLIC)
         self.server = _Server(
             uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", ws="none")
         )
@@ -455,13 +455,13 @@ class SandboxToolsEndToEndTests(unittest.IsolatedAsyncioTestCase):
             )
             spec.sandbox_file_roots = lambda: list(file_roots)
             spec.sandbox_env = lambda: dict(env or {})
-            pool = HostBuilder().agent(spec, metadata=metadata()).build()
+            host = HostBuilder().agent(spec, metadata=metadata()).build()
             provider = LocalSandboxProvider()
-            pool.configure_runtime_database_url("postgresql://test/runtime")
-            pool.configure_sandboxes(SandboxManager(provider))
-            await pool.start()
+            host.configure_runtime_database_url("postgresql://test/runtime")
+            host.configure_sandboxes(SandboxManager(provider))
+            await host.start()
             try:
-                client = pool.get_client("research")
+                client = host.get_client("research")
                 request_id = await client.post_request("go", session_id="s-1", **TEST_IDENTITY)
                 events = [event async for event in client.stream_response(request_id, timeout=20)]
                 folder = provider.workspaces("p-1") / "research"
@@ -472,7 +472,7 @@ class SandboxToolsEndToEndTests(unittest.IsolatedAsyncioTestCase):
                 } if folder.exists() else {}
                 other_policy = provider.workspaces("p-2").exists()
             finally:
-                await pool.close()
+                await host.close()
         self.assertFalse(other_policy)
         self.assertEqual(events[-1]["event"], "request.completed")
         return events[-1]["data"]["response"]["text"], files, folder

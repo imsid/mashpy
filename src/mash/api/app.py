@@ -21,7 +21,6 @@ from mash.api.routes.evals import build_evals_router
 from mash.api.routes.feedback import build_feedback_router
 from mash.api.routes.host import build_host_router
 from mash.api.routes.thoughts import build_thoughts_router
-from mash.api.routes.pool import build_pool_router
 from mash.api.routes.policies import build_policies_router
 from mash.api.routes.sessions import build_sessions_router
 from mash.api.routes.browser import (
@@ -44,7 +43,7 @@ from mash.agents.masher.spec import EVAL_AGENT_ID
 from mash.evals import EvalService, PostgresEvalStore
 from mash.otel.exporter import build_exporter
 from mash.policies import PolicyNotFoundError
-from mash.runtime import AgentClientError, Pool
+from mash.runtime import AgentClientError, Host
 from mash.runtime.client import AgentUnavailableError, SessionPolicyConflictError
 from mash.runtime.host.host import AgentDisabledError
 from mash.browser.manager import (
@@ -117,12 +116,12 @@ async def default_sandboxes(config: MashHostConfig) -> SandboxManager | None:
     )
 
 
-async def default_browsers(pool: Pool, config: MashHostConfig) -> BrowserManager | None:
+async def default_browsers(host: Host, config: MashHostConfig) -> BrowserManager | None:
     """Docker browsers when an agent lists sites and a Docker daemon answers.
 
     Without browsers the host runs and its agents get no browser tools.
     """
-    if not pool.wants_browsers():
+    if not host.wants_browsers():
         return None
     host_secret = config.resolved_host_secret()
     if not host_secret:
@@ -153,8 +152,8 @@ async def default_browsers(pool: Pool, config: MashHostConfig) -> BrowserManager
     )
 
 
-def default_agent_provider(pool: Pool, config: MashHostConfig) -> AgentProcessProvider:
-    """One child process per agent, for a pool served without a configured provider."""
+def default_agent_provider(host: Host, config: MashHostConfig) -> AgentProcessProvider:
+    """One child process per agent, for a host served without a configured provider."""
     host_secret = config.resolved_host_secret()
     if not config.host_app or not host_secret:
         raise RuntimeError(
@@ -165,14 +164,15 @@ def default_agent_provider(pool: Pool, config: MashHostConfig) -> AgentProcessPr
     bind = config.bind_host if config.bind_host not in ("", "0.0.0.0", "::") else "127.0.0.1"
     return AgentProcessProvider(
         host_app=config.host_app,
+        host_id=host.host_id,
         host_secret=host_secret,
         host_api_url=f"http://{bind}:{config.bind_port}",
-        sandboxes=pool.get_sandboxes() is not None,
-        browsers=pool.get_browsers() is not None,
+        sandboxes=host.get_sandboxes() is not None,
+        browsers=host.get_browsers() is not None,
     )
 
 
-def create_app(pool: Pool, *, config: MashHostConfig | None = None) -> FastAPI:
+def create_app(host: Host, *, config: MashHostConfig | None = None) -> FastAPI:
     """Build a FastAPI app that exposes one hosted Mash deployment."""
 
     resolved_config = config or MashHostConfig()
@@ -183,38 +183,38 @@ def create_app(pool: Pool, *, config: MashHostConfig | None = None) -> FastAPI:
         # inherit MASH_AGENT_MAX_RUNNING.
         retention_days()
         agent_max_running()
-        pool.configure_runtime_database_url(
+        host.configure_runtime_database_url(
             resolved_config.resolved_runtime_database_url()
         )
-        if pool.get_sandboxes() is None:
+        if host.get_sandboxes() is None:
             sandboxes = await default_sandboxes(resolved_config)
             if sandboxes is not None:
-                pool.configure_sandboxes(sandboxes)
-        if pool.get_browsers() is None:
-            browsers = await default_browsers(pool, resolved_config)
+                host.configure_sandboxes(sandboxes)
+        if host.get_browsers() is None:
+            browsers = await default_browsers(host, resolved_config)
             if browsers is not None:
-                pool.configure_browsers(browsers)
-        if pool.list_registered_agents() and not pool.has_agent_provider():
-            pool.configure_agent_provider(
-                default_agent_provider(pool, resolved_config)
+                host.configure_browsers(browsers)
+        if host.list_registered_agents() and not host.has_agent_provider():
+            host.configure_agent_provider(
+                default_agent_provider(host, resolved_config)
             )
-        await pool.start()
+        await host.start()
         database_url = resolved_config.resolved_runtime_database_url() or ""
         eval_service: EvalService | None = None
         if database_url:
             eval_store = PostgresEvalStore(database_url)
             await eval_store.open()
             eval_service = EvalService(eval_store)
-            eval_agent_spec = pool.get_registered_agent_spec(EVAL_AGENT_ID)
+            eval_agent_spec = host.get_registered_agent_spec(EVAL_AGENT_ID)
             if eval_agent_spec is not None and hasattr(eval_agent_spec, "runtime_context"):
                 eval_agent_spec.runtime_context.bind_eval_service(eval_service)
-        await pool.recover_workflow_runs()
-        await pool.start_events()
+        await host.recover_workflow_runs()
+        await host.start_events()
         otel_exporter = None
-        runtime_store = pool.get_runtime_store()
+        runtime_store = host.get_runtime_store()
         if runtime_store is not None:
             otel_exporter = build_exporter(
-                runtime_store, workflow_store=pool.get_workflow_store()
+                runtime_store, workflow_store=host.get_workflow_store()
             )
             if otel_exporter is not None:
                 await otel_exporter.start()
@@ -224,7 +224,7 @@ def create_app(pool: Pool, *, config: MashHostConfig | None = None) -> FastAPI:
             await retention.start()
             logger.info("Deleting what finished more than %g days ago", retention.days)
         application.state.runtime_state = AppRuntimeState(
-            pool=pool,
+            host=host,
             eval_service=eval_service,
             api_key=resolved_config.resolved_api_key(),
             host_secret=resolved_config.resolved_host_secret(),
@@ -244,13 +244,13 @@ def create_app(pool: Pool, *, config: MashHostConfig | None = None) -> FastAPI:
                     await state.otel_exporter.stop()
                 if state.eval_service is not None:
                     await state.eval_service._store.close()
-                if getattr(state.pool, "cortex", None) is not None:
+                if getattr(state.host, "cortex", None) is not None:
                     from mash.agents.cortex.routes import cortex_context
 
-                    store = cortex_context(state.pool).store
+                    store = cortex_context(state.host).store
                     if store is not None:
                         await store.close()
-                await state.pool.close()
+                await state.host.close()
             application.state.runtime_state = None
 
     # The API's docs are served under the API prefix, behind its key check.
@@ -422,13 +422,12 @@ def create_app(pool: Pool, *, config: MashHostConfig | None = None) -> FastAPI:
     api.include_router(build_host_router())
     api.include_router(build_policies_router())
     api.include_router(build_sessions_router())
-    api.include_router(build_pool_router())
     api.include_router(build_workflow_router())
     api.include_router(build_telemetry_router())
     api.include_router(build_feedback_router())
     api.include_router(build_evals_router())
     api.include_router(build_browser_api_router())
-    if getattr(pool, "cortex", None) is not None:
+    if getattr(host, "cortex", None) is not None:
         from mash.agents.cortex.routes import build_cortex_router
 
         api.include_router(build_cortex_router())
@@ -454,10 +453,10 @@ def create_app(pool: Pool, *, config: MashHostConfig | None = None) -> FastAPI:
     return app
 
 
-def run_host(pool: Pool, *, config: MashHostConfig | None = None) -> None:
+def run_host(host: Host, *, config: MashHostConfig | None = None) -> None:
     """Run the Mash host API service with uvicorn."""
 
     resolved_config = config or MashHostConfig()
     resolved_config.check_bind()
-    app = create_app(pool, config=resolved_config)
+    app = create_app(host, config=resolved_config)
     uvicorn.run(app, host=resolved_config.bind_host, port=resolved_config.bind_port)

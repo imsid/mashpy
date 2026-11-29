@@ -52,7 +52,7 @@ def test_a_message_is_submitted_for_the_user_and_its_answer_printed() -> None:
     d = run(script, host)
     [event_id] = host.events
     assert host.submitted == [
-        {"host_id": "assistant", "message": "hello", "session_id": "s-1",
+        {"message": "hello", "session_id": "s-1",
          "app_id": "app-1", "policy_id": "p-1", "request_id": "r-1", "event_id": event_id}
     ]
     assert "Hello there." in d.output
@@ -60,18 +60,18 @@ def test_a_message_is_submitted_for_the_user_and_its_answer_printed() -> None:
     assert host.stream_calls == [("companion", "r-1", 0)]
 
 
-def test_a_host_target_submits_through_the_host_and_follows_the_companion() -> None:
+def test_a_message_goes_to_the_host_and_the_companion_is_followed() -> None:
     host = FakeHost()
     host.script("r-1", *simple())
 
     async def script(d: ReplDriver) -> None:
         await d.say("hello")
 
-    d = run(script, host, host_id="fudge")
-    assert host.submitted[0]["host_id"] == "fudge"
+    d = run(script, host)
+    assert "host_id" not in host.submitted[0]
     assert host.stream_calls == [("companion", "r-1", 0)]
     assert d.repl.context.agent_id == "companion"
-    assert "host fudge" in d.output.splitlines()[0]
+    assert "app-1 · p-1" in d.output.splitlines()[0]
 
 
 def test_a_multi_line_message_is_sent_whole() -> None:
@@ -460,7 +460,7 @@ def _piped(lines: str, host: FakeHost) -> str:
     buffer = io.StringIO()
     repl = Repl(
         host,  # type: ignore[arg-type]
-        Target(api_base_url="http://host", session_id="s-1", app_id="app-1", policy_id="p-1", host_id="assistant"),
+        Target(api_base_url="http://host", session_id="s-1", app_id="app-1", policy_id="p-1"),
         console=Console(file=buffer, width=100, force_terminal=False, color_system=None,
                         theme=rich_theme()),
     )
@@ -542,7 +542,7 @@ def test_a_resumed_session_starts_with_its_last_two_turns() -> None:
     d = run(script, host, target={"session_id": "s-bills", "resumed": True,
                                   "title": "why was march high"})
     lines = [line.rstrip() for line in d.output.splitlines()]
-    assert lines[0] == "mash · app-1 · host assistant · why was march high · /help for commands"
+    assert lines[0] == "mash · app-1 · p-1 · why was march high · /help for commands"
     assert lines[1:9] == [
         "", "› why was march high", "", "Heating.", "", "› and april?", "", "Lower.",
     ]

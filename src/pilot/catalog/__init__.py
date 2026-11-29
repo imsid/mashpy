@@ -1,4 +1,4 @@
-"""The Pilot catalog: every pooled agent the store ships, with its listing.
+"""The Pilot catalog: every agent the store ships, with its listing.
 
 Each entry pairs an agent factory with the `AgentMetadata` that becomes its
 store listing (and the entry in the agent directory the companion routes

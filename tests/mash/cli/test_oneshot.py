@@ -37,7 +37,6 @@ def _run(host: FakeHost, *, err: io.StringIO | None = None, **kwargs: Any) -> tu
     code = run_once(
         host,  # type: ignore[arg-type]
         **{
-            "host_id": "assistant",
             "session_id": "s-1",
             "app_id": "app-1", "policy_id": "p-1",
             "message": "hello",
@@ -66,7 +65,7 @@ def test_the_answer_is_printed_as_is_and_nothing_else_reaches_stdout() -> None:
     assert (code, out, err) == (EXIT_OK, "The **answer**.\n", "")
     [event_id] = host.events
     assert host.submitted == [
-        {"host_id": "assistant", "message": "hello", "session_id": "s-1",
+        {"message": "hello", "session_id": "s-1",
          "app_id": "app-1", "policy_id": "p-1", "request_id": "r-1", "event_id": event_id}
     ]
 
@@ -83,9 +82,9 @@ def test_progress_goes_to_stderr_when_it_is_a_terminal() -> None:
 def test_the_message_is_an_event_on_the_host_and_the_companion_is_followed() -> None:
     host = FakeHost()
     _answer(host)
-    code, _, _ = _run(host, host_id="fudge")
+    code, _, _ = _run(host)
     assert code == EXIT_OK
-    assert host.submitted[0]["host_id"] == "fudge"
+    assert "host_id" not in host.submitted[0]
     assert host.stream_calls == [("companion", "r-1", 0)]
 
 

@@ -1,4 +1,4 @@
-"""Builder for pool composition."""
+"""HostBuilder: the agents and workflows of one host."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from mash.core.database import resolve_database_url
 from mash.workflows import WorkflowSpec
 
 from ..spec import AgentSpec
-from .host import Pool
+from .host import Host
 from .directory import AgentMetadata
-from .types import AgentRegistration, Host
+from .types import AgentRegistration
 
 
 def load_masher_components():
@@ -28,11 +28,10 @@ def load_masher_components():
 
 
 class HostBuilder:
-    """Builder composing a flat agent pool, workflows, and host definitions."""
+    """Builds a host: the agents and workflows the companion routes among."""
 
     def __init__(self) -> None:
         self._agents: list[AgentRegistration] = []
-        self._hosts: list[Host] = []
         self._workflows: list[WorkflowSpec] = []
         self._cortex: Any = None
         self._evals = False
@@ -54,20 +53,17 @@ class HostBuilder:
         )
         return self
 
-    def host(self, host: Host) -> "HostBuilder":
-        self._hosts.append(host)
-        return self
-
     def workflow(self, workflow: WorkflowSpec) -> "HostBuilder":
         self._workflows.append(workflow)
         return self
 
     def enable_cortex(self, *, profile_max_chars: int | None = None) -> "HostBuilder":
-        """Turn on Cortex, per-app memory shared by every agent in the pool.
+        """Turn on Cortex, per-app memory shared by every agent on the host.
 
         Agents get the request app's profile in their context and the
-        read-only ``search_cortex`` tool. The pool also gets ``cortex-agent``
-        and the on-demand ``cortex-build`` workflow.
+        read-only ``search_cortex`` tool. The host also gets ``cortex-agent``
+        and the on-demand ``cortex-build`` workflow, neither of which the
+        companion routes to.
         """
         from mash.agents.cortex import DEFAULT_PROFILE_MAX_CHARS, CortexSettings
 
@@ -79,52 +75,48 @@ class HostBuilder:
     def enable_evals(self) -> "HostBuilder":
         """Turn on masher's evals: ``eval-agent``, ``eval-judge-agent``, and
         the ``gen-synthetic-evals`` and ``run-experiment`` workflows, which
-        attach to every host.
+        the companion routes to.
         """
         self._evals = True
         return self
 
-    def build(self) -> Pool:
-        pool = Pool(runtime_database_url=resolve_database_url())
+    def build(self) -> Host:
+        host = Host(runtime_database_url=resolve_database_url())
         for registered in self._agents:
-            pool.register_agent(
+            host.register_agent(
                 registered.definition,
                 metadata=registered.metadata,
                 agent_id=registered.agent_id,
+                member=True,
             )
         if self._evals:
-            _register_evals(pool)
+            _register_evals(host)
         for workflow in self._workflows:
-            pool.register_workflow(workflow)
+            host.register_workflow(workflow, member=True)
         if self._cortex is not None:
             cortex = importlib.import_module("mash.agents.cortex")
             cortex_agent_spec = cortex.CortexAgentSpec(self._cortex)
-            cortex_agent_spec.runtime_context.bind_pool(pool)
-            pool.register_agent(
+            cortex_agent_spec.runtime_context.bind_host(host)
+            host.register_agent(
                 cortex_agent_spec,
                 metadata=cortex.build_cortex_agent_metadata(),
                 agent_id=cortex.CORTEX_AGENT_ID,
             )
-            pool.register_workflow(
+            host.register_workflow(
                 cortex.build_cortex_build_workflow(cortex_agent_spec.runtime_context)
             )
-        # The companion routes every host request, so every pool has it.
+        # The companion routes every event, so every host has it.
         companion = importlib.import_module("mash.agents.companion")
-        pool.register_agent(
+        host.register_agent(
             companion.CompanionSpec(),
             metadata=companion.build_companion_metadata(),
             agent_id=companion.COMPANION_AGENT_ID,
         )
-        # Hosts are defined last so workflow-id validation sees every
-        # registered workflow. Pool defaults are appended to both these hosts
-        # and hosts defined later through the control API.
-        for host in self._hosts:
-            pool.define_host(host)
-        pool.cortex = self._cortex
-        return pool
+        host.cortex = self._cortex
+        return host
 
 
-def _register_evals(pool: Pool) -> None:
+def _register_evals(host: Host) -> None:
     (
         eval_agent_id,
         eval_agent_spec_type,
@@ -135,16 +127,16 @@ def _register_evals(pool: Pool) -> None:
         build_masher_workflows,
     ) = load_masher_components()
     eval_agent_spec = eval_agent_spec_type()
-    eval_agent_spec.runtime_context.bind_pool(pool)
-    pool.register_agent(
+    eval_agent_spec.runtime_context.bind_host(host)
+    host.register_agent(
         eval_agent_spec,
         metadata=build_eval_agent_metadata(),
         agent_id=eval_agent_id,
     )
-    pool.register_agent(
+    host.register_agent(
         eval_judge_agent_spec_type(),
         metadata=build_eval_judge_agent_metadata(),
         agent_id=eval_judge_agent_id,
     )
     for workflow in build_masher_workflows(eval_agent_spec):
-        pool.register_default_workflow(workflow)
+        host.register_workflow(workflow, member=True)

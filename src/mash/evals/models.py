@@ -49,8 +49,8 @@ class Eval:
 class Experiment:
     experiment_id: str
     eval_id: str
-    # Live host composition and per-agent spec state captured at run start —
-    # a record of what was actually evaluated, not configuration.
+    # The host's members and per-agent spec state captured at run start: a
+    # record of what was actually evaluated, not configuration.
     host_composition: dict[str, Any]
     agent_spec_snapshot: dict[str, Any]
     status: str

@@ -33,7 +33,7 @@ def profile_block(profile: str, max_chars: int) -> str:
 
 
 class CortexReader:
-    """A runtime's read access to Cortex: one store, the pool's settings."""
+    """A runtime's read access to Cortex: one store, the host's settings."""
 
     def __init__(self, store: CortexStore, settings: CortexSettings) -> None:
         self.store = store

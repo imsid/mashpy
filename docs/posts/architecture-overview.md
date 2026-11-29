@@ -28,8 +28,7 @@ Architecture series, and this one links to them.
 | Event | One input to a host: a message, posted to a session. | Alice's message |
 | Session | One conversation. Its events run one at a time, in order. | The Slack thread |
 | Policy | A named resource that owns a sandbox and a browser and sets what agents may use. | Policy `growth` |
-| Pool | The agents and workflows deployed together. | `analyst`, `researcher`, `weekly-metrics` |
-| Host | A composition over the pool that events are posted to. | Host `team-bot` |
+| Host | The agents and workflows deployed together, which events are posted to. | `analyst`, `researcher`, `weekly-metrics` |
 | Companion | The built-in agent every event to a host starts on. It routes the message. | Picks `analyst` for the churn question |
 | Board | A conversation's entries, one per request, read by every agent routed in it. | What Bob's request reads before it answers |
 | Cortex | Per-app memory, built from every session of the app. | What Carol's new thread knows a week later |
@@ -51,11 +50,11 @@ flowchart TD
 
 **The event.** The bot posts Alice's message to
 `POST /api/v1/sessions/slack:C42:1731864100.0001/events` with its `event_id`
-(the Slack message timestamp), `host_id: team-bot`, `app_id: growth`,
-`policy_id: growth` and the text. The host stores it as a row in the `events`
+(the Slack message timestamp), `app_id: growth`, `policy_id: growth` and
+the text. The host stores it as a row in the `events`
 table and returns a `request_id` derived from the session and event ids. A
 redelivered webhook with the same `event_id` returns the same row. The first
-event binds the thread to the host and the policy.
+event binds the thread to the policy.
 [Events and sessions](events-and-sessions.md) covers the queue, the event
 statuses and the stream.
 
@@ -68,7 +67,7 @@ request in the same session through the host's `/h2a` relay, and ends. The
 event follows the analyst's request from then on.
 [The companion](companion.md) covers routing, workflow routes and recovery.
 
-**The agent process.** Each agent in the pool runs as its own subprocess of
+**The agent process.** Each agent on the host runs as its own subprocess of
 the host (`mash agent serve`) on a localhost port. The analyst's request runs
 the think, act, observe loop there: a model call, tool calls, a commit, and
 again until the model answers. Every step appends its output to
@@ -102,7 +101,7 @@ board at context load, so it knows what Alice asked.
 writes when the board grows, and the board tools.
 
 **Cortex.** A week later Carol opens a new thread. Her session has an empty
-board, but the app `growth` has a Cortex if the pool enabled it: a profile
+board, but the app `growth` has a Cortex if the host enabled it: a profile
 in every request's system prompt and a `search_cortex` tool over entries
 built from the channel's earlier sessions. [Apps and Cortex](apps-and-cortex.md)
 covers how a build runs and how the app edits the result.

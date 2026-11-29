@@ -14,10 +14,9 @@ _request_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "mash_request_id",
     default=None,
 )
-_host_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "mash_host_id",
-    default=None,
-)
+# The serving host's id, process-wide: one host per process, the same for
+# every request it runs.
+_host_id: str | None = None
 _session_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "mash_session_id",
     default=None,
@@ -156,18 +155,15 @@ def bound_event_session_id(event_session_id: Optional[str]) -> Iterator[None]:
 
 
 def get_host_id() -> Optional[str]:
-    """Get the host (composition) ID for the current task context."""
-    return _host_id.get()
+    """The id of the host this process serves, or None outside a host."""
+    return _host_id
 
 
-@contextmanager
-def bound_host_id(host_id: Optional[str]) -> Iterator[None]:
-    """Temporarily bind a host (composition) ID for the current task context."""
-    token = _host_id.set(host_id)
-    try:
-        yield
-    finally:
-        _host_id.reset(token)
+def set_host_id(host_id: Optional[str]) -> None:
+    """Record the id of the host this process serves; the host and its agent
+    processes call it once when they start serving."""
+    global _host_id
+    _host_id = str(host_id or "").strip() or None
 
 
 def get_request_metadata() -> dict[str, Any]:

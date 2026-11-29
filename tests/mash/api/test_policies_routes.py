@@ -21,9 +21,9 @@ def _client():
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
         os.environ, {"MASH_DATA_DIR": str(Path(tmp)), "MASH_DATABASE_URL": ""}
     ):
-        pool = HostBuilder().build()
+        host = HostBuilder().build()
         app = create_app(
-            pool, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
+            host, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
         )
         with TestClient(app) as client:
             yield client
@@ -119,18 +119,16 @@ def test_delete_refuses_a_policy_in_use_then_removes_its_sandbox_and_browser() -
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
         os.environ, {"MASH_DATA_DIR": str(Path(tmp)), "MASH_DATABASE_URL": ""}
     ), patch_companion_llm(slow):
-        from mash.runtime import Host
-
-        pool = HostBuilder().host(Host(host_id="assistant", agents=())).build()
+        host = HostBuilder().build()
         app = create_app(
-            pool, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
+            host, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
         )
         with TestClient(app) as client:
             sandboxes, browsers = AsyncMock(), AsyncMock()
-            pool.get_sandboxes = lambda: sandboxes
-            pool.get_browsers = lambda: browsers
+            host.get_sandboxes = lambda: sandboxes
+            host.get_browsers = lambda: browsers
             client.put("/api/v1/policies/acme-ws", json={})
-            body = {"host_id": "assistant", "app_id": "app-1", "policy_id": "acme-ws", "message": "hi"}
+            body = {"app_id": "app-1", "policy_id": "acme-ws", "message": "hi"}
             client.post("/api/v1/sessions/s-1/events", json={"event_id": "e-1", **body})
 
             busy = client.delete("/api/v1/policies/acme-ws")

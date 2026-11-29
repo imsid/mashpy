@@ -58,7 +58,7 @@ are recognized.
 ```markdown
 ---
 name: gen-synthetic-evals
-description: Generate a synthetic eval dataset and scoring rubric for a host composition.
+description: Generate a synthetic eval dataset and scoring rubric for a host.
 ---
 
 # Gen Synthetic Evals
@@ -97,7 +97,7 @@ class PrimaryAgent(AgentSpec):
             Skill(
                 type="custom",
                 name="gen-synthetic-evals",
-                description="Generate a synthetic eval dataset and scoring rubric for a host composition.",
+                description="Generate a synthetic eval dataset and scoring rubric for a host.",
                 location="/path/to/skills/gen-synthetic-evals",
             )
         )

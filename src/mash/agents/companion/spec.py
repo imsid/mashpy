@@ -21,7 +21,7 @@ BOARD_COMPACTION_TOKENS = 100_000
 class _UnconfiguredLLM(LLMProvider):
     """The companion's model when no provider key is set.
 
-    Every pool has the companion, so it must start without a key; a host
+    Every host has the companion, so it must start without a key; a host
     request then fails with this error instead of the whole host.
     """
 

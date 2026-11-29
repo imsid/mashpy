@@ -41,7 +41,6 @@ class RuntimeStore(Protocol):
         *,
         session_id: str | None = None,
         trace_id: str | None = None,
-        host_id: str | None = None,
         workflow_run_id: str | None = None,
         event_type_prefix: str | None = None,
         after_event_id: int = 0,
@@ -149,7 +148,6 @@ class RuntimeStore(Protocol):
         agent_id: str | None = None,
         *,
         session_id: str | None = None,
-        host_id: str | None = None,
         status: str | None = None,
         limit: int = 5,
     ) -> list[dict[str, Any]]: ...
@@ -176,7 +174,6 @@ class RuntimeStore(Protocol):
         self,
         agent_id: str,
         *,
-        host_id: str | None = None,
         session_id: str | None = None,
         bucket: str = "day",
         from_ts: float | None = None,

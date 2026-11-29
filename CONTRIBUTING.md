@@ -148,8 +148,8 @@ agent (`mash-agent-<agent_id>`) through the Docker socket; `mash computer ls`
 lists them. The first start can take a few minutes. Once healthy:
 
 ```bash
-pilot browse               # list the pool and configured hosts
-pilot repl --host guide    # enter the guide and its builder
+pilot browse               # the agents and workflows the companion routes to
+pilot repl                 # talk to the guide and its builder
 ```
 
 `pilot` defaults to `http://127.0.0.1:8000`, so no extra flags are needed.
@@ -270,7 +270,7 @@ Dockerfile.pilot   Image for the Pilot host
 Use these module READMEs as the source of truth when changing a subsystem:
 
 - [Package overview](src/mash/README.md) — top-level boundaries
-- [Runtime](src/mash/runtime/README.md) — host composition, request execution,
+- [Runtime](src/mash/runtime/README.md) — the host, request execution,
   persistence, structured output
 - [Workflows](src/mash/workflows/README.md) — code-defined workflows, dynamic
   publishing, task state, DBOS orchestration
@@ -299,7 +299,7 @@ durable request engine, and back out as replayable runtime events:
 sequenceDiagram
     participant User
     participant API as mash.api
-    participant Pool
+    participant Host
     participant Client as AgentClient
     participant Server as AgentServer
     participant Runtime as AgentRuntime
@@ -309,8 +309,8 @@ sequenceDiagram
     participant Memory as Memory Store
 
     User->>API: POST /api/v1/agents/{agent_id}/requests
-    API->>Pool: get_client(agent_id)
-    Pool-->>API: AgentClient
+    API->>Host: get_client(agent_id)
+    Host-->>API: AgentClient
     API->>Client: post_request(...) / stream(...)
     Client->>Server: HTTP request + SSE stream
     Server->>Runtime: submit_request(...) / stream_request_events(...)

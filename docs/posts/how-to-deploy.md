@@ -12,19 +12,19 @@ tags:
 
 This guide covers deploying a Mash host and its agents, on your laptop or on a
 server. The steps apply to any Mash application; the examples use
-`my_agent.spec:build_pool`.
+`my_agent.spec:build_host`.
 
 ## Architecture
 
 A Mash host is the unit of deploy: one container or one local process. It
-runs the API, host compositions and workflows, and starts one child process
+runs the API and the workflows, and starts one child process
 per agent. Each child serves its agent's runtime behind an H2A HTTP server on
 a localhost port. The code an agent's model writes runs in a sandbox that
 belongs to the request's policy, and people open what it made at links the
 host serves.
 
 ```
- user app ──HTTP──► Mash host (API, hosts, workflows)
+ user app ──HTTP──► Mash host (API, companion routing, workflows)
                      │  one child per agent, on 127.0.0.1:
                      │    mash agent serve --agent research
                      │  /h2a relay (companion calls), /sandbox relay (run_code,
@@ -41,9 +41,9 @@ host serves.
              turns, workflow runs (host and agents only)
 ```
 
-- The host imports `build_pool()` and keeps each agent's spec and metadata.
-  Each agent process imports the same `build_pool()` and serves one agent from
-  it. Agent processes are the app's own code and inherit the host's
+- The host imports `build_host()` and keeps each agent's spec and metadata.
+  Each agent process imports the same `build_host()`, under the serving host's
+  id (`MASH_HOST_ID`), and serves one agent from it. Agent processes are the app's own code and inherit the host's
   environment.
 - A child that exits is restarted on the same port, with backoff from 1 to 30
   seconds. While it is down, host routes for that agent return
@@ -51,7 +51,7 @@ host serves.
 - An app posts each message as an event to a session. The host runs a
   session's events one at a time on the companion, which runs the host's
   agents and workflows through the host's `/h2a` relay; the relay checks each
-  call against the request's host composition.
+  call against the host's members.
 - Every event names an app and a policy. A `run_code`, `sandbox_put` or
   `sandbox_get` call goes from the agent process to the host's `/sandbox`
   relay with only the request id; the host looks up the request's policy and
@@ -169,7 +169,7 @@ services:
   host:
     build: .
     environment:
-      MASH_HOST_APP: my_agent.spec:build_pool
+      MASH_HOST_APP: my_agent.spec:build_host
       MASH_DATABASE_URL: postgresql://mash:mash@postgres:5432/mash
       MASH_HOST_SECRET: ${MASH_HOST_SECRET}
       MASH_API_KEY: ${MASH_API_KEY:?set MASH_API_KEY}
@@ -238,7 +238,7 @@ get no sandbox tools.
 
 ```bash
 export MASH_DATABASE_URL=postgresql://mash:mash@localhost:5432/mash
-mash host serve --host-app my_agent.spec:build_pool --port 8000
+mash host serve --host-app my_agent.spec:build_host --port 8000
 ```
 
 ## Deploy to a server
@@ -286,7 +286,7 @@ variables.
 The host writes each agent process's output to its own log, one line at a
 time, prefixed with `[<agent_id>]`.
 
-Every agent `build_pool()` registers starts enabled. Disable one to stop its
+Every agent `build_host()` registers starts enabled. Disable one to stop its
 process and enable it to start it again:
 
 ```bash
@@ -295,14 +295,14 @@ curl -X POST http://127.0.0.1:8000/api/v1/agent/research/enable -H "Authorizatio
 curl http://127.0.0.1:8000/api/v1/agent -H "Authorization: Bearer dev-key"   # enabled, status
 ```
 
-- Disable returns `409 AGENT_IN_USE`, naming the references, while a host
-  composition or workflow names the agent.
+- Disable returns `409 AGENT_IN_USE`, naming the references, for the
+  companion, for an agent the companion routes to, and while a workflow names
+  the agent. That leaves the built-in agents no workflow uses.
 - Requests in flight are not cancelled. They stay running and continue from
-  their events when the agent is enabled again. A host cannot name a
-  disabled agent, and a routed request or workflow step for one gets
-  `409 AGENT_DISABLED`.
-- The enabled set is in memory and resets on restart. Adding an agent that is
-  not in `build_pool()` takes a deploy.
+  their events when the agent is enabled again. A request or workflow step
+  for a disabled agent gets `409 AGENT_DISABLED`.
+- The enabled set is in memory and resets on restart. Adding an agent takes a
+  deploy.
 
 ## Operating sandboxes
 
@@ -474,8 +474,8 @@ curl -s -X PUT http://localhost:8000/api/v1/policies/dev \
 curl -s -X POST http://localhost:8000/api/v1/sessions/my-session/events \
   -H "Authorization: Bearer dev-key" \
   -H "Content-Type: application/json" \
-  -d '{"event_id": "e-1", "host_id": "assistant", "app_id": "my-app",
-       "policy_id": "dev", "message": "summarize the open issues"}'
+  -d '{"event_id": "e-1", "app_id": "my-app", "policy_id": "dev",
+       "message": "summarize the open issues"}'
 
 # 3. Stream the response via SSE
 curl -N http://localhost:8000/api/v1/sessions/my-session/events/e-1/stream \
@@ -499,7 +499,6 @@ httpx.post(
     headers=HEADERS,
     json={
         "event_id": "e-1",
-        "host_id": "assistant",
         "app_id": "my-app",
         "policy_id": "dev",
         "message": "summarize the open issues",
@@ -526,7 +525,7 @@ mash connect \
   --api-key your-api-key \
   --app-id my-app \
   --policy-id dev
-mash repl --host assistant
+mash repl
 ```
 
 ### CORS configuration
@@ -537,8 +536,8 @@ CLI flag (repeatable) or configure `cors_allow_origins` in `MashHostConfig`.
 
 ## Tearing down and restarting
 
-- **Restart the host:** the new process calls `build_pool()`, reconnects to
-  Postgres, starts every agent process again, and adopts the running
+- **Restart the host:** the new process calls `build_host()`, which takes a
+  new host id, reconnects to Postgres, starts every agent process again, and adopts the running
   sandboxes.
 - **Stop everything:** stop the host, then
   `docker rm -f $(docker ps -aq --filter label=mash.sandbox.policy)`. Postgres
@@ -570,12 +569,12 @@ The baseline (`001_baseline.sql`) is idempotent: all `CREATE TABLE` and `CREATE 
 
 | Variable | Set on | Default | Purpose |
 |----------|--------|---------|---------|
-| `MASH_HOST_APP` | host | none | `module:attribute` for `build_pool()`; agent processes import the same one |
-| `MASH_DATABASE_URL` | host | none | PostgreSQL connection string; agent processes inherit it |
+| `MASH_HOST_APP` | host | none | `module:attribute` for `build_host()`; agent processes import the same one |
+| `MASH_DATABASE_URL` | host | none | PostgreSQL connection string; agent processes inherit it. Each deployment needs a database of its own |
 | `MASH_DB_POOL_MAX_SIZE` | host | `10` | Most Postgres connections each process holds: the host and every agent process |
 | `MASH_AGENT_MAX_RUNNING` | host | `32` | Most requests each agent process works on at once; agent processes inherit it |
 | `MASH_RETENTION_DAYS` | host | none | Delete finished requests, their events and finished workflow runs older than this many days; unset keeps everything |
-| `MASH_HOST_SECRET` | host | none | Derives each agent's, each sandbox's and each browser's token, and signs links; required for a pool with agents |
+| `MASH_HOST_SECRET` | host | none | Derives each agent's, each sandbox's and each browser's token, and signs links; required for a host with agents |
 | `MASH_API_KEY` | host | none | API key for `/api/v1`; required unless `MASH_API_HOST` is a loopback address |
 | `MASH_API_HOST` | host | `127.0.0.1` | Bind host (`0.0.0.0` in containers) |
 | `MASH_API_PORT` | host | `8000` | Bind port |
@@ -602,7 +601,7 @@ The baseline (`001_baseline.sql`) is idempotent: all `CREATE TABLE` and `CREATE 
 | `ANTHROPIC_API_KEY` | host | none | Anthropic API key; agent processes inherit it |
 | `OPENAI_API_KEY` | host | none | OpenAI API key; agent processes inherit it |
 | `GEMINI_API_KEY` | host | none | Google Gemini API key; agent processes inherit it |
-| `CORTEX_AGENT_<PROVIDER>_MODEL` | host | the provider's default | Model for `cortex-agent` in a pool with Cortex enabled (`ANTHROPIC`, `OPENAI`, `GEMINI`) |
+| `CORTEX_AGENT_<PROVIDER>_MODEL` | host | the provider's default | Model for `cortex-agent` on a host with Cortex enabled (`ANTHROPIC`, `OPENAI`, `GEMINI`) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | host | none | OTLP/HTTP collector address; setting it (or a per-signal `OTEL_EXPORTER_OTLP_{TRACES,LOGS,METRICS}_ENDPOINT`) turns the exporter on. Needs `mashpy[otel]` |
 | `OTEL_EXPORTER_OTLP_HEADERS` | host | none | Headers for the collector, such as an API key |
 | `OTEL_SERVICE_NAME` | host | `mash` | `service.name` on every exported span, log record and metric |

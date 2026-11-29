@@ -92,7 +92,7 @@ def test_keys_lists_the_keys() -> None:
 def test_agents_describes_the_hosts_agents() -> None:
     host = FakeHost()
     host.agents = AGENTS
-    lines = _lines(say("/agents", host=host, host_id="fudge")[0])
+    lines = _lines(say("/agents", host=host)[0])
     start = lines.index("energy · Energy Agent")
     assert lines[start + 1 : start + 4] == [
         "  Reads usage and bills.",
@@ -124,7 +124,7 @@ def test_tools_lists_the_tools_and_skills_of_the_targets_agents() -> None:
     ]
     host.skills = [{"skill": {"name": "billing", "description": "How bills work."},
                     "agents": ["review"]}]
-    out, _ = say("/tools", host=host, host_id="fudge")
+    out, _ = say("/tools", host=host)
     assert "run_code" in out and "Runs code in the sandbox." in out
     assert "billing" in out and "How bills work." in out
     assert "secret" not in out
@@ -143,7 +143,7 @@ def test_tools_shows_the_first_sentence_of_each_description_in_full() -> None:
         {"tool": {"name": "run_code", "description": first + " Use it to analyse data.\n\nMore."},
          "agents": ["energy"]},
     ]
-    out, _ = say("/tools", host=host, host_id="fudge")
+    out, _ = say("/tools", host=host)
     flat = " ".join(out.split())
     assert first in flat
     assert "Use it to analyse data" not in flat

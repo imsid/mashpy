@@ -198,11 +198,11 @@ class FakeHost:
 
     # --- events -----------------------------------------------------------
 
-    def post_event(self, session_id, *, event_id, host_id, app_id, policy_id, message, **_):
+    def post_event(self, session_id, *, event_id, app_id, policy_id, message, **_):
         request_id = self._next_id()
         self.events[event_id] = request_id
         self.submitted.append(
-            {"host_id": host_id, "message": message, "session_id": session_id,
+            {"message": message, "session_id": session_id,
              "app_id": app_id, "policy_id": policy_id, "request_id": request_id,
              "event_id": event_id}
         )
@@ -280,8 +280,8 @@ class FakeHost:
 
     # --- what the built-in commands read -------------------------------------
 
-    def get_host(self, host_id):
-        return {"host_id": host_id, "agents": list(self.agents), "workflows": []}
+    def get_host(self):
+        return {"host_id": "boot-1", "agents": list(self.agents), "workflows": []}
 
     def get_agent(self, agent_id):
         found = next((a for a in self.agents if a["agent_id"] == agent_id), None)
@@ -369,7 +369,6 @@ class ReplDriver:
         self,
         host: FakeHost,
         *,
-        host_id: str = "assistant",
         target: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
@@ -390,7 +389,6 @@ class ReplDriver:
                     "api_base_url": "http://host",
                     "session_id": "s-1",
                     "app_id": "app-1", "policy_id": "p-1",
-                    "host_id": host_id,
                     **(target or {}),
                 }
             ),

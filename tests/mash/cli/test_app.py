@@ -42,7 +42,6 @@ def test_an_app_opens_its_repl_on_its_own_target_identity_and_look() -> None:
     lines = {"search": lambda args: "searching"}
     app = App(
         name="fudge",
-        default_host="fudge",
         default_base_url="http://127.0.0.1:8001",
         default_app=lambda: "fudge-app",
         default_policy="fudge-policy",
@@ -55,8 +54,7 @@ def test_an_app_opens_its_repl_on_its_own_target_identity_and_look() -> None:
     assert code == 0
     assert made.call_args.args == ("http://127.0.0.1:8001",)
     target = shell.call_args.args[1]
-    assert (target.host_id, target.agent_id, target.app_id, target.policy_id) == (
-        "fudge",
+    assert (target.agent_id, target.app_id, target.policy_id) == (
         "companion",
         "fudge-app",
         "fudge-policy",
@@ -75,12 +73,11 @@ def test_an_app_opens_its_repl_on_its_own_target_identity_and_look() -> None:
 
 def test_a_connection_saved_for_another_deployment_is_not_used() -> None:
     app = App(
-        name="fudge", default_host="fudge", default_base_url="http://127.0.0.1:8001"
+        name="fudge", default_base_url="http://127.0.0.1:8001"
     )
     other = CLIConfig(
         api_base_url="http://127.0.0.1:8000",
         api_key="k",
-        host_id="h",
         app_id="app-1",
         policy_id="p-1",
     )
@@ -90,7 +87,6 @@ def test_a_connection_saved_for_another_deployment_is_not_used() -> None:
     same = CLIConfig(
         api_base_url="http://127.0.0.1:8001/",
         api_key="k",
-        host_id="h",
         app_id="app-1",
         policy_id="p-1",
     )
@@ -98,16 +94,15 @@ def test_a_connection_saved_for_another_deployment_is_not_used() -> None:
     assert code == 0
     assert made.call_args.kwargs == {"api_key": "k"}
     target = shell.call_args.args[1]
-    assert (target.agent_id, target.host_id, target.app_id, target.policy_id) == (
+    assert (target.agent_id, target.app_id, target.policy_id) == (
         "companion",
-        "fudge",
         "app-1",
         "p-1",
     )
 
 
 def test_the_apps_environment_prefix_wins_over_mash(monkeypatch) -> None:
-    app = App(name="fudge", default_host="fudge", env_prefix="FUDGE")
+    app = App(name="fudge", env_prefix="FUDGE")
     monkeypatch.setenv("MASH_API_BASE_URL", "http://mash:8000")
     monkeypatch.setenv("FUDGE_API_BASE_URL", "http://fudge:8001")
     monkeypatch.setenv("MASH_APP_ID", "app-mash")
@@ -121,36 +116,36 @@ def test_the_apps_environment_prefix_wins_over_mash(monkeypatch) -> None:
 
 
 def test_an_app_has_no_operator_commands_and_mash_does(capsys) -> None:
-    app = App(name="fudge", default_host="fudge")
-    for command in (["compose", "--host", "x"], ["host", "serve"], ["sandbox", "ls"]):
+    app = App(name="fudge")
+    for command in (["host", "serve"], ["sandbox", "ls"], ["policy", "get", "p"]):
         with pytest.raises(SystemExit):
             cli_main.build_parser(app).parse_args(command)
     capsys.readouterr()
-    assert (
-        cli_main.build_parser().parse_args(["compose", "--host", "x"]).command
-        == "compose"
-    )
+    assert cli_main.build_parser().parse_args(["policy", "get", "p"]).command == "policy"
+    # No command defines a host: the deploy is the host.
+    with pytest.raises(SystemExit):
+        cli_main.build_parser().parse_args(["compose", "--host", "x"])
+    capsys.readouterr()
     assert cli_main.build_parser(app).prog == "fudge"
 
 
-def test_an_app_without_a_default_target_still_opens_the_repl() -> None:
+def test_an_app_opens_the_repl_on_the_hosts_companion() -> None:
     app = App(
         name="fudge",
         default_base_url="http://localhost:8001",
         default_app="sam",
         default_policy="p-1",
     )
-    with patch.object(cli_main, "_resolve_host", return_value="only-host"):
-        code, shell, _ = _main(app, [])
+    code, shell, _ = _main(app, [])
     assert code == 0
-    assert shell.call_args.args[1].host_id == "only-host"
+    assert shell.call_args.args[1].agent_id == "companion"
 
 
 @pytest.mark.parametrize("override", ["flag", "env"])
 def test_a_url_override_does_not_reuse_another_deployments_credentials(
     override, monkeypatch
 ) -> None:
-    app = App(name="fudge", default_host="fudge", default_app="sam", default_policy="p-1")
+    app = App(name="fudge", default_app="sam", default_policy="p-1")
     args = ["repl"]
     if override == "flag":
         args += ["--api-base-url", "http://new:8000"]
@@ -193,7 +188,6 @@ def test_explicit_flags_override_app_defaults_and_environment(monkeypatch) -> No
     monkeypatch.setenv("FUDGE_API_KEY", "env-key")
     app = App(
         name="fudge",
-        default_host="fudge",
         default_base_url="http://default:8000",
         default_app="default-app",
         default_policy="default-policy",
@@ -203,8 +197,6 @@ def test_explicit_flags_override_app_defaults_and_environment(monkeypatch) -> No
         app,
         [
             "repl",
-            "--host",
-            "other",
             "--app-id",
             "flag-app",
             "--policy-id",
@@ -216,9 +208,8 @@ def test_explicit_flags_override_app_defaults_and_environment(monkeypatch) -> No
     assert code == 0
     assert made.call_args.kwargs == {"api_key": "flag-key"}
     target = shell.call_args.args[1]
-    assert (target.agent_id, target.host_id, target.app_id, target.policy_id) == (
+    assert (target.agent_id, target.app_id, target.policy_id) == (
         "companion",
-        "other",
         "flag-app",
         "flag-policy",
     )

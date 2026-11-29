@@ -1,4 +1,4 @@
-"""EventService over a fake pool: restart recovery, resubmission and refusals."""
+"""EventService over a fake host: restart recovery, resubmission and refusals."""
 
 from __future__ import annotations
 
@@ -56,14 +56,11 @@ class _Companion:
         return {"summary_text": "", "trace_id": ""}
 
 
-class _Pool:
+class _Host:
+    host_id = "assistant"
+
     def __init__(self, requests: _Requests) -> None:
         self.requests = requests
-
-    def get_host(self, host_id: str):
-        if host_id != "assistant":
-            raise ValueError(f"host '{host_id}' not found")
-        return host_id
 
     def get_runtime_store(self) -> _Requests:
         return self.requests
@@ -75,7 +72,7 @@ class _Pool:
         self.requests.cancelled.append(request_id)
         return {}
 
-    async def submit_host_request(self, host_id: str, *, request_id: str, **kwargs: Any) -> dict:
+    async def submit_request(self, *, request_id: str, **kwargs: Any) -> dict:
         if request_id in self.requests.refuse:
             raise AgentRequestRefusedError("POST request refused (status=400): bad")
         self.requests.submitted.append(request_id)
@@ -85,7 +82,7 @@ class _Pool:
 
 def _new(event_id: str) -> NewEvent:
     return NewEvent(
-        event_id=event_id, host_id="assistant", app_id="app-1", policy_id="p-1", message=event_id
+        event_id=event_id, app_id="app-1", policy_id="p-1", message=event_id
     )
 
 
@@ -112,10 +109,10 @@ class EventServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.store.insert_event(
                 "s-1", event_id, host_id="assistant", policy_id="p-1", body=_new(event_id).body()
             )
-        await self.store.claim_next("s-1", lambda _: True)
+        await self.store.claim_next("s-1")
         self.requests.existing.add(event_request_id("s-1", "e-1"))
 
-        service = EventService(_Pool(self.requests), self.store)
+        service = EventService(_Host(self.requests), self.store)
         await service.start()
         await self._until(lambda: self._done(3))
         await service.close()
@@ -136,7 +133,7 @@ class EventServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_refused_submit_fails_the_event_and_the_next_one_starts(self) -> None:
         self.requests.refuse.add(event_request_id("s-1", "e-1"))
-        service = EventService(_Pool(self.requests), self.store)
+        service = EventService(_Host(self.requests), self.store)
         await service.start()
         await service.post_event("s-1", _new("e-1"))
         await service.post_event("s-1", _new("e-2"))
@@ -149,25 +146,16 @@ class EventServiceTests(unittest.IsolatedAsyncioTestCase):
     async def _closed(self, count: int) -> bool:
         return sum(s in ("completed", "failed", "cancelled") for s in await self._statuses()) == count
 
-    async def test_an_event_waits_for_its_host_to_be_defined(self) -> None:
-        pool = _Pool(self.requests)
-        defined = {"assistant": False}
-        pool.get_host = lambda host_id: host_id if defined.get(host_id) else (_ for _ in ()).throw(
-            ValueError(host_id)
-        )
-        await self.store.insert_event(
-            "s-1", "e-1", host_id="assistant", policy_id="p-1", body=_new("e-1").body()
-        )
-        service = EventService(pool, self.store)
+    async def test_a_new_session_records_the_hosts_id(self) -> None:
+        service = EventService(_Host(self.requests), self.store)
         await service.start()
-        self.assertEqual(await self._statuses(), ["queued"])
-        defined["assistant"] = True
-        service.host_defined("assistant")
+        await service.post_event("s-1", _new("e-1"))
         await self._until(lambda: self._done(1))
         await service.close()
+        self.assertEqual((await self.store.get_session("s-1")).host_id, "assistant")
 
     async def test_the_board_is_summarized_after_each_turn_before_the_event_closes(self) -> None:
-        service = EventService(_Pool(self.requests), self.store)
+        service = EventService(_Host(self.requests), self.store)
         await service.start()
         await service.post_event("s-1", _new("e-1"))
         await service.post_event("s-1", _new("e-2"))
@@ -177,7 +165,7 @@ class EventServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_failed_summary_still_closes_the_event(self) -> None:
         self.requests.compact_error = RuntimeError("model down")
-        service = EventService(_Pool(self.requests), self.store)
+        service = EventService(_Host(self.requests), self.store)
         await service.start()
         await service.post_event("s-1", _new("e-1"))
         await self._until(lambda: self._done(1))

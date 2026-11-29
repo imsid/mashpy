@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from mash.agents.companion import COMPANION_AGENT_ID
 from mash.agents.companion.classifier import CLASSIFIER_PROMPT, WORKFLOW_INPUT_PROMPT
-from mash.runtime import Host, HostBuilder
+from mash.runtime import HostBuilder
 from mash.runtime.engine import route as route_module
 from mash.runtime.engine.loop import RequestRun
 from mash.runtime.events import RuntimeEventType
@@ -55,7 +55,7 @@ def _workflow() -> WorkflowSpec:
 
 
 class RouteTestCase(unittest.IsolatedAsyncioTestCase):
-    async def _pool(self, provider: RoutingLLMProvider, *, workflows: bool = False) -> None:
+    async def _host(self, provider: RoutingLLMProvider, *, workflows: bool = False) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for target in (
@@ -72,28 +72,23 @@ class RouteTestCase(unittest.IsolatedAsyncioTestCase):
         )
         if workflows:
             builder = builder.workflow(_workflow())
-        host = Host(
-            host_id="guide",
-            agents=("builder", "pilot"),
-            workflows=("import",) if workflows else (),
-        )
-        self.pool = builder.host(host).build()
-        self.pool.configure_runtime_database_url("postgresql://test/runtime")
-        await self.pool.start()
-        self.addAsyncCleanup(self.pool.close)
+        self.host = builder.build()
+        self.host.configure_runtime_database_url("postgresql://test/runtime")
+        await self.host.start()
+        self.addAsyncCleanup(self.host.close)
         self.provider = provider
-        self.companion = self.pool._agent_provider.agent_servers[COMPANION_AGENT_ID].runtime
-        self.store = self.pool.get_runtime_store()
+        self.companion = self.host._agent_provider.agent_servers[COMPANION_AGENT_ID].runtime
+        self.store = self.host.get_runtime_store()
         self.memory = self.companion.store
 
     async def _submit(self, message: str, session_id: str = "s-1") -> str:
-        accepted = await self.pool.submit_host_request(
-            "guide", message=message, session_id=session_id, app_id="app-1", policy_id="p-1"
+        accepted = await self.host.submit_request(
+            message=message, session_id=session_id, app_id="app-1", policy_id="p-1"
         )
         return accepted["request_id"]
 
     async def _end(self, agent_id: str, request_id: str) -> dict[str, Any]:
-        async for event in self.pool.get_client(agent_id).stream_response(request_id, timeout=15):
+        async for event in self.host.get_client(agent_id).stream_response(request_id, timeout=15):
             if event.get("event") in {"request.completed", "request.error", "request.cancelled"}:
                 self.assertEqual(event["event"], "request.completed", event)
                 return event["data"]
@@ -118,7 +113,7 @@ class RouteTestCase(unittest.IsolatedAsyncioTestCase):
 
 class AgentRouteTests(RouteTestCase):
     async def test_an_agent_route_starts_that_agents_request_in_the_session(self) -> None:
-        await self._pool(RoutingLLMProvider("builder"))
+        await self._host(RoutingLLMProvider("builder"))
 
         request_id, route = await self._route("build it")
 
@@ -140,7 +135,7 @@ class AgentRouteTests(RouteTestCase):
         self.assertEqual(entry["metadata"]["route"], {"choice": "builder", "picked_by": "classifier"})
 
     async def test_the_classifier_is_one_enum_call_over_the_board(self) -> None:
-        await self._pool(RoutingLLMProvider(lambda m: "pilot" if "fly" in m else "builder"))
+        await self._host(RoutingLLMProvider(lambda m: "pilot" if "fly" in m else "builder"))
         await self._route("build it")
 
         await self._route("fly it")
@@ -161,7 +156,7 @@ class AgentRouteTests(RouteTestCase):
         self.assertEqual([e["agent_id"] for e in entries], ["builder", "pilot"])
 
     async def test_a_recovered_companion_request_does_not_classify_again(self) -> None:
-        await self._pool(RoutingLLMProvider("builder"))
+        await self._host(RoutingLLMProvider("builder"))
         request_id, route = await self._route("build it")
 
         events = await self.store.list_request_events(request_id)
@@ -185,7 +180,7 @@ class AgentRouteTests(RouteTestCase):
 
 class AnswersTests(RouteTestCase):
     async def test_about_answers_from_the_descriptions_with_no_more_calls(self) -> None:
-        await self._pool(RoutingLLMProvider("about"), workflows=True)
+        await self._host(RoutingLLMProvider("about"), workflows=True)
 
         data = await self._end(COMPANION_AGENT_ID, await self._submit("what can you do?"))
 
@@ -196,13 +191,13 @@ class AnswersTests(RouteTestCase):
         self.assertEqual(await self.memory.read_entries("s-1"), [])
 
     async def test_unclear_asks_the_user_to_pick_an_agent(self) -> None:
-        await self._pool(RoutingLLMProvider("unclear"))
+        await self._host(RoutingLLMProvider("unclear"))
         request_id = await self._submit("hmm")
 
         opened = await self._interaction(request_id)
         self.assertEqual(opened["type"], "choice")
         self.assertEqual(opened["schema"]["options"], ["builder", "pilot"])
-        await self.pool.get_client(COMPANION_AGENT_ID).post_interaction(
+        await self.host.get_client(COMPANION_AGENT_ID).post_interaction(
             request_id, interaction_id=opened["interaction_id"], response=["pilot"]
         )
         data = await self._end(COMPANION_AGENT_ID, request_id)
@@ -216,7 +211,7 @@ class AnswersTests(RouteTestCase):
 
 class WorkflowRouteTests(RouteTestCase):
     async def test_a_workflow_runs_standalone_after_the_user_fills_a_missing_field(self) -> None:
-        await self._pool(
+        await self._host(
             RoutingLLMProvider("import", workflow_input={"csv_path": None, "dry_run": True}),
             workflows=True,
         )
@@ -225,7 +220,7 @@ class WorkflowRouteTests(RouteTestCase):
         opened = await self._interaction(request_id)
         self.assertEqual(opened["type"], "info")
         self.assertEqual(opened["prompt"], "To run Import I need csv_path: The CSV file to import.")
-        await self.pool.get_client(COMPANION_AGENT_ID).post_interaction(
+        await self.host.get_client(COMPANION_AGENT_ID).post_interaction(
             request_id, interaction_id=opened["interaction_id"], response="/data/cc.csv"
         )
         data = await self._end(COMPANION_AGENT_ID, request_id)
@@ -241,7 +236,7 @@ class WorkflowRouteTests(RouteTestCase):
         self.assertIn('"rows": 12', text)
         run = data["response"]["metadata"]["workflow_run"]
         self.assertEqual(run["status"], "completed")
-        stored = await self.pool.get_workflow_service().get_run("import", run["run_id"])
+        stored = await self.host.get_workflow_service().get_run("import", run["run_id"])
         self.assertEqual((stored.app_id, stored.policy_id), ("app-1", "p-1"))
         # One board entry for the run: its input and outcome, by the companion.
         [entry] = await self.memory.read_entries("s-1")
@@ -257,7 +252,7 @@ class WorkflowRouteTests(RouteTestCase):
         )
 
     async def test_a_refused_input_is_the_outcome_and_nothing_retries_it(self) -> None:
-        await self._pool(
+        await self._host(
             RoutingLLMProvider("import", workflow_input={"csv_path": 5, "dry_run": "nope"}),
             workflows=True,
         )
@@ -271,9 +266,9 @@ class WorkflowRouteTests(RouteTestCase):
 
 class RelayTests(RouteTestCase):
     async def test_only_the_companion_routes_and_only_into_its_own_session(self) -> None:
-        await self._pool(RoutingLLMProvider("builder"))
+        await self._host(RoutingLLMProvider("builder"))
         request_id, _ = await self._route("build it")
-        relay_url = await self.pool._agent_provider._ensure_relay()
+        relay_url = await self.host._agent_provider._ensure_relay()
 
         async def submit(caller: str, session_id: str) -> int:
             token = derive_agent_token(DEFAULT_LOCAL_SECRET, caller)

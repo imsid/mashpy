@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from mash.api import create_app
 from mash.api.config import MashHostConfig
-from mash.runtime import Host, HostBuilder
+from mash.runtime import HostBuilder
 from mash.testing.runtime_fixtures import build_spec, metadata
 from mash.workflows import AgentStep, WorkflowSpec
 
@@ -22,13 +22,11 @@ def _client():
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
         os.environ, {"MASH_DATA_DIR": str(Path(tmp)), "MASH_DATABASE_URL": ""}
     ):
-        pool = (
+        host = (
             HostBuilder()
             .agent(build_spec(agent_id="primary", response_text="p"), metadata=metadata())
             .agent(build_spec(agent_id="research", response_text="r"), metadata=metadata())
-            .agent(build_spec(agent_id="solo", response_text="solo-ok"), metadata=metadata())
             .agent(build_spec(agent_id="worker", response_text="{}"), metadata=metadata())
-            .host(Host(host_id="assistant", agents=("primary", "research")))
             .workflow(
                 WorkflowSpec(
                     workflow_id="wf",
@@ -37,8 +35,10 @@ def _client():
             )
             .build()
         )
+        # Registered on the host but not a member: nothing routes to it.
+        host.register_agent(build_spec(agent_id="solo", response_text="solo-ok"), metadata=metadata())
         app = create_app(
-            pool, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
+            host, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
         )
         with TestClient(app) as client:
             yield client
@@ -55,22 +55,22 @@ def test_every_agent_starts_enabled_and_running() -> None:
         assert {a["status"] for a in agents.values()} == {"running"}
 
 
-def test_disable_is_refused_while_a_host_or_workflow_names_the_agent() -> None:
+def test_disable_is_refused_for_the_members_and_what_a_workflow_names() -> None:
     with _client() as client:
-        for agent_id, reference in (
-            ("research", "host 'assistant'"),
-            ("worker", "workflow 'wf'"),
-            # The companion routes every host's requests.
-            ("companion", "host 'assistant'"),
+        for agent_id, references in (
+            # The companion routes every event, to the member agents.
+            ("research", ["the host's routing"]),
+            ("worker", ["the host's routing", "workflow 'wf'"]),
+            ("companion", ["the host's routing"]),
         ):
             resp = client.post(f"/api/v1/agent/{agent_id}/disable")
             assert resp.status_code == 409
             assert resp.json()["error"]["code"] == "AGENT_IN_USE"
-            assert resp.json()["error"]["details"]["references"] == [reference]
+            assert resp.json()["error"]["details"]["references"] == references
         assert _agents(client)["research"]["enabled"] is True
 
 
-def test_a_disabled_agent_joins_no_host_until_enabled() -> None:
+def test_a_disabled_agent_runs_nothing_until_enabled() -> None:
     with _client() as client:
         disabled = client.post("/api/v1/agent/solo/disable")
         assert disabled.status_code == 200
@@ -84,14 +84,10 @@ def test_a_disabled_agent_joins_no_host_until_enabled() -> None:
         assert client.get("/api/v1/agent/solo").json()["data"] == {
             "agent": disabled.json()["data"]["agent"]
         }
-        # Requests reach an agent through a host, which cannot name it now.
-        host = client.put("/api/v1/hosts/solo-host", json={"agents": ["solo"]})
-        assert host.status_code == 400
 
         enabled = client.post("/api/v1/agent/solo/enable")
         assert enabled.json()["data"]["agent"]["status"] == "running"
-        host = client.put("/api/v1/hosts/solo-host", json={"agents": ["solo"]})
-        assert host.status_code == 200
+        assert _agents(client)["solo"]["enabled"] is True
 
 
 def test_unknown_agent_is_404() -> None:

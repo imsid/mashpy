@@ -126,7 +126,6 @@ Every call names the request it serves, and the host checks it as the sandbox re
 ```json
 {
   "event_id": "required: 1 to 255 letters, digits, . _ : -",
-  "host_id": "required",
   "app_id": "required: 1 to 255 letters, digits, . _ : @ -",
   "policy_id": "required: an existing policy",
   "message": "required non-empty string",
@@ -180,15 +179,15 @@ Every call names the request it serves, and the host checks it as the sandbox re
 - Health and deployment summary.
 - Returns:
   - `status`, `service`, `api_version`
+  - `deployment.host`: the host's id and the agent and workflow ids the companion routes to
   - `deployment.agents`
-  - `deployment.hosts`
   - `observability.enabled`
   - `observability.memory.search_available`
   - `observability.memory.default_limit`
 
 `GET /api/v1/agent`
-- Lists pooled agents, each with `enabled` and `status` (`running`, `starting`, `unavailable`, `disabled`).
-- Returns `agents` and `hosts`.
+- Lists the host's agents, each with `enabled` and `status` (`running`, `starting`, `unavailable`, `disabled`).
+- Returns `agents`.
 
 `POST /api/v1/agent/{agent_id}/enable`
 - Starts the agent's process, waits for its health check, and accepts requests for it again. Requests left pending when it was disabled continue.
@@ -196,23 +195,23 @@ Every call names the request it serves, and the host checks it as the sandbox re
 
 `POST /api/v1/agent/{agent_id}/disable`
 - Stops accepting requests for the agent and stops its process. Requests in flight are not cancelled; they stay pending until the agent is enabled.
-- `409 AGENT_IN_USE`, with `details.references`, while a host or workflow names the agent.
+- `409 AGENT_IN_USE`, with `details.references`, for the companion, for an agent the companion routes to, and while a workflow names the agent.
 - Returns `agent`. The enabled set is in memory and resets on restart.
 
-### Hosts
+### Host
 
-`PUT /api/v1/hosts/{host_id}`
-- Defines or replaces a host composition over the pool (idempotent).
-- Body: `DefineHostRequest` (`agents`, `workflows`). Unknown fields fail with `422`.
-- `agents` are the agents the companion routes to; listing `companion` itself is `400 INVALID_HOST`.
-- Returns the merged host view (members joined with pool metadata).
-- Validation failures return `400 INVALID_HOST`.
+`GET /api/v1/host`
+- Returns `host_id` (internal, new on every build), `agents` (the member
+  agents the companion routes to, each with its metadata) and `workflows`
+  (the member workflow ids). The deploy defines them; no route changes them.
 
-`GET /api/v1/hosts`
-- Lists defined hosts.
+`GET /api/v1/host/snapshot`
+- Returns `host_composition` (`host_id`, `agents`, `workflows`) and
+  `agent_spec_snapshot`, per-agent spec state for the companion and each
+  member: what an eval experiment records when it starts.
 
-`GET /api/v1/hosts/{host_id}`
-- Returns the merged host view; unknown ids return `404 HOST_NOT_FOUND`.
+`GET /api/v1/tools`, `GET /api/v1/skills`
+- Each tool or skill the host's agents have, with the agents that have it.
 
 `GET /api/v1/agent/{agent_id}`
 - Returns `{"agent": ...}`: the agent's metadata, `enabled` and `status`. It does not call the agent.
@@ -253,7 +252,7 @@ Every call names the request it serves, and the host checks it as the sandbox re
 
 Every input to a host is an event in a session. Events in a session run one
 at a time, in `seq` order. Each starts as one request on the host's
-companion, with the host's composition and the policy snapshotted onto it.
+companion, with the policy snapshotted onto it.
 The companion classifies the message and either answers it itself (`about`,
 a workflow run) or starts one agent's request in the same session; the event
 then follows that routed request. An event's status is `queued`, `running`,
@@ -264,23 +263,21 @@ after retention deletes the requests. `request_id` stays the companion's.
 
 `POST /api/v1/sessions/{session_id}/events`
 - A new event: body as in Bodies. The first event creates the session and
-  binds it to its `host_id` and `policy_id`.
+  binds it to its `policy_id`. The session records the host's id; later
+  events are not checked against it.
 - Returns `202 {session_id, event_id, request_id, seq, status, interactions,
   response, error, ...timestamps}`. `request_id` is derived from the session
   and event ids, so it is known while the event is queued.
 - An `event_id` the session already has returns `200` with that event and
   changes nothing, whatever the body.
-- `404 HOST_NOT_FOUND`, `404 POLICY_NOT_FOUND`; `409 SESSION_HOST_MISMATCH`
-  or `409 SESSION_POLICY_MISMATCH` when the session is bound to another host
-  or policy; `400 INVALID_STRUCTURED_OUTPUT` for a schema that fails
+- `404 POLICY_NOT_FOUND`; `409 SESSION_POLICY_MISMATCH` when the session is
+  bound to another policy; `400 INVALID_STRUCTURED_OUTPUT` for a schema that fails
   validation; `400 INVALID_REQUEST` for a missing field or an unknown one;
   `400 INVALID_APP_ID` or `INVALID_POLICY_ID` for a malformed id. No event is
   stored on an error.
 - Reads a W3C `traceparent` header (and `tracestate`). A valid one is stored
   on the request's `invoke_agent.start`, and the request's spans export inside
   the caller's trace; an invalid one is dropped.
-- An event for a host that is not defined (an API-defined host after a
-  restart) stays queued until `PUT /hosts/{host_id}` defines it.
 - `context` is a freeform string the companion passes to the routed request,
   appended to that agent's system prompt for this request only. Use it for per-event
   facts like the thread's channel and author, workspace state, or the current
@@ -343,8 +340,8 @@ after retention deletes the requests. `request_id` stays the companion's.
   `event.cancelled`.
 
 `GET /api/v1/sessions/{session_id}/events`
-`GET /api/v1/hosts/{host_id}/events`
-- The session's events, or every session's on the host, in `seq` order, each
+`GET /api/v1/events`
+- The session's events, or every session's, in `seq` order, each
   in the shape above.
 - Query params: `status` (comma-separated reported statuses, else
   `400 INVALID_REQUEST`), `after_seq` (default `0`), `limit` (default 100, at
@@ -568,10 +565,10 @@ Feedback is stored in the `runtime_feedback` table next to the runtime event log
   - `agent_id` required
   - `message` required
   - `feedback_type` optional, default `text`
-  - `host_id`, `session_id`, `request_id`, `trace_id` optional context
+  - `session_id`, `request_id`, `trace_id` optional context
   - `context` optional JSON object for anything else worth keeping
 - Returns:
-  - `feedback`: the stored record, including the assigned `feedback_id` and `created_at`
+  - `feedback`: the stored record, including the assigned `feedback_id`, `created_at` and the host's `host_id`
 
 `GET /api/v1/feedback`
 - Lists feedback for one agent, most recent first.
@@ -599,11 +596,10 @@ the `gen-synthetic-evals` and `run-experiment` workflows through the normal
 `GET /api/v1/evals`
 - Lists evals, most recent first.
 - Query params:
-  - `host_id` optional filter
   - `limit` optional, default 50, clamped to `1..200`
   - `offset` optional, default 0
 - Returns:
-  - `evals`: list of eval records (`eval_id`, `host_id`, `user_guidance`, `dataset_id`, `rubric_id`, `created_at`)
+  - `evals`: list of eval records (`eval_id`, `host_id` of the boot that generated it, `user_guidance`, `dataset_id`, `rubric_id`, `created_at`)
   - `total`: count of returned records
 
 `GET /api/v1/evals/{eval_id}`
@@ -639,7 +635,7 @@ the `gen-synthetic-evals` and `run-experiment` workflows through the normal
 `GET /api/v1/evals/{eval_id}/experiments/{experiment_id}`
 - One experiment with aggregate results.
 - Returns:
-  - `experiment`: the experiment record, including the host composition and per-agent spec snapshot captured at run start
+  - `experiment`: the experiment record, including the host's members and per-agent spec snapshot captured at run start
   - `aggregate`: `mean_score`, per-criterion means, run counts, and `operational` cost rollups (latency, steps, tokens including cache read/write, LLM/tool calls, steps of the agents the companion ran)
 - `404 EXPERIMENT_NOT_FOUND` for unknown ids.
 
@@ -662,7 +658,7 @@ the `gen-synthetic-evals` and `run-experiment` workflows through the normal
 
 ### Cortex
 
-Mounted only when the pool calls `HostBuilder.enable_cortex()`. Entries an app
+Mounted only when the host is built with `HostBuilder.enable_cortex()`. Entries an app
 creates or edits are pinned (`origin: app`); `cortex-build` never changes or
 deletes them. See `src/mash/agents/cortex/README.md`.
 
@@ -730,14 +726,13 @@ messages, which can quote inputs; without it a failed span keeps its
 - Reads recent canonical runtime events for one agent.
 - Query params:
   - `agent_id` required
-  - `session_id`, `trace_id`, `host_id` optional filters — `host_id` selects
-    events from requests routed through that host composition
+  - `session_id`, `trace_id` optional filters
   - `limit` optional, clamped to `1..20000`
 - Returns:
-  - `events` (each carries `host_id`, null for bare-agent requests)
+  - `events` (each carries `host_id`, the host boot that wrote it)
   - `source`
   - `agent_id`
-  - `session_id`, `trace_id`, `host_id`
+  - `session_id`, `trace_id`
   - `limit`
 
 `POST /api/v1/telemetry/command-events`
@@ -747,7 +742,7 @@ messages, which can quote inputs; without it a failed span keeps its
   - `agent_id` required
   - `event_type` required, must start with `command.` (e.g. `command.start`,
     `command.complete`, `command.error`)
-  - `session_id`, `host_id`, `trace_id` optional context
+  - `session_id`, `trace_id` optional context; the host stamps its own `host_id`
   - `command_name`, `args`, `duration_ms`, `error` optional command detail
   - `ts` optional unix timestamp; defaults to ingest time
 - Returns:
@@ -788,11 +783,10 @@ messages, which can quote inputs; without it a failed span keeps its
 - Query params:
   - `agent_id` or `session_id` required (at least one). With only `session_id`,
     lists that session's traces across every executing agent.
-  - `host_id` optional, filters traces to one host composition
   - `limit` optional, default `5`, clamped to `1..100`
 - Returns:
   - `traces`: list of `{ trace_id, session_id, host_id, agent_id, workflow_id, workflow_run_id, started_at, latest_event_at, latest_event_id, event_count }` — `agent_id` is the executing agent; `workflow_id`/`workflow_run_id` are set when the trace was issued by a workflow task
-  - `agent_id`, `session_id`, `host_id`
+  - `agent_id`, `session_id`
 - Errors:
   - `400 INVALID_REQUEST`: neither `agent_id` nor `session_id` was provided
 
@@ -800,14 +794,13 @@ messages, which can quote inputs; without it a failed span keeps its
 - Time-bucketed usage aggregation for one agent, ordered by bucket ascending.
 - Query params:
   - `agent_id` required
-  - `host_id` optional
   - `session_id` optional
   - `bucket` optional, `hour` or `day` (default `day`)
   - `from_ts` optional unix-seconds lower bound (inclusive)
   - `to_ts` optional unix-seconds upper bound (exclusive)
 - Returns:
   - `buckets`: list of `{ bucket_start, request_count, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, tool_error_count }`
-  - `agent_id`, `host_id`, `session_id`, `bucket`, `from_ts`, `to_ts`
+  - `agent_id`, `session_id`, `bucket`, `from_ts`, `to_ts`
 - Errors:
   - `400 INVALID_BUCKET`: `bucket` is not `hour` or `day`
 
@@ -853,7 +846,7 @@ messages, which can quote inputs; without it a failed span keeps its
 - `503 AGENT_UNAVAILABLE`: the agent's server could not be reached, for example because its process is restarting
 - `409 AGENT_DISABLED`: a routed request or workflow step for a disabled agent
 - `409 AGENT_IN_USE`: disabling an agent a host or workflow names
-- `503 SESSIONS_UNAVAILABLE`: session reads for an agent that overrides `build_memory_store()`; the host reads sessions from the pool's shared memory store only
+- `503 SESSIONS_UNAVAILABLE`: session reads for an agent that overrides `build_memory_store()`; the host reads sessions from its shared memory store only
 - `400 INVALID_REQUEST`: blank required path/body values after trimming
 - `503 MEMORY_SEARCH_UNAVAILABLE`: memory search unavailable for the target agent
 - `400 SEARCH_VALIDATION_ERROR`: invalid memory search arguments
@@ -864,7 +857,7 @@ messages, which can quote inputs; without it a failed span keeps its
 - `404 REQUEST_NOT_FOUND`: unknown `request_id`, or a request accepted for another agent than the one in the path, on the request routes
 - `404 EVENT_NOT_FOUND`: no such event in the session
 - `404 POLICY_NOT_FOUND`: an event or workflow run names a policy that does not exist
-- `409 SESSION_HOST_MISMATCH`, `409 SESSION_POLICY_MISMATCH`: the session is bound to another host or policy by its first event
+- `409 SESSION_POLICY_MISMATCH`: the session is bound to another policy by its first event
 - `409 EVENT_TERMINAL`: cancelling an event that has ended
 - `409 POLICY_IN_USE`: deleting a policy with a queued or running event
 - `409 INTERACTION_CLOSED`: an answer to an interaction that another answer, a timeout or a cancel closed

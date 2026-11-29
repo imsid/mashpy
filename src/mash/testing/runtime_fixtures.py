@@ -261,7 +261,7 @@ def patch_companion_llm(provider: LLMProvider):
     """Run the companion, which routes every host request, on ``provider``.
 
     A context manager over ``unittest.mock.patch``; the companion builds its
-    model when its process starts, so enter it before the pool starts.
+    model when its process starts, so enter it before the host starts.
     """
     from unittest.mock import patch
 

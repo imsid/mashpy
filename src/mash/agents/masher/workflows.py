@@ -9,7 +9,7 @@ Two workflows, sorted along the judgment/computation line:
   by the durable experiment-row ledger.
 
 Code steps close over a :class:`MasherRuntimeContext`; its dependencies are
-bound by ``HostBuilder.build()`` (pool) and API startup (eval service), before
+bound by ``HostBuilder.build()`` (host) and API startup (eval service), before
 any run executes.
 """
 
@@ -46,7 +46,6 @@ _Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class GenSyntheticEvalsInput(BaseModel):
-    host_id: _Text
     user_guidance: str = ""
     row_count: int = Field(default=20, ge=1, le=100)
 
@@ -65,9 +64,8 @@ class HostProfile(BaseModel):
 
 class GenerationBrief(BaseModel):
     """Input to the generation agent step: the trigger params plus the host's
-    actual composition and declared capabilities."""
+    member agents and their declared capabilities."""
 
-    host_id: str
     user_guidance: str = ""
     row_count: int = Field(default=20, ge=1, le=100)
     agent_profiles: list[AgentProfile]
@@ -120,7 +118,6 @@ class GeneratedEval(BaseModel):
 
 
 class _PersistEvalIn(BaseModel):
-    host_id: str
     user_guidance: str = ""
     row_count: int = Field(default=20, ge=1, le=100)
     dataset_rows: list[DatasetRow]
@@ -137,11 +134,10 @@ class GenSyntheticEvalsResult(BaseModel):
 
 def _build_profile_host(context: MasherRuntimeContext):
     def profile_host(inp: GenSyntheticEvalsInput, _ctx: StepContext) -> HostProfile:
-        pool = context.require_pool()
-        host = pool.get_host(inp.host_id)
+        host = context.require_host()
         profiles: list[AgentProfile] = []
-        for agent_id in host.agents:
-            metadata = pool.get_agent_metadata(agent_id)
+        for agent_id in host.member_agent_ids():
+            metadata = host.get_agent_metadata(agent_id)
             profiles.append(
                 AgentProfile(
                     agent_id=agent_id,
@@ -168,7 +164,7 @@ def _build_persist_eval(context: MasherRuntimeContext):
             )
         service = context.require_eval_service()
         eval_ = await service.persist_eval(
-            host_id=inp.host_id,
+            host_id=context.require_host().host_id,
             user_guidance=inp.user_guidance,
             dataset_rows=[row.model_dump() for row in inp.dataset_rows],
             rubric=inp.rubric.model_dump(),
@@ -218,7 +214,6 @@ def build_gen_synthetic_evals_workflow(eval_agent_spec: AgentSpec) -> WorkflowSp
 
 class RunExperimentInput(BaseModel):
     eval_id: _Text
-    host_id: _Text
 
 
 class ExperimentRef(BaseModel):
@@ -246,16 +241,16 @@ def _response_text(payload: dict[str, Any]) -> str | None:
     return text if isinstance(text, str) and text.strip() else None
 
 
-async def _host_answer(pool: Any, request_id: str) -> dict[str, Any]:
+async def _host_answer(host: Any, request_id: str) -> dict[str, Any]:
     """The row's answer: the companion's completed payload, or, when it routed
     the message to an agent, that request's."""
-    payload = await collect_terminal_payload(pool, COMPANION_AGENT_ID, request_id)
+    payload = await collect_terminal_payload(host, COMPANION_AGENT_ID, request_id)
     response = payload.get("response")
     metadata = response.get("metadata") if isinstance(response, dict) else None
     routed = metadata.get("routed") if isinstance(metadata, dict) else None
     if isinstance(routed, dict) and routed.get("agent_id") and routed.get("request_id"):
         return await collect_terminal_payload(
-            pool, str(routed["agent_id"]), str(routed["request_id"])
+            host, str(routed["agent_id"]), str(routed["request_id"])
         )
     return payload
 
@@ -330,29 +325,22 @@ def _build_prepare_experiment(context: MasherRuntimeContext):
         inp: RunExperimentInput, ctx: StepContext
     ) -> ExperimentRef:
         service = context.require_eval_service()
-        pool = context.require_pool()
+        host = context.require_host()
         detail = await service.get_eval_detail(inp.eval_id)
-        eval_meta = detail.get("eval") or {}
-        source_host_id = str(eval_meta.get("host_id") or "").strip()
-        if source_host_id != inp.host_id:
-            raise ValueError(
-                f"eval '{inp.eval_id}' belongs to host '{source_host_id}', not '{inp.host_id}'"
-            )
         rows = list(detail.get("rows") or [])
         rubric = detail.get("rubric") or {}
         if not rows:
             raise ValueError(f"eval '{inp.eval_id}' has no dataset rows")
         if not rubric:
             raise ValueError(f"eval '{inp.eval_id}' has no rubric")
-        host = pool.get_host(inp.host_id)
         experiment_id = _experiment_id(ctx.run_id)
         await service.prepare_experiment(
             experiment_id=experiment_id,
             workflow_run_id=ctx.run_id,
             eval_id=inp.eval_id,
-            target_host_id=inp.host_id,
-            host_composition=pool.snapshot_for(host),
-            agent_spec_snapshot=pool.snapshot_host_agent_specs(inp.host_id),
+            target_host_id=host.host_id,
+            host_composition=host.members(),
+            agent_spec_snapshot=host.snapshot_agent_specs(),
             rubric_snapshot=rubric,
             rows=rows,
         )
@@ -364,9 +352,7 @@ def _build_prepare_experiment(context: MasherRuntimeContext):
 def _build_execute_experiment_rows(context: MasherRuntimeContext):
     async def execute_rows(inp: ExperimentRef, ctx: StepContext) -> ExperimentRef:
         service = context.require_eval_service()
-        pool = context.require_pool()
-        experiment = await service.get_experiment(inp.experiment_id)
-        host_snapshot = dict(experiment.host_composition)
+        host = context.require_host()
         rows = await service.list_runs(inp.experiment_id, limit=1000)
         pending = [row for row in rows if row.status in {"pending", "executing"}]
 
@@ -379,7 +365,7 @@ def _build_execute_experiment_rows(context: MasherRuntimeContext):
             actual_output: str | None = None
             if request_id is not None:
                 try:
-                    payload = await _host_answer(pool, request_id)
+                    payload = await _host_answer(host, request_id)
                     actual_output = _response_text(payload)
                 except Exception as exc:  # noqa: BLE001 - row failure
                     error = _error_text(exc)
@@ -403,7 +389,7 @@ def _build_execute_experiment_rows(context: MasherRuntimeContext):
             await service.persist_run(active)
             try:
                 request_id = await post_inline_agent_request(
-                    pool,
+                    host,
                     agent_id=COMPANION_AGENT_ID,
                     message=row.input,
                     structured_output=None,
@@ -414,7 +400,6 @@ def _build_execute_experiment_rows(context: MasherRuntimeContext):
                     app_id=ctx.app_id,
                     policy_id=ctx.policy_id,
                     policy=ctx.policy,
-                    host_snapshot=host_snapshot,
                 )
             except Exception as exc:  # noqa: BLE001 - row failures are isolated
                 await finish(active, None, _error_text(exc))
@@ -430,7 +415,7 @@ def _build_execute_experiment_rows(context: MasherRuntimeContext):
 def _build_judge_experiment_rows(context: MasherRuntimeContext):
     async def judge_rows(inp: ExperimentRef, ctx: StepContext) -> RunExperimentResult:
         service = context.require_eval_service()
-        pool = context.require_pool()
+        host = context.require_host()
         experiment = await service.get_experiment(inp.experiment_id)
         rubric = dict(experiment.rubric_snapshot or {})
         if not rubric:
@@ -453,7 +438,7 @@ def _build_judge_experiment_rows(context: MasherRuntimeContext):
             else:
                 try:
                     payload = await collect_terminal_payload(
-                        pool, EVAL_JUDGE_AGENT_ID, request_id
+                        host, EVAL_JUDGE_AGENT_ID, request_id
                     )
                     scores, weighted_score = parse_judge_output(
                         _response_json_text(payload), rubric
@@ -484,7 +469,7 @@ def _build_judge_experiment_rows(context: MasherRuntimeContext):
             await service.persist_run(active)
             try:
                 request_id = await post_inline_agent_request(
-                    pool,
+                    host,
                     agent_id=EVAL_JUDGE_AGENT_ID,
                     message=build_judge_message(
                         row_input=row.input,
@@ -564,7 +549,7 @@ def build_run_experiment_workflow(context: MasherRuntimeContext) -> WorkflowSpec
 
 
 def build_masher_workflows(eval_agent_spec: AgentSpec) -> list[WorkflowSpec]:
-    """Build the complete workflow set attached to every host."""
+    """Build the eval workflows, which the companion routes to."""
     context: MasherRuntimeContext = eval_agent_spec.runtime_context  # type: ignore[attr-defined]
     return [
         build_gen_synthetic_evals_workflow(eval_agent_spec),

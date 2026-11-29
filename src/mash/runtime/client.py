@@ -52,7 +52,6 @@ class AgentClientLike(Protocol):
         metadata: Optional[Dict[str, Any]] = None,
         request_id: Optional[str] = None,
         context: Optional[str] = None,
-        host: Optional[Dict[str, Any]] = None,
         parent: Optional[Dict[str, Any]] = None,
         app_id: Optional[str] = None,
         policy_id: Optional[str] = None,
@@ -311,7 +310,6 @@ class AgentClient:
         metadata: Optional[Dict[str, Any]] = None,
         request_id: Optional[str] = None,
         context: Optional[str] = None,
-        host: Optional[Dict[str, Any]] = None,
         parent: Optional[Dict[str, Any]] = None,
         app_id: Optional[str] = None,
         policy_id: Optional[str] = None,
@@ -335,8 +333,6 @@ class AgentClient:
             payload["request_id"] = request_id
         if context is not None:
             payload["context"] = context
-        if host is not None:
-            payload["host"] = dict(host)
         if parent is not None:
             payload["parent"] = dict(parent)
         for key, value in (("app_id", app_id), ("policy_id", policy_id), ("policy", policy)):

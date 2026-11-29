@@ -43,7 +43,7 @@ def test_run_host_refuses_before_serving() -> None:
 def test_host_serve_exits_without_a_key_off_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MASH_API_KEY", raising=False)
     args = Namespace(
-        host_app="not.imported:build_pool",
+        host_app="not.imported:build_host",
         host="0.0.0.0",
         port=8000,
         runtime_database_url=None,

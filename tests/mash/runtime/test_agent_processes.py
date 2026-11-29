@@ -21,7 +21,7 @@ try:
 except ImportError:  # pragma: no cover - dependency missing
     psycopg = None
 
-HOST_APP = "tests.mash.runtime.process_pool:build_pool"
+HOST_APP = "tests.mash.runtime.process_host:build_host"
 
 
 def _database_url() -> str:
@@ -42,6 +42,7 @@ class ChildEnvironmentTests(unittest.TestCase):
     def test_child_gets_the_host_environment_without_host_only_secrets(self) -> None:
         provider = AgentProcessProvider(
             host_app=HOST_APP,
+            host_id="boot-1",
             host_secret="secret",
             host_api_url="http://127.0.0.1:1",
             environ={
@@ -57,6 +58,8 @@ class ChildEnvironmentTests(unittest.TestCase):
         self.assertNotIn("MASH_API_KEY", env)
         self.assertEqual(env["GEMINI_API_KEY"], "provider-key")
         self.assertEqual(env["MASH_AGENT_TOKEN"], "agent-token")
+        # The child builds the host under the serving host's id.
+        self.assertEqual(env["MASH_HOST_ID"], "boot-1")
 
 
 class AgentProcessProviderTests(unittest.IsolatedAsyncioTestCase):
@@ -70,6 +73,7 @@ class AgentProcessProviderTests(unittest.IsolatedAsyncioTestCase):
         }
         self.provider = AgentProcessProvider(
             host_app=HOST_APP,
+            host_id="boot-1",
             host_secret="secret",
             host_api_url="http://127.0.0.1:1",
             environ=self.environ,
@@ -134,6 +138,7 @@ class RecoveryOwnershipTests(unittest.IsolatedAsyncioTestCase):
         database_url = _database_url()
         provider = AgentProcessProvider(
             host_app=HOST_APP,
+            host_id="boot-1",
             host_secret="secret",
             host_api_url="http://127.0.0.1:1",
             environ={
@@ -185,7 +190,7 @@ class EnableDisableTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import patch
 
         from mash.runtime.host.host import AgentDisabledError
-        from tests.mash.runtime.process_pool import build_pool
+        from tests.mash.runtime.process_host import build_host
 
         agent_id = f"proc-{uuid.uuid4().hex[:8]}"
         environ = {
@@ -195,11 +200,12 @@ class EnableDisableTests(unittest.IsolatedAsyncioTestCase):
             "TEST_PROCESS_DELAY": "3",
         }
         with patch.dict(os.environ, {"TEST_PROCESS_AGENT_ID": agent_id}):
-            pool = build_pool()
-        pool.configure_runtime_database_url("postgresql://test/runtime")
-        pool.configure_agent_provider(
+            host = build_host()
+        host.configure_runtime_database_url("postgresql://test/runtime")
+        host.configure_agent_provider(
             AgentProcessProvider(
                 host_app=HOST_APP,
+                host_id="boot-1",
                 host_secret="secret",
                 host_api_url="http://127.0.0.1:1",
                 environ=environ,
@@ -207,23 +213,23 @@ class EnableDisableTests(unittest.IsolatedAsyncioTestCase):
                 stop_timeout=3,
             )
         )
-        await pool.start()
+        await host.start()
         try:
-            request_id = await pool.get_client(agent_id).post_request(
+            request_id = await host.get_client(agent_id).post_request(
                 "hello", session_id="s-1", **TEST_IDENTITY
             )
             await asyncio.sleep(1.0)  # the model call is in flight
 
-            await pool.disable_agent(agent_id)
-            self.assertEqual(pool.agent_status(agent_id), "disabled")
+            await host.disable_agent(agent_id)
+            self.assertEqual(host.agent_status(agent_id), "disabled")
             with self.assertRaises(AgentDisabledError):
-                pool.get_client(agent_id)
+                host.get_client(agent_id)
 
-            await pool.enable_agent(agent_id)
-            client = pool.get_client(agent_id)
+            await host.enable_agent(agent_id)
+            client = host.get_client(agent_id)
             events = [event async for event in client.stream_response(request_id, timeout=60)]
         finally:
-            await pool.close()
+            await host.close()
 
         self.assertEqual(events[-1]["event"], "request.completed")
         self.assertEqual(events[-1]["data"]["response"]["text"], "process-ok")

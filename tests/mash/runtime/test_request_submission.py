@@ -183,7 +183,6 @@ class RequestSubmissionTests(unittest.IsolatedAsyncioTestCase):
                 "started_by": "companion",
                 "parent_request_id": "req_1",
             },
-            host_snapshot={"host_id": "assistant", "agents": ["research"], "workflows": []},
             **TEST_IDENTITY,
         )
 
@@ -197,7 +196,7 @@ class RequestSubmissionTests(unittest.IsolatedAsyncioTestCase):
         )
         request_metadata = accepted.payload["request_metadata"]
         self.assertEqual(request_metadata["parent"]["kind"], "conversation")
-        self.assertEqual(request_metadata["host"]["host_id"], "assistant")
+        self.assertNotIn("host", request_metadata)
         self.assertIsNone(request_metadata.get("event_session_id"))
 
 

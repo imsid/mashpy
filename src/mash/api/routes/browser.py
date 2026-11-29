@@ -73,16 +73,16 @@ async def _caller(request: Request, request_id: object) -> _Caller | JSONRespons
     if not state.host_secret:
         return h2a_error(503, "BROWSER_UNAVAILABLE", "host secret is not configured")
     caller = agent_for_token(
-        state.host_secret, bearer_token(request), state.pool.list_registered_agents()
+        state.host_secret, bearer_token(request), state.host.list_registered_agents()
     )
     if caller is None:
         return h2a_error(401, "UNAUTHORIZED", "Missing or invalid agent token")
     if not isinstance(request_id, str) or not request_id.strip():
         return h2a_error(400, "INVALID_REQUEST", "request_id is required")
-    store = state.pool.get_runtime_store()
-    if state.pool.get_browsers() is None or store is None:
+    store = state.host.get_runtime_store()
+    if state.host.get_browsers() is None or store is None:
         return h2a_error(503, "BROWSER_UNAVAILABLE", "this host has no browsers")
-    spec = state.pool.get_registered_agent_spec(caller)
+    spec = state.host.get_registered_agent_spec(caller)
     sites = check_sites(spec.browser_sites()) if spec is not None else []
     if not sites:
         return h2a_error(403, "FORBIDDEN", f"agent '{caller}' lists no browser sites")
@@ -154,7 +154,7 @@ def build_browser_router() -> APIRouter:
         if not isinstance(arguments, dict):
             return h2a_error(400, "INVALID_REQUEST", "arguments must be an object")
         try:
-            result = await caller.state.pool.get_browsers().call(
+            result = await caller.state.host.get_browsers().call(
                 caller.policy_id,
                 request_id=body["request_id"],
                 tool=tool,
@@ -173,7 +173,7 @@ def build_browser_router() -> APIRouter:
         caller = await _caller(request, body.get("request_id"))
         if isinstance(caller, JSONResponse):
             return caller
-        sandboxes = caller.state.pool.get_sandboxes()
+        sandboxes = caller.state.host.get_sandboxes()
         if sandboxes is None:
             return _result("Saving downloads needs the sandbox, and this host has none.", is_error=True)
         if not caller.sandbox:
@@ -185,7 +185,7 @@ def build_browser_router() -> APIRouter:
         if path is None:
             return _result("path must be relative and stay in your folder", is_error=True)
         try:
-            response = await caller.state.pool.get_browsers().download(caller.policy_id, download_id)
+            response = await caller.state.host.get_browsers().download(caller.policy_id, download_id)
         except _BROWSER_ERRORS as exc:
             return _browser_error(exc)
         if response.status_code != 200:
@@ -212,7 +212,7 @@ def build_browser_router() -> APIRouter:
         caller = await _caller(request, body.get("request_id"))
         if isinstance(caller, JSONResponse):
             return caller
-        sandboxes = caller.state.pool.get_sandboxes()
+        sandboxes = caller.state.host.get_sandboxes()
         if sandboxes is None:
             return _result("Uploads come from the sandbox, and this host has none.", is_error=True)
         if not caller.sandbox:
@@ -230,7 +230,7 @@ def build_browser_router() -> APIRouter:
         if read.status_code != 200:
             return _result(f"No file at {path} in your folder.", is_error=True)
         try:
-            result = await caller.state.pool.get_browsers().upload(
+            result = await caller.state.host.get_browsers().upload(
                 caller.policy_id,
                 request_id=body["request_id"],
                 name=posixpath.basename(path),
@@ -251,7 +251,7 @@ def build_browser_router() -> APIRouter:
         caller = await _caller(request, body.get("request_id"))
         if isinstance(caller, JSONResponse):
             return caller
-        browsers = caller.state.pool.get_browsers()
+        browsers = caller.state.host.get_browsers()
         # Best effort: the view shows whatever tab is in front. The link is
         # minted later, each time someone asks for one on the event.
         with contextlib.suppress(*_BROWSER_ERRORS):
@@ -266,7 +266,7 @@ def build_browser_router() -> APIRouter:
         caller = await _caller(request, body.get("request_id"))
         if isinstance(caller, JSONResponse):
             return caller
-        browsers = caller.state.pool.get_browsers()
+        browsers = caller.state.host.get_browsers()
         browsers.end_handoff(body["request_id"])
         try:
             result = await browsers.call(
@@ -288,7 +288,7 @@ def build_browser_link_router() -> APIRouter:
 
     def _handoff(request: Request | WebSocket, token: str):
         state = state_from_request(request)
-        browsers = state.pool.get_browsers()
+        browsers = state.host.get_browsers()
         if not state.host_secret or browsers is None:
             return None
         return browsers.handoff_for(token)
@@ -309,7 +309,7 @@ def build_browser_link_router() -> APIRouter:
         if handoff is None:
             return _view_error()
         try:
-            response = await state_from_request(request).pool.get_browsers().view(
+            response = await state_from_request(request).host.get_browsers().view(
                 handoff.policy_id, path=path, query=request.url.query
             )
         except UnsafePathError:
@@ -334,7 +334,7 @@ def build_browser_link_router() -> APIRouter:
         if handoff is None:
             await websocket.close(code=4404)
             return
-        browsers = state_from_request(websocket).pool.get_browsers()
+        browsers = state_from_request(websocket).host.get_browsers()
         try:
             endpoint = await browsers.endpoint(handoff.policy_id)
         except _BROWSER_ERRORS:
@@ -392,7 +392,7 @@ def build_browser_api_router() -> APIRouter:
     router = APIRouter(prefix="/browser/policies/{policy_id}")
 
     def _browsers(request: Request):
-        browsers = state_from_request(request).pool.get_browsers()
+        browsers = state_from_request(request).host.get_browsers()
         if browsers is None:
             raise APIError(code="BROWSER_UNAVAILABLE", message="this host has no browsers", status_code=503)
         return browsers

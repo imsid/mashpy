@@ -16,31 +16,31 @@ class MasherRuntimeContext:
     """Runtime dependencies for Masher's workflow steps.
 
     Workflow code steps close over this context at build time; the actual
-    dependencies are bound later — the pool at ``HostBuilder.build()``, the eval
+    dependencies are bound later — the host at ``HostBuilder.build()``, the eval
     service at API startup — so ``require_*`` accessors resolve lazily.
     """
 
     eval_service: "EvalService | None" = None
-    pool: Any = None
+    host: Any = None
 
     def bind_eval_service(self, eval_service: "EvalService") -> None:
         self.eval_service = eval_service
 
-    def bind_pool(self, pool: Any) -> None:
-        self.pool = pool
+    def bind_host(self, host: Any) -> None:
+        self.host = host
 
     def require_runtime_store(self) -> RuntimeStore:
-        # The pool's shared store exists only after pool.start(), which always
+        # The host's shared store exists only after host.start(), which always
         # precedes any workflow run.
-        store = self.require_pool().get_runtime_store()
+        store = self.require_host().get_runtime_store()
         if store is None:
             raise RuntimeError("Masher runtime store is not bound")
         return store
 
-    def require_pool(self) -> Any:
-        if self.pool is None:
-            raise RuntimeError("Masher workflow agent pool is not bound")
-        return self.pool
+    def require_host(self) -> Any:
+        if self.host is None:
+            raise RuntimeError("Masher workflow agent host is not bound")
+        return self.host
 
     def require_eval_service(self) -> "EvalService":
         if self.eval_service is None:

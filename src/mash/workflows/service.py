@@ -26,7 +26,7 @@ from .store import (
 )
 
 if TYPE_CHECKING:
-    from mash.runtime.host.host import Pool
+    from mash.runtime.host.host import Host
 
 # A run's event stream sends a keep-alive comment after this long without a
 # step event.
@@ -121,16 +121,16 @@ class WorkflowService:
     def __init__(
         self,
         workflow_registry: WorkflowRegistry,
-        pool: "Pool",
+        host: "Host",
         *,
         runner_id: str,
     ) -> None:
         self._workflow_registry = workflow_registry
-        self._pool = pool
+        self._host = host
         self._runner_id = str(runner_id or "").strip()
         if not self._runner_id:
             raise ValueError("runner_id is required")
-        self._runner = WorkflowRunner(pool, runner_id=self._runner_id)
+        self._runner = WorkflowRunner(host, runner_id=self._runner_id)
 
     async def recover(self) -> None:
         """Continue this deployment's unfinished runs. The host calls it on start."""
@@ -140,7 +140,7 @@ class WorkflowService:
         await self._runner.close()
 
     def _workflow_store(self) -> Any | None:
-        getter = getattr(self._pool, "get_workflow_store", None)
+        getter = getattr(self._host, "get_workflow_store", None)
         return getter() if callable(getter) else None
 
     async def list_workflows(self) -> list[dict[str, Any]]:
@@ -246,13 +246,13 @@ class WorkflowService:
                 ) from exc
         store = self._workflow_store()
         if store is None:
-            raise RuntimeError("the workflow store is not open; start the pool first")
+            raise RuntimeError("the workflow store is not open; start the host first")
         if policy_id is None:
             snapshot = None
         elif policy is not None:
             snapshot = validate_policy_snapshot(policy)
         else:
-            snapshot = await self._pool.read_policy(policy_id)
+            snapshot = await self._host.read_policy(policy_id)
 
         record = WorkflowRunRecord(
             run_id=make_run_id(self._runner_id, resolved_workflow_id),

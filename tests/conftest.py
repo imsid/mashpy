@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from mash.memory.store import BOARD_SUMMARY
-from mash.runtime import Pool
+from mash.runtime import Host
 from mash.testing.agents import LocalAgentProvider
 from mash.otel import semconv
 from mash.runtime.events.types import (
@@ -260,7 +260,6 @@ class _TestRuntimeStore:
         *,
         session_id: str | None = None,
         trace_id: str | None = None,
-        host_id: str | None = None,
         workflow_run_id: str | None = None,
         event_type_prefix: str | None = None,
         after_event_id: int = 0,
@@ -275,7 +274,6 @@ class _TestRuntimeStore:
             and event.event_id > int(after_event_id)
             and (session_id is None or event.session_id == session_id)
             and (trace_id is None or event.trace_id == trace_id)
-            and (host_id is None or event.host_id == host_id)
             and (workflow_run_id is None or event.workflow_run_id == workflow_run_id)
             and (event_type_prefix is None or event.event_type.startswith(event_type_prefix))
         ]
@@ -466,11 +464,9 @@ class _TestRuntimeStore:
         agent_id: str | None = None,
         *,
         session_id: str | None = None,
-        host_id: str | None = None,
         status: str | None = None,
         limit: int = 5,
     ) -> list[dict[str, Any]]:
-        del host_id
         async with self._lock:
             events = list(self._events)
         grouped: dict[tuple[str, str | None], list[RuntimeEvent]] = {}
@@ -1248,11 +1244,11 @@ def _patch_hosted_runtime_for_tests():
         return await runtime_errors.retry_transient(fn, base_delay=0.0, max_delay=0.0)
 
     patcher.setattr("mash.runtime.engine.loop.retry_transient", _retry_without_backoff)
-    # Every pool a test starts runs its agents on localhost ports in-process unless
+    # Every host a test starts runs its agents on localhost ports in-process unless
     # the test configures a provider itself.
     patcher.setattr(
         "mash.api.app.default_agent_provider",
-        lambda pool, config: LocalAgentProvider(pool),
+        lambda host, config: LocalAgentProvider(host),
     )
 
     # No test reaches a real Docker daemon for sandboxes; a test that wants
@@ -1262,13 +1258,13 @@ def _patch_hosted_runtime_for_tests():
         return None
 
     patcher.setattr("mash.api.app.default_sandboxes", _no_sandboxes)
-    original_start = Pool.start
+    original_start = Host.start
 
     async def _start_with_local_agents(self):
         if self.list_registered_agents() and not self.has_agent_provider():
             self.configure_agent_provider(LocalAgentProvider(self))
         await original_start(self)
 
-    patcher.setattr(Pool, "start", _start_with_local_agents)
+    patcher.setattr(Host, "start", _start_with_local_agents)
     yield
     patcher.undo()

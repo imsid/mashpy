@@ -6,7 +6,7 @@ answers from the source tree, looks things up on the docs site and GitHub in
 a browser, or asks its builder to build a Mash app for you.
 
 ```text
-> Summarize how HostBuilder registers pooled agents and host compositions.
+> Summarize how HostBuilder registers agents and workflows on a host.
 > Trace how an accepted request moves through AgentRuntime and RequestEngine.
 > When is request.waiting emitted, and what does it mean for a busy session?
 > Search the docs site for "sandbox" and summarize what it says.
@@ -55,7 +55,7 @@ docker compose -f docker-compose.pilot.yml up -d --build
 curl -fsSL https://raw.githubusercontent.com/imsid/mashpy/main/install.sh | sh
 echo '{}' | mash policy put me --file - --api-base-url http://127.0.0.1:8000
 mash connect --api-base-url http://127.0.0.1:8000 --app-id pilot --policy-id me
-pilot repl --host guide
+pilot repl
 ```
 
 The policy's sandbox starts the first time an agent runs code; `mash sandbox ls`
@@ -78,10 +78,10 @@ profiles are kept.
 | Agent | Role |
 |-------|------|
 | `pilot` | The guide. Answers questions about Mash from the mounted source, docs and git history, and searches the published docs site (`imsid.github.io`) and the GitHub repository in your browser. |
-| `builder` | Builds Mash apps in its folder of your sandbox (`/home/agent/workspaces/builder/apps/<name>`), installs mashpy with uv, and checks them by importing the pool and running the app's tests. |
+| `builder` | Builds Mash apps in its folder of your sandbox (`/home/agent/workspaces/builder/apps/<name>`), installs mashpy with uv, and checks them by building the host and running the app's tests. |
 
-The `guide` host is `pilot`, `builder` and the `pilot-changelog` workflow.
-Every request to it starts on the built-in `companion`, whose classifier
+Pilot's host (`pilot.spec:build_host`) is `pilot`, `builder`, the
+`pilot-changelog` workflow and masher's eval workflows. Every message to it starts on the built-in `companion`, whose classifier
 picks `pilot`, `builder` or the workflow for each message. The agent it picks
 answers you directly, and every agent in the conversation reads the same
 board of earlier entries, so a follow-up can go to either one.
@@ -90,8 +90,9 @@ board of earlier entries, so a follow-up can go to either one.
 
 Pilot registers the `pilot-changelog` workflow. A `CodeStep` reads
 `CHANGELOG.md` and an `AgentStep` summarizes the most recent release, scanning
-the source when an entry is too terse to explain on its own. It's attached to
-the `guide` host, so `/workflow run pilot-changelog` runs it from the REPL. See
+the source when an entry is too terse to explain on its own. It's one of the
+host's members, so the companion routes to it, and `/workflow run
+pilot-changelog` runs it from the REPL. See
 [`catalog/workflows/`](catalog/workflows/) for the spec.
 
 ## Building your own app

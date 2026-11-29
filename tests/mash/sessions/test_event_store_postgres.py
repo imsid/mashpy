@@ -30,10 +30,6 @@ def _database_url() -> str:
     return url
 
 
-def _defined(host_id: str) -> bool:
-    return host_id != "undefined"
-
-
 class EventStoreTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.url = _database_url()
@@ -76,7 +72,7 @@ class EventStoreTests(unittest.IsolatedAsyncioTestCase):
         for event_id in ("e-1", "e-2", "e-3"):
             await self._insert(session, event_id)
         claims = await asyncio.gather(
-            *(self.store.claim_next(session, _defined) for _ in range(6))
+            *(self.store.claim_next(session) for _ in range(6))
         )
         started = [claim for claim in claims if claim is not None]
         self.assertEqual(len(started), 1)
@@ -97,14 +93,14 @@ class EventStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((closed.status, closed.response), ("completed", {"text": "x"}))
         self.assertIsNotNone(closed.closed_at)
 
-        next_record, _, _ = await self.store.claim_next(session, _defined)
+        next_record, _, _ = await self.store.claim_next(session)
         self.assertEqual(next_record.event_id, "e-2")
 
     async def test_the_one_active_index_refuses_a_second_started_event(self) -> None:
         session = self._session()
         await self._insert(session, "e-1")
         await self._insert(session, "e-2")
-        await self.store.claim_next(session, _defined)
+        await self.store.claim_next(session)
         with psycopg.connect(self.url, autocommit=True) as conn:
             with self.assertRaises(psycopg.errors.UniqueViolation):
                 conn.execute(
@@ -112,33 +108,34 @@ class EventStoreTests(unittest.IsolatedAsyncioTestCase):
                     (session,),
                 )
 
-    async def test_an_undefined_host_leaves_the_event_queued(self) -> None:
+    async def test_a_session_with_a_queued_event_is_listed(self) -> None:
         session = self._session()
-        await self._insert(session, "e-1", host_id="undefined")
-        self.assertIsNone(await self.store.claim_next(session, _defined))
-        self.assertEqual((await self.store.get_event(session, "e-1")).status, "queued")
-        self.assertEqual(await self.store.sessions_with_queued("undefined"), [session])
+        await self._insert(session, "e-1")
+        self.assertIn(session, await self.store.sessions_with_queued())
+        await self.store.claim_next(session)
+        self.assertNotIn(session, await self.store.sessions_with_queued())
 
-    async def test_a_session_keeps_its_host_and_policy(self) -> None:
+    async def test_a_session_keeps_its_policy_but_not_its_host(self) -> None:
         session = self._session()
         other_policy = f"p2-{self.tag}"
         await self.policies.put(other_policy, Policy())
         await self._insert(session, "e-1")
-        with self.assertRaises(SessionMismatchError) as host:
-            await self._insert(session, "e-2", host_id="other")
-        self.assertEqual(host.exception.kind, "host")
+        # A later boot of the host takes the session's next event; the session
+        # keeps the id of the host that received its first.
+        await self._insert(session, "e-2", host_id="next-boot")
+        self.assertEqual((await self.store.get_session(session)).host_id, "assistant")
         with self.assertRaises(SessionMismatchError) as policy:
             await self._insert(session, "e-3", policy_id=other_policy)
         self.assertEqual(policy.exception.kind, "policy")
         with self.assertRaises(PolicyNotFoundError):
             await self._insert(self._session("new"), "e-1", policy_id=f"missing-{self.tag}")
-        self.assertEqual(len(await self.store.list_events(session_id=session)), 1)
+        self.assertEqual(len(await self.store.list_events(session_id=session)), 2)
 
     async def test_cancel_takes_only_a_queued_event(self) -> None:
         session = self._session()
         await self._insert(session, "e-1")
         await self._insert(session, "e-2")
-        await self.store.claim_next(session, _defined)
+        await self.store.claim_next(session)
         self.assertIsNone(await self.store.cancel_queued(session, "e-1"))
         cancelled = await self.store.cancel_queued(session, "e-2")
         self.assertEqual((cancelled.status, cancelled.request_id), ("cancelled", None))
@@ -153,7 +150,7 @@ class EventStoreTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(PolicyInUseError):
             await self.store.delete_policy(self.policy_id, remove)
-        await self.store.claim_next(session, _defined)
+        await self.store.claim_next(session)
         with self.assertRaises(PolicyInUseError):
             await self.store.delete_policy(self.policy_id, remove)
         await self.store.close_event(session, "e-1", status="completed", response=None, error=None)
@@ -167,14 +164,14 @@ class EventStoreTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PolicyNotFoundError):
             await self.store.delete_policy(self.policy_id, remove)
 
-    async def test_the_host_listing_covers_its_sessions_in_seq_order(self) -> None:
+    async def test_the_listing_covers_every_session_in_seq_order(self) -> None:
         one, two = self._session("a"), self._session("b")
         await self._insert(one, "e-1")
-        await self._insert(two, "e-1", host_id=f"h-{self.tag}")
+        await self._insert(two, "e-1")
         await self._insert(one, "e-2")
-        rows = await self.store.list_events(host_id="assistant", statuses=["queued"])
+        rows = await self.store.list_events(statuses=["queued"], limit=10_000)
         mine = [(r.session_id, r.event_id) for r in rows if r.session_id in (one, two)]
-        self.assertEqual(mine, [(one, "e-1"), (one, "e-2")])
-        first = mine and [r for r in rows if r.session_id == one][0]
-        later = await self.store.list_events(host_id="assistant", after_seq=first.seq)
+        self.assertEqual(mine, [(one, "e-1"), (two, "e-1"), (one, "e-2")])
+        first = [r for r in rows if r.session_id == one][0]
+        later = await self.store.list_events(after_seq=first.seq, limit=10_000)
         self.assertNotIn(first.seq, [r.seq for r in later])

@@ -36,17 +36,17 @@ feeds it, without duplicating component source. For HTTP route internals see
 ## Tabs
 
 Nav order is defined in `components/Shell.jsx`. The sidebar is grouped into
-**Deployment** (Agents, Workflows, Hosts, Tools, Skills — the pool and its
-compositions) and **Activity** (Logs, Thoughts, Feedback, Evals — what the deployment
+**Deployment** (Host, Agents, Workflows, Tools, Skills: what the host is made
+of) and **Activity** (Logs, Thoughts, Feedback, Evals — what the deployment
 did), with Overview on top and Reference below a divider. Each tab is a route
 component in `src/routes/`.
 
 | Tab | Route | Surfaces | API (`api.*` in `lib/api.js`) → endpoint |
 | --- | --- | --- | --- |
-| Overview | `/` (`Overview.jsx`) | Per-agent usage/cost and recent-session rollups across the pool; summary cards and charts. | `listAgents` → `GET /agent`; per agent `usage` → `GET /telemetry/usage`, `listSessions` → `GET /agent/{id}/sessions` |
-| Agents | `/agents` (`Agents.jsx`) | The pooled agents and hosts in the deployment, with View logs and View thoughts shortcuts. | `listAgents` → `GET /agent` |
+| Overview | `/` (`Overview.jsx`) | Per-agent usage/cost and recent-session rollups across the host; summary cards and charts. | `listAgents` → `GET /agent`; per agent `usage` → `GET /telemetry/usage`, `listSessions` → `GET /agent/{id}/sessions` |
+| Host | `/host` (`Host.jsx`) | The host's id and the agents and workflows the companion routes to; post a test message as an event in a session, with an app and a policy, which the companion routes. | `getHost` → `GET /host`; `postEvent` → `POST /sessions/{id}/events` |
+| Agents | `/agents` (`Agents.jsx`) | Every agent on the host, what routes to it or uses it, with View logs and View thoughts shortcuts. | `listAgents` → `GET /agent`, `getHost` → `GET /host` |
 | Workflows | `/workflows` (`Workflows.jsx`), `/workflows/:workflowId` (`WorkflowDetail.jsx`), `/workflows/:workflowId/runs` (`WorkflowRuns.jsx`), `/workflows/:workflowId/runs/:runId` (`WorkflowRunDetail.jsx`) | Registered workflow definitions, typed step pipelines, schema-driven run submission, store-backed run history, live step status, snapshots, audit events, results, and resume/run-again actions. | `listWorkflows` → `GET /workflow`; `getWorkflow` → `GET /workflow/{id}`; `runWorkflow` → `POST /workflow/{id}/run`; run/history/audit methods under `/workflow/{id}/runs` |
-| Hosts | `/hosts` (`Hosts.jsx`) | Host compositions; create/edit a host's agents and workflows (`PUT`) and post a test message as an event in a session, with an app and a policy, which the companion routes. | `listHosts` → `GET /hosts`, `listAgents` → `GET /agent`; `defineHost` → `PUT /hosts/{id}`; `postEvent` → `POST /sessions/{id}/events` |
 | Tools | `/tools` (`Tools.jsx`), `/tools/:toolName` (`ToolDetail.jsx`) | Tool catalog as cards with invocation counts; detail view per tool. | `listTools` → `GET /tools`; `listToolInvocations` → `GET /telemetry/tool-invocations` |
 | Skills | `/skills` (`Skills.jsx`), `/skills/:skillName` (`SkillDetail.jsx`) | Skill catalog as cards with invocation counts; detail view per skill. | `listSkills` → `GET /skills`; `listSkillInvocations` → `GET /telemetry/skill-invocations` |
 | Logs | `/logs` (`Logs.jsx`) | Session rollups with their traces (tokens plus cache read/write at both levels), filterable by participating agent and by workflow, with a session count; plus CLI command activity. | `listSessionRollups` → `GET /telemetry/sessions` (`agent_id`, `workflow_id`, returns `total`); `listTraces` → `GET /telemetry/traces` |
@@ -61,9 +61,7 @@ Notes:
   the admin-ui change that introduced `ToolDetail.jsx` / `SkillDetail.jsx`.
 - Tool/skill invocation **counts** come from telemetry
   (`/telemetry/tool-invocations`, `/telemetry/skill-invocations`), while the
-  catalog of available tools/skills comes from the pool (`/tools`, `/skills`).
-- Host compositions created in the UI are in-memory and reset on restart unless
-  defined in code (surfaced in the Hosts editor subtitle).
+  catalog of available tools/skills comes from the host (`/tools`, `/skills`).
 
 ## Shared components (`src/components/`)
 

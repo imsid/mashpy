@@ -27,7 +27,6 @@ class SubmitFeedbackRequest(BaseModel):
     agent_id: str = Field(min_length=1)
     message: str = Field(min_length=1)
     feedback_type: str = FeedbackType.TEXT.value
-    host_id: Optional[str] = None
     session_id: Optional[str] = None
     request_id: Optional[str] = None
     trace_id: Optional[str] = None
@@ -46,7 +45,7 @@ def build_feedback_router() -> APIRouter:
             agent_id=agent_id,
             message=body.message.strip(),
             feedback_type=body.feedback_type.strip() or FeedbackType.TEXT.value,
-            host_id=normalize_optional_text(body.host_id),
+            host_id=state_from_request(request).host.host_id,
             session_id=normalize_optional_text(body.session_id),
             request_id=normalize_optional_text(body.request_id),
             trace_id=normalize_optional_text(body.trace_id),

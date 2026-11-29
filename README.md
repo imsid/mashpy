@@ -234,9 +234,10 @@ RESEARCH_BRIEF = WorkflowSpec(
 The `CodeStep` output becomes the `AgentStep` input. Mash validates both edges,
 runs each step durably, and uses the last step's output as the workflow result.
 
-**Build the pool:**
+**Build the host:**
 
-The pool is the unit of deploy: agents and workflows registered together.
+The host is the unit of deploy: agents and workflows registered together. The
+built-in companion routes every message to one of them.
 
 ```python
 ## my_app/host.py
@@ -247,8 +248,8 @@ from .agents import ResearchAgent, SupportAgent
 from .workflows import RESEARCH_BRIEF
 
 
-def build_pool():
-    pool = (
+def build_host():
+    return (
         HostBuilder()
         .agent(
             SupportAgent(),
@@ -271,14 +272,13 @@ def build_pool():
         .workflow(RESEARCH_BRIEF)
         .build()
     )
-    return pool
 ```
 
-A pool can also be workflows alone. A workflow of pure `CodeStep`s references
-no agents, and the resulting pool serves only workflow runs:
+A host can also be workflows alone. A workflow of pure `CodeStep`s references
+no agents, and the resulting host serves only workflow runs:
 
 ```python
-def build_pool():
+def build_host():
     # EXPORT_METRICS is a WorkflowSpec of pure CodeSteps; no agents needed.
     return HostBuilder().workflow(EXPORT_METRICS).build()
 ```
@@ -306,7 +306,7 @@ runs, and its agents get no sandbox tools. Agents whose specs list sites with
 image, `ghcr.io/imsid/mash-browser`, the first time one opens a page.
 
 ```bash
-mash host serve --host-app my_app.host:build_pool --host 127.0.0.1 --port 8000
+mash host serve --host-app my_app.host:build_host --host 127.0.0.1 --port 8000
 ```
 
 **Create a policy, connect, and browse available agents.** Every message is
@@ -319,26 +319,19 @@ mash connect --api-base-url http://127.0.0.1:8000 --app-id my-app --policy-id de
 mash browse
 ```
 
-**Compose an assistant host from agents and a workflow.** Every event to it
-runs on the built-in companion, which routes it:
-```bash
-mash compose --host assistant --agents support,research \
-  --workflows research-brief
-```
-
 **Talk to the host or execute `/` commands using Mash repl.** Each message
 is an event in the REPL's session:
 ```bash
-mash repl --host assistant
+mash repl
 ```
 
 **Post an event from your application.** The first event creates the session
-and binds it to the host and policy; follow the answer on the event's stream:
+and binds it to the policy; follow the answer on the event's stream:
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/sessions/thread-1/events \
   -H "Content-Type: application/json" \
-  -d '{"event_id": "msg-1", "host_id": "assistant", "app_id": "my-app",
-       "policy_id": "dev", "message": "what changed in billing last week?"}'
+  -d '{"event_id": "msg-1", "app_id": "my-app", "policy_id": "dev",
+       "message": "what changed in billing last week?"}'
 
 curl -N http://127.0.0.1:8000/api/v1/sessions/thread-1/events/msg-1/stream
 ```
@@ -350,10 +343,9 @@ curl -N http://127.0.0.1:8000/api/v1/sessions/thread-1/events/msg-1/stream
 | **Event and session** | Every input to a host is an event in a session; a session's events run one at a time, each as one request on the companion |
 | **App** | The application posting events, named by the `app_id` every event carries; it scopes Cortex and conversation search |
 | **Policy** | A named, durable resource many sessions share; it owns the sandbox and the browser profile and sets whether agents get the sandbox, which sites they may open, and how long an interaction may wait |
-| **Host** | A composition over the pool (agents + workflows), defined in code or dynamically over the API; the built-in companion runs every event posted to it |
+| **Host** | The agents and workflows deployed together, and the unit of deploy; every event posted to it starts on the built-in companion, which routes it to one of them. Each agent runs as a subprocess of the host |
 | **AgentSpec** | Abstract contract defining one agent (id, tools, skills, LLM, config) |
-| **HostBuilder** | Fluent builder that composes agents, workflows, and hosts into a Pool |
-| **Pool** | The deployed pool of agents the API server runs; each agent runs as a subprocess of the host |
+| **HostBuilder** | Fluent builder that registers agents and workflows and builds a Host |
 | **Sandbox** | A container per policy where agents' code runs, holding that policy's workspaces and nothing else |
 | **Browser** | A Chromium per policy, in its own container, whose profile keeps the sites the user signed in to; agents that list sites with `browser_sites()` drive it on those sites |
 | **Cortex** | Opt-in per-app memory kept by the host and shared by every agent; each request reads its app's, the `cortex-build` workflow builds it on demand, and apps edit it over the API |
@@ -362,7 +354,7 @@ curl -N http://127.0.0.1:8000/api/v1/sessions/thread-1/events/msg-1/stream
 | **SkillRegistry** | Markdown instruction bundles loaded on demand via a meta-tool |
 | **LLMProvider** | Adapters for Anthropic, OpenAI, and Gemini |
 | **OSSCompatibleProvider** | Runs open-source models (Gemma, Qwen, DeepSeek) over any Chat Completions endpoint, self-hosted (vLLM, Ollama) or hosted (OpenRouter); chosen in `build_llm()` like any provider |
-| **Eval / Experiment** | A generated dataset and rubric bound to a host; an experiment runs the dataset against the host, snapshots its composition, and scores results with an LLM judge |
+| **Eval / Experiment** | A generated dataset and rubric for a host; an experiment runs the dataset against the host, snapshots its agents, and scores results with an LLM judge |
 
 ## Mushy / Thoughts
 
@@ -391,7 +383,7 @@ docker compose -f docker-compose.pilot.yml up -d --build
 curl -fsSL https://raw.githubusercontent.com/imsid/mashpy/main/install.sh | sh
 echo '{}' | mash policy put me --file - --api-base-url http://127.0.0.1:8000
 mash connect --api-base-url http://127.0.0.1:8000 --app-id pilot --policy-id me
-pilot repl --host guide
+pilot repl
 ```
 
 See [`src/pilot/README.md`](src/pilot/README.md) for the agents, the keys and

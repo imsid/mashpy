@@ -104,7 +104,6 @@ class AgentServerSubmitTests(unittest.TestCase):
         self.assertIsNone(submission["metadata"])
         self.assertIsNone(submission["request_id"])
         self.assertIsNone(submission["context"])
-        self.assertIsNone(submission["host_snapshot"])
         self.assertIsNone(submission["parent"])
 
     def test_forwards_the_app_policy_and_snapshot(self) -> None:
@@ -161,8 +160,7 @@ class AgentServerSubmitTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 202)
         self.assertEqual(self.runtime.submissions[0]["app_id"], "app-7")
 
-    def test_forwards_request_id_context_host_and_parent(self) -> None:
-        host = {"host_id": "assistant", "agents": ["agent-a"], "workflows": []}
+    def test_forwards_request_id_context_and_parent(self) -> None:
         parent = {
             "kind": "conversation",
             "request_id": "req_1",
@@ -177,7 +175,6 @@ class AgentServerSubmitTests(unittest.TestCase):
                 "session_id": "s-1",
                 "request_id": "req_1-route",
                 "context": "user is in Berlin",
-                "host": host,
                 "parent": parent,
             }
         )
@@ -186,7 +183,6 @@ class AgentServerSubmitTests(unittest.TestCase):
         [submission] = self.runtime.submissions
         self.assertEqual(submission["request_id"], "req_1-route")
         self.assertEqual(submission["context"], "user is in Berlin")
-        self.assertEqual(submission["host_snapshot"], host)
         self.assertEqual(submission["parent"], parent)
 
     def test_known_request_id_returns_200_without_submitting(self) -> None:
@@ -220,12 +216,10 @@ class AgentServerSubmitTests(unittest.TestCase):
         self.assertEqual(resp.json()["error"]["code"], "INVALID_PARENT")
         self.assertEqual(self.runtime.submissions, [])
 
-    def test_non_string_context_and_non_object_host_return_400(self) -> None:
-        for body in ({"context": 3}, {"host": ["assistant"]}):
-            with self.subTest(body=body):
-                resp = self._post({"message": "plan it", "session_id": "s-1", **body})
-                self.assertEqual(resp.status_code, 400)
-                self.assertEqual(resp.json()["error"]["code"], "INVALID_REQUEST")
+    def test_a_non_string_context_returns_400(self) -> None:
+        resp = self._post({"message": "plan it", "session_id": "s-1", "context": 3})
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["error"]["code"], "INVALID_REQUEST")
 
     def test_compact_runs_on_the_runtime(self) -> None:
         resp = self.client.post(

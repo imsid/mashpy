@@ -23,12 +23,12 @@ Read the change before designing anything around it.
   `src/pilot/catalog/` say which agents exist (the `pilot` guide and the
   `builder`, plus masher's eval agents and the changelog workflow's agent),
   which tools each one registers, and which models back them.
-  `GET /api/v1/agent`, `/api/v1/hosts` and `/api/v1/workflow` say what is
+  `GET /api/v1/agent`, `/api/v1/host` and `/api/v1/workflow` say what is
   actually deployed; the changelog workflow's id is `pilot-changelog`.
 - Messages reach a host only as events: `POST /api/v1/sessions/<session_id>/events`
-  with an `event_id`, `host_id`, `app_id`, `policy_id` and `message`. A
+  with an `event_id`, `app_id`, `policy_id` and `message`. A
   session runs one event at a time; the rest wait `queued`. Every event on
-  the `guide` host runs on the built-in `companion`, which classifies it with
+  pilot's host runs on the built-in `companion`, which classifies it with
   one structured output call and routes it to `pilot`, `builder` or the
   changelog workflow. A routed request runs in the event's session, reads the
   conversation's board (the session's `memory_turns`), and writes one entry.
@@ -142,7 +142,7 @@ only their token, so `.env` never reaches bash. `down -v` wipes the database;
 use it only when prior state is in the way, and say so, because it destroys
 every earlier run you might still want to inspect.
 
-The port opens before the pool is ready, and on a cold start the agent
+The port opens before the host is ready, and on a cold start the agent
 processes take a while to import the app, so wait on the API, not the
 container. Every `/api/v1` route needs the API key:
 
@@ -168,10 +168,10 @@ H=http://127.0.0.1:8000/api/v1
 # every response is wrapped in {"data": ...}; errors are {"error":{"code",...}}
 api() { curl -s -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' "$@"; }
 put_policy() { api -X PUT $H/policies/$1 -d '{"sandbox": true}'; }
-# post <policy> <session> <event> <message>: one event on the guide host
+# post <policy> <session> <event> <message>: one event on pilot's host
 post() {
   api -X POST $H/sessions/$2/events -d "$(python3 -c 'import json,sys
-print(json.dumps({"event_id": sys.argv[3], "host_id": "guide", "app_id": "app-test",
+print(json.dumps({"event_id": sys.argv[3], "app_id": "app-test",
                   "policy_id": sys.argv[1], "message": sys.argv[4]}))' "$1" "$2" "$3" "$4")"
 }
 # wait_event <session> <event>: until it is completed, failed or cancelled
@@ -199,7 +199,7 @@ api $H/agent/<agent>/request/<request_id>/status
 # is scriptable: each line is one message or command, run to its end before
 # the next is read. HOME is /tmp because the REPL keeps its history under
 # ~/.mash/history.
-printf '/agents\n/exit\n' | docker compose -f docker-compose.pilot.yml exec -T -w /tmp -e HOME=/tmp pilot pilot repl --host guide --app-id app-test --policy-id p-test --session-id <fresh>
+printf '/agents\n/exit\n' | docker compose -f docker-compose.pilot.yml exec -T -w /tmp -e HOME=/tmp pilot pilot repl --app-id app-test --policy-id p-test --session-id <fresh>
 
 # Sandboxes — list them, then inspect a policy's files the way the agent's
 # code sees them. docker exec copies the container's env (the sandbox token
@@ -374,7 +374,7 @@ q "select request_id,agent_id,status,started_by,parent_request_id,recoveries fro
 5. **REPL** (CLI): the queue keys need a terminal, so piped stdin cannot test
    them. Drive the REPL in a pty from the Mac with pexpect
    (`uv run --with pexpect python drive.py`), spawning
-   `docker compose -f docker-compose.pilot.yml exec -it -w /tmp -e HOME=/tmp pilot pilot repl --host guide --app-id app-queue --policy-id p-queue --session-id <fresh>`.
+   `docker compose -f docker-compose.pilot.yml exec -it -w /tmp -e HOME=/tmp pilot pilot repl --app-id app-queue --policy-id p-queue --session-id <fresh>`.
    Strip ANSI codes before matching. Check:
    - typing a message while `$SLEEP` runs prints `queued: <message>` under
      the live row, and its event row is `queued`;

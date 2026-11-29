@@ -71,6 +71,9 @@ class EventRecord:
 
 @dataclass(frozen=True)
 class SessionRecord:
+    """A session: its policy, which binds it, and ``host_id``, the host that
+    received its first event, a record only."""
+
     session_id: str
     host_id: str
     policy_id: str
@@ -82,7 +85,7 @@ class EventNotFoundError(LookupError):
 
 
 class SessionMismatchError(RuntimeError):
-    """The session is bound to another host or policy (``kind``)."""
+    """The session is bound to another policy (``kind``)."""
 
     def __init__(self, session_id: str, kind: str, bound: str) -> None:
         super().__init__(f"session '{session_id}' runs on {kind} '{bound}'")

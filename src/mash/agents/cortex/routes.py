@@ -1,6 +1,6 @@
 """The Cortex API: host routes for apps to inspect and change an app's Cortex.
 
-Mounted under the host's API prefix only when the pool enables Cortex. Entries
+Mounted under the host's API prefix only when the host enables Cortex. Entries
 an app creates or edits are pinned (``origin: app``): ``cortex-build`` reads
 them but never changes or deletes them. The profile is written only by builds.
 """
@@ -35,16 +35,16 @@ class UpdateEntryRequest(BaseModel):
     content: Optional[str] = Field(default=None, min_length=1, max_length=_CONTENT_MAX_CHARS)
 
 
-def cortex_context(pool: Any) -> CortexRuntimeContext:
+def cortex_context(host: Any) -> CortexRuntimeContext:
     """The context ``cortex-build`` uses, so the API and builds share one store."""
-    spec = pool.get_registered_agent_spec(CORTEX_AGENT_ID)
+    spec = host.get_registered_agent_spec(CORTEX_AGENT_ID)
     if spec is None:
-        raise RuntimeError("Cortex is not enabled for this pool")
+        raise RuntimeError("Cortex is not enabled for this host")
     return spec.runtime_context
 
 
 def _store(request: Request) -> CortexStore:
-    return cortex_context(state_from_request(request).pool).require_store()
+    return cortex_context(state_from_request(request).host).require_store()
 
 
 def _app_id(value: str) -> str:

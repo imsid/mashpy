@@ -16,7 +16,6 @@ from mash.agents.masher.workflows import (
 )
 from mash.evals.postgres.store import PostgresEvalStore
 from mash.evals.service import EvalService, diff_agent_specs
-from mash.runtime.host.types import Host
 from mash.workflows import CodeStep, StepContext
 
 _RUBRIC = {
@@ -143,19 +142,14 @@ class _FakeRuntimeStore:
         ]
 
 
-class _FakePool:
+class _FakeHost:
     runner_id = "runner-1"
+    host_id = "guide"
 
-    def get_host(self, host_id: str) -> Host:
-        if host_id != "guide":
-            raise ValueError(host_id)
-        return Host(host_id="guide", agents=("pilot",))
+    def members(self) -> dict[str, Any]:
+        return {"host_id": self.host_id, "agents": ["pilot"], "workflows": []}
 
-    def snapshot_for(self, host: Host) -> dict[str, Any]:
-        return {"host_id": host.host_id, "agents": list(host.agents), "workflows": []}
-
-    def snapshot_host_agent_specs(self, host_id: str) -> dict[str, Any]:
-        del host_id
+    def snapshot_agent_specs(self) -> dict[str, Any]:
         return {"pilot": {"model": "m1", "tools": ["t"]}}
 
     def get_runtime_store(self) -> _FakeRuntimeStore:
@@ -193,7 +187,7 @@ class RunExperimentWorkflowTests(unittest.TestCase):
             )
             context = MasherRuntimeContext(
                 eval_service=service,
-                pool=_FakePool(),
+                host=_FakeHost(),
             )
             workflow = build_run_experiment_workflow(context)
             self.assertEqual([step.kind for step in workflow.steps], ["code"] * 3)
@@ -239,7 +233,7 @@ class RunExperimentWorkflowTests(unittest.TestCase):
                 assert isinstance(second, CodeStep)
                 assert isinstance(third, CodeStep)
                 ref = await first.run(
-                    RunExperimentInput(eval_id=eval_.eval_id, host_id="guide"),
+                    RunExperimentInput(eval_id=eval_.eval_id),
                     StepContext(
                         run_id="workflow-run-1",
                         step_id="prepare-experiment",

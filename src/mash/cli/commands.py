@@ -26,7 +26,8 @@ class CLIContext:
     client: MashHostClient
     renderer: RichRenderer
     session_ids: Dict[str, str] = field(default_factory=dict)
-    host_id: str | None = None
+    # Requests go to the host, through its companion, rather than to one agent.
+    on_host: bool = False
     last_request_id: str | None = None
 
 # A handler is a plain function, which the REPL runs in a worker thread so a

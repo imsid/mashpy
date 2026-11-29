@@ -1,4 +1,4 @@
-"""Cortex: per-app memory managed by the host, shared by every agent in a pool."""
+"""Cortex: per-app memory managed by the host, shared by every agent on the host."""
 
 from .context import CortexRuntimeContext
 from .models import (

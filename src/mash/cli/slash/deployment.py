@@ -44,10 +44,10 @@ def register(shell) -> None:
 
     def agents_command(ctx, _args: list[str]) -> None:
         """The agents this REPL's requests can reach, as the companion sees them."""
-        if ctx.host_id:
-            members = _host_members(ctx.client.get_host(ctx.host_id))
+        if ctx.on_host:
+            members = _host_members(ctx.client.get_host())
             if not members:
-                ctx.renderer.warn(f"Host '{ctx.host_id}' has no agents.")
+                ctx.renderer.warn("The host has no agents.")
                 return
         else:
             agent = ctx.client.get_agent(ctx.agent_id).get("agent")
@@ -104,10 +104,13 @@ def register(shell) -> None:
         # Bare `/workflow` behaves like `/workflow list`.
         subcommand = args[0].strip().lower() if args else "list"
         if subcommand == "list":
-            workflows = ctx.client.list_workflows(host=ctx.host_id)
+            workflows = ctx.client.list_workflows()
+            if ctx.on_host:
+                members = _host_workflow_ids(ctx.client.get_host())
+                workflows = [w for w in workflows if str(w.get("workflow_id") or "") in members]
             if not workflows:
-                if ctx.host_id:
-                    ctx.renderer.warn(f"No workflows attached to host '{ctx.host_id}'.")
+                if ctx.on_host:
+                    ctx.renderer.warn("The host has no workflows.")
                 else:
                     ctx.renderer.warn("No workflows registered.")
                 return
@@ -193,12 +196,12 @@ def register(shell) -> None:
                     "Usage: /workflow run <workflow_id> [dedup_key] [--no-follow] [--input JSON_OBJECT]"
                 )
                 return
-            if ctx.host_id:
-                attached = _host_workflow_ids(ctx.client.get_host(ctx.host_id))
-                if workflow_id not in attached:
+            if ctx.on_host:
+                members = _host_workflow_ids(ctx.client.get_host())
+                if workflow_id not in members:
                     ctx.renderer.error(
-                        f"Workflow '{workflow_id}' is not attached to host "
-                        f"'{ctx.host_id}'. Use /workflow list to see attached workflows."
+                        f"Workflow '{workflow_id}' is not one of the host's workflows. "
+                        "Use /workflow list to see them."
                     )
                     return
             run = ctx.client.run_workflow(
@@ -259,12 +262,12 @@ def register(shell) -> None:
             if not workflow_id or not run_id:
                 ctx.renderer.error("Usage: /workflow status <workflow_id> <run_id>")
                 return
-            if ctx.host_id:
-                attached = _host_workflow_ids(ctx.client.get_host(ctx.host_id))
-                if workflow_id not in attached:
+            if ctx.on_host:
+                members = _host_workflow_ids(ctx.client.get_host())
+                if workflow_id not in members:
                     ctx.renderer.error(
-                        f"Workflow '{workflow_id}' is not attached to host "
-                        f"'{ctx.host_id}'. Use /workflow list to see attached workflows."
+                        f"Workflow '{workflow_id}' is not one of the host's workflows. "
+                        "Use /workflow list to see them."
                     )
                     return
             run = ctx.client.get_workflow_run(workflow_id, run_id)
@@ -305,12 +308,12 @@ def register(shell) -> None:
             if not workflow_id or not run_id:
                 ctx.renderer.error("Usage: /workflow resume <workflow_id> <run_id>")
                 return
-            if ctx.host_id:
-                attached = _host_workflow_ids(ctx.client.get_host(ctx.host_id))
-                if workflow_id not in attached:
+            if ctx.on_host:
+                members = _host_workflow_ids(ctx.client.get_host())
+                if workflow_id not in members:
                     ctx.renderer.error(
-                        f"Workflow '{workflow_id}' is not attached to host "
-                        f"'{ctx.host_id}'. Use /workflow list to see attached workflows."
+                        f"Workflow '{workflow_id}' is not one of the host's workflows. "
+                        "Use /workflow list to see them."
                     )
                     return
             run = ctx.client.resume_workflow_run(workflow_id, run_id)
@@ -423,9 +426,9 @@ def register(shell) -> None:
         ctx.renderer.error("Usage: /browser | /browser forget <site>")
 
     def _target_agents(ctx) -> set[str]:
-        if not ctx.host_id:
+        if not ctx.on_host:
             return {ctx.agent_id}
-        members = _host_members(ctx.client.get_host(ctx.host_id))
+        members = _host_members(ctx.client.get_host())
         return {str(member.get("agent_id") or "") for member in members}
 
     add(

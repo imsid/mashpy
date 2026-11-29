@@ -60,9 +60,9 @@ def api_client():
         if agent_id != "pilot":
             raise ValueError("Agent not found")
         return agent_id
-    pool = SimpleNamespace(get_runtime_store=lambda: store, require_agent=require_agent)
-    app = create_app(pool, config=MashHostConfig())
-    app.state.runtime_state = SimpleNamespace(pool=pool, api_key="secret")
+    host = SimpleNamespace(get_runtime_store=lambda: store, require_agent=require_agent)
+    app = create_app(host, config=MashHostConfig())
+    app.state.runtime_state = SimpleNamespace(host=host, api_key="secret")
     return TestClient(app), store
 
 

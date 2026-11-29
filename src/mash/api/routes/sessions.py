@@ -42,7 +42,7 @@ from .common import (
 )
 
 _NEW_EVENT_ONLY = (
-    "host_id", "app_id", "policy_id", "message", "context", "metadata", "structured_output",
+    "app_id", "policy_id", "message", "context", "metadata", "structured_output",
 )
 _ANSWER_KEYS = {"event_id", "interaction_id", "response"}
 EVENTS_DEFAULT_LIMIT = 100
@@ -54,7 +54,7 @@ def _invalid(message: str) -> APIError:
 
 
 def _service(request: Request) -> EventService:
-    service = state_from_request(request).pool.get_event_service()
+    service = state_from_request(request).host.get_event_service()
     if service is None:
         raise APIError(
             code="EVENTS_UNAVAILABLE", message="events are not available", status_code=503
@@ -101,9 +101,8 @@ def _limit(value: Optional[int]) -> int:
 
 
 def _new_event(body: dict[str, Any], event_id: str, request: Request) -> NewEvent:
-    for key in ("host_id", "message"):
-        if not isinstance(body.get(key), str) or not body[key].strip():
-            raise _invalid(f"{key} is required")
+    if not isinstance(body.get("message"), str) or not body["message"].strip():
+        raise _invalid("message is required")
     for key in ("app_id", "policy_id"):
         if key not in body:
             raise _invalid(f"{key} is required")
@@ -126,7 +125,6 @@ def _new_event(body: dict[str, Any], event_id: str, request: Request) -> NewEven
         raise _invalid(f"unknown fields: {', '.join(sorted(unknown))}")
     return NewEvent(
         event_id=event_id,
-        host_id=body["host_id"].strip(),
         app_id=require_app_id(body["app_id"]),
         policy_id=require_policy_id(body["policy_id"]),
         message=body["message"],
@@ -164,8 +162,6 @@ def build_sessions_router() -> APIRouter:
         new = _new_event(body, event_id, request)
         try:
             record, created = await service.post_event(resolved_session, new)
-        except ValueError as exc:
-            raise APIError(code="HOST_NOT_FOUND", message=str(exc), status_code=404) from exc
         except SessionMismatchError as exc:
             raise APIError(
                 code=f"SESSION_{exc.kind.upper()}_MISMATCH", message=str(exc), status_code=409
@@ -247,16 +243,15 @@ def build_sessions_router() -> APIRouter:
         )
         return success({"events": events})
 
-    @router.get("/hosts/{host_id}/events")
-    async def list_host_events(
+    @router.get("/events")
+    async def list_all_events(
         request: Request,
-        host_id: str,
         status: Optional[str] = Query(default=None),
         after_seq: int = Query(default=0, ge=0),
         limit: Optional[int] = Query(default=None),
     ) -> dict[str, Any]:
+        """Every session's events, in seq order."""
         events = await _service(request).list_events(
-            host_id=host_id.strip(),
             statuses=_statuses(status),
             after_seq=after_seq,
             limit=_limit(limit),
@@ -286,7 +281,7 @@ def build_sessions_router() -> APIRouter:
         """
         service = _service(request)
         state = state_from_request(request)
-        browsers = state.pool.get_browsers()
+        browsers = state.host.get_browsers()
         if browsers is None or not state.host_secret:
             raise APIError(
                 code="BROWSER_UNAVAILABLE", message="this host has no browsers", status_code=503

@@ -1,4 +1,4 @@
-"""Pool.cancel_with_children: an event cancel stops its request and the running children."""
+"""Host.cancel_with_children: an event cancel stops its request and the running children."""
 
 from __future__ import annotations
 
@@ -23,22 +23,23 @@ def _client():
     with tempfile.TemporaryDirectory() as tmp, patch.dict(
         os.environ, {"MASH_DATA_DIR": str(Path(tmp)), "MASH_DATABASE_URL": ""}
     ):
-        pool = (
+        host = (
             HostBuilder()
             .agent(build_spec(agent_id="primary"), metadata=metadata())
             .agent(build_spec(agent_id="research"), metadata=metadata())
-            .agent(build_spec(agent_id="solo"), metadata=metadata())
             .build()
         )
+        # Not a member, so it can be disabled.
+        host.register_agent(build_spec(agent_id="solo"), metadata=metadata())
         app = create_app(
-            pool, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
+            host, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
         )
         with TestClient(app) as client:
             yield client
 
 
 def _store(client: TestClient):
-    return client.app.state.runtime_state.pool.get_runtime_store()
+    return client.app.state.runtime_state.host.get_runtime_store()
 
 
 def _append(client: TestClient, request_id: str, agent_id: str, event_type: str, **payload):
@@ -84,8 +85,8 @@ def _seed_family(client: TestClient) -> None:
 
 
 def _cancel(client: TestClient, agent_id: str, request_id: str) -> dict:
-    pool = client.app.state.runtime_state.pool
-    return client.portal.call(pool.cancel_with_children, agent_id, request_id)
+    host = client.app.state.runtime_state.host
+    return client.portal.call(host.cancel_with_children, agent_id, request_id)
 
 
 def test_cancelling_a_parent_cancels_its_running_children() -> None:

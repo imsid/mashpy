@@ -7,9 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .client import AgentClient, AgentClientError, AgentClientLike
-    from .host import Pool, HostBuilder
+    from .host import Host, HostBuilder
     from .host.directory import AgentMetadata
-    from .host.types import Host
     from .server import AgentServer
     from .service import AgentRuntime
     from .spec import AgentSpec
@@ -21,7 +20,6 @@ __all__ = [
     "AgentClient",
     "AgentClientError",
     "AgentClientLike",
-    "Pool",
     "Host",
     "HostBuilder",
     "AgentMetadata",
@@ -34,8 +32,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "AgentClient": (".client", "AgentClient"),
     "AgentClientError": (".client", "AgentClientError"),
     "AgentClientLike": (".client", "AgentClientLike"),
-    "Pool": (".host", "Pool"),
-    "Host": (".host.types", "Host"),
+    "Host": (".host", "Host"),
     "HostBuilder": (".host", "HostBuilder"),
     "AgentMetadata": (".host.directory", "AgentMetadata"),
 }

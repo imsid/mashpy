@@ -10,7 +10,7 @@ from unittest.mock import patch
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
-    from mash.runtime.host.host import Pool
+    from mash.runtime.host.host import Host
 
 from mash.testing.runtime_fixtures import build_spec
 from mash.workflows import (
@@ -100,7 +100,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         registry = WorkflowRegistry()
         registry.register(workflow)
         return WorkflowService(
-            registry, cast("Pool", _FakeHost(registry, store)), runner_id="runner-1"
+            registry, cast("Host", _FakeHost(registry, store)), runner_id="runner-1"
         )
 
     def _stored_service(self, workflow: WorkflowSpec) -> tuple[WorkflowService, Any]:

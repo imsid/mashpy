@@ -13,27 +13,27 @@ from .store import CortexStore
 
 @dataclass
 class CortexRuntimeContext:
-    """The pool, settings and store the cortex-build steps close over.
+    """The host, settings and store the cortex-build steps close over.
 
-    The pool is bound at ``HostBuilder.build()``; the store opens on first use,
+    The host is bound at ``HostBuilder.build()``; the store opens on first use,
     on the host, where workflow code steps run.
     """
 
     settings: CortexSettings
-    pool: Any = None
+    host: Any = None
     store: CortexStore | None = None
 
-    def bind_pool(self, pool: Any) -> None:
-        self.pool = pool
+    def bind_host(self, host: Any) -> None:
+        self.host = host
 
-    def require_pool(self) -> Any:
-        if self.pool is None:
-            raise RuntimeError("Cortex workflow pool is not bound")
-        return self.pool
+    def require_host(self) -> Any:
+        if self.host is None:
+            raise RuntimeError("Cortex workflow host is not bound")
+        return self.host
 
     def require_store(self) -> CortexStore:
         if self.store is None:
-            database_url = self.require_pool().runtime_database_url or resolve_database_url()
+            database_url = self.require_host().runtime_database_url or resolve_database_url()
             if not database_url:
                 raise RuntimeError("MASH_DATABASE_URL is required for Cortex")
             self.store = CortexStore(database_url)

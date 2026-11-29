@@ -16,17 +16,17 @@ This guide covers the boundary where applications meet a deployment: an HTTP API
 
 The API is REST plus SSE, composed in `src/mash/api`. Three conventions apply across all of it.
 
-**Envelopes.** Success responses arrive as `{"data": ...}`. Errors arrive as `{"error": {"code": ..., "message": ..., "details": ...}}` with stable codes (`AGENT_NOT_FOUND`, `HOST_NOT_FOUND`, `REQUEST_NOT_FOUND`), so client code matches on the code rather than the message.
+**Envelopes.** Success responses arrive as `{"data": ...}`. Errors arrive as `{"error": {"code": ..., "message": ..., "details": ...}}` with stable codes (`AGENT_NOT_FOUND`, `EVENT_NOT_FOUND`, `REQUEST_NOT_FOUND`), so client code matches on the code rather than the message.
 
 **Auth.** With no API key configured, routes are open, which suits local development, and the host binds only a loopback address: `mash host serve --host 0.0.0.0` without a key refuses to start. With `MASH_API_KEY` set, every `/api/v1/*` route requires `Authorization: Bearer <key>` or `X-API-Key: <key>`. The admin dashboard asks for the key once per browser session and keeps it in a `mash_api_key` cookie that only the API routes see.
 
-**Discovery.** `GET /` returns service discovery info, `/api/v1/openapi.json` is the generated schema, and `/api/v1/docs` serves Swagger UI. Both need the API key, like the rest of `/api/v1`. `GET /api/v1/health` reports the deployment shape, the agent list and the hosts, and doubles as the liveness and readiness probe in [deployment](how-to-deploy.md).
+**Discovery.** `GET /` returns service discovery info, `/api/v1/openapi.json` is the generated schema, and `/api/v1/docs` serves Swagger UI. Both need the API key, like the rest of `/api/v1`. `GET /api/v1/health` reports the deployment shape, the agent list and the host's members, and doubles as the liveness and readiness probe in [deployment](how-to-deploy.md).
 
 ## The endpoint groups
 
 Each group of endpoints projects one subsystem from the [architecture series](architecture-overview.md).
 
-**Agents.** `GET /agent` lists every agent in the pool with their metadata. `GET /agent/{agent_id}` returns one agent's detail.
+**Agents.** `GET /agent` lists every agent on the host with its metadata. `GET /agent/{agent_id}` returns one agent's detail.
 
 **Policies.** `PUT /policies/{policy_id}` creates or replaces a policy: whether agents get the sandbox, which browser sites they may open, and how long an interaction may wait. `GET` reads it and `DELETE` removes it with its sandbox and browser. Every event names one.
 
@@ -34,26 +34,18 @@ Each group of endpoints projects one subsystem from the [architecture series](ar
 
 | Method | Path (under `/api/v1`) | Purpose |
 |---|---|---|
-| POST | `/sessions/{session_id}/events` | post a new event (`event_id`, `host_id`, `app_id`, `policy_id`, `message`, and optional `context`, `metadata` and `structured_output`); returns `request_id`. With `interaction_id` and `response`, it answers the event's open interaction instead |
+| POST | `/sessions/{session_id}/events` | post a new event (`event_id`, `app_id`, `policy_id`, `message`, and optional `context`, `metadata` and `structured_output`); returns `request_id`. With `interaction_id` and `response`, it answers the event's open interaction instead |
 | GET | `/sessions/{session_id}/events/{event_id}/stream` | SSE stream of the event's request, a replay of persisted events; `?after=` resumes from a frame id |
 | GET | `/sessions/{session_id}/events/{event_id}` | the event's status, open interactions, and its response or error |
 | GET | `/sessions/{session_id}/events` | the session's ledger in arrival order |
-| GET | `/hosts/{host_id}/events` | the same across every session on the host |
+| GET | `/events` | the same across every session |
 | POST | `/sessions/{session_id}/events/{event_id}/cancel` | cancel a queued event, or a running one's request and the request it routed to |
 
 Events in a session run one at a time, in arrival order, each as one request on the host's built-in companion, which routes it among the host's agents and workflows. Posting an `event_id` the session already has returns the existing row, so a retried POST runs once.
 
 **Requests.** Requests start only from a session's queue, and their routes read: `GET /agent/{agent_id}/request/{request_id}/events` streams any request, the one the companion routed included, `.../status` reports its recorded status, and `GET /agent/{agent_id}/sessions/{session_id}/requests` lists a session's requests.
 
-**Hosts.** Host compositions are managed through their own group:
-
-| Method | Path (under `/api/v1`) | Purpose |
-|---|---|---|
-| PUT | `/hosts/{host_id}` | define or replace a host composition (idempotent) |
-| GET | `/hosts` | list all defined hosts |
-| GET | `/hosts/{host_id}` | get one host with its agents and workflows |
-
-A request snapshots the host composition when its event starts, so redefining a host never affects running requests.
+**Host.** `GET /host` returns the host's id and the agents, with their metadata, and workflows the companion routes to. `GET /host/snapshot` adds each agent's spec state, which is what an eval experiment records when it starts. The deploy defines the host, so no route changes it.
 
 **Sessions.** The [board](shared-board.md), read over HTTP: `GET .../sessions` and `.../sessions/{session_id}` for listings, `.../history` for turns, `.../signals` for per-turn signal payloads with their definitions, and `POST .../compact` to trigger compaction manually. A reasoning endpoint (`GET .../session/{session_id}/trace/{trace_id}/reasoning`) returns the compact step-by-step trace for one turn.
 
@@ -82,15 +74,15 @@ The `mash` CLI is built entirely on this client. Nothing in it has a private pat
 
 ## The mash command
 
-`mash connect` validates a connection against `GET /health` and persists it: base URL, API key, the app events act for (`--app-id`) and the policy they run under (`--policy-id`), with targeting left to the per-command `--host` flag. Later commands resolve their connection from flags first, then environment (`MASH_API_BASE_URL`, `MASH_API_KEY`), then that saved config. `mash compose --host <id> --agents a,b` (with optional `--workflows`) defines the composition on the deployment with an idempotent `PUT` and pins it as the target. `mash policy put|get|rm <id>` manages policies. With a connection in place, one-shot commands cover quick checks: `mash status`, `mash browse`, `mash agents`, `mash workflows`, `mash hosts`, `mash sessions`, and `mash history --session-id ...`. `mash run <message>` posts one event and prints its answer.
+`mash connect` validates a connection against `GET /health` and persists it: base URL, API key, the app events act for (`--app-id`) and the policy they run under (`--policy-id`), Later commands resolve their connection from flags first, then environment (`MASH_API_BASE_URL`, `MASH_API_KEY`), then that saved config. `mash policy put|get|rm <id>` manages policies. With a connection in place, one-shot commands cover quick checks: `mash status`, `mash browse`, `mash agents`, `mash workflows`, `mash sessions`, and `mash history --session-id ...`. `mash run <message>` posts one event and prints its answer.
 
-`mash browse` shows the full pool in one view: agents, workflows, and defined hosts. `mash agents`, `mash workflows`, and `mash hosts` list each separately.
+`mash browse` shows the agents and workflows the companion routes to. `mash agents` lists every agent on the host, built-in ones included, and `mash workflows` every workflow.
 
-`mash host serve` is the other side of the boundary: it loads `build_pool()` from `--host-app` (or `MASH_HOST_APP`) and runs the API server, with flags for bind host, port, API key, CORS origins, and disabling observability.
+`mash host serve` is the other side of the boundary: it loads `build_host()` from `--host-app` (or `MASH_HOST_APP`) and runs the API server, with flags for bind host, port, API key, CORS origins, and disabling observability.
 
 ## The REPL
 
-`mash repl` opens the interactive shell on one host. Plain input becomes an event in the REPL's session, posted and then streamed; lines starting with `/` are commands that run locally:
+`mash repl` opens the interactive shell on the host. Plain input becomes an event in the REPL's session, posted and then streamed; lines starting with `/` are commands that run locally:
 
 | Command | What it does |
 |---|---|

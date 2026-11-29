@@ -9,7 +9,7 @@
 #
 # What this starts:
 #   db    — Postgres 17, published on 127.0.0.1:5433
-#   pilot — the Mash host running pilot.spec:build_pool, on 127.0.0.1:8000. Its
+#   pilot — the Mash host running pilot.spec:build_host, on 127.0.0.1:8000. Its
 #           agents run as processes inside it. Through the Docker socket it
 #           starts one sandbox per user (mash-sandbox-<key>), where the
 #           agents' code runs; see `mash sandbox ls`. Links to files and
@@ -34,7 +34,7 @@
 #
 # Once healthy, use the pilot CLI:
 #   pilot browse
-#   pilot repl --host guide
+#   pilot repl
 
 services:
   db:

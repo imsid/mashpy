@@ -12,10 +12,10 @@
   eval workflows, registered by `HostBuilder.enable_evals()`. See
   [`masher/README.md`](masher/README.md).
 
-- `companion`: the built-in router `CompanionSpec`, registered by every
-  pool. Every event posted to a host starts on it. It runs no agent loop: its
+- `companion`: the built-in router `CompanionSpec`, registered on every
+  host. Every event posted to a host starts on it. It runs no agent loop: its
   request classifies the message with one structured output call over an enum
-  of the host's agent ids, workflow ids, `about` and `unclear`
+  of the host's member agent ids, member workflow ids, `about` and `unclear`
   (`classifier.py` holds the prompts, schemas and the text it answers with),
   then starts the chosen agent's request in the conversation's session, runs
   the chosen workflow, answers `about` from the host's descriptions or asks

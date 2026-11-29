@@ -45,11 +45,11 @@ class _Curator:
         self.output = output
         self.requests: list[dict[str, Any]] = []
 
-    async def post(self, pool: Any, **kwargs: Any) -> str:
+    async def post(self, host: Any, **kwargs: Any) -> str:
         self.requests.append(kwargs)
         return f"req-{kwargs['workflow_run_id']}-{kwargs['task_id']}"
 
-    async def collect(self, pool: Any, agent_id: str, request_id: str) -> dict[str, Any]:
+    async def collect(self, host: Any, agent_id: str, request_id: str) -> dict[str, Any]:
         return {"response": {"text": "", "structured_output": self.output}}
 
 
@@ -59,14 +59,14 @@ class _CortexBuildFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.runtime_store, self.memory_store = build_test_stores()
         self.store = CortexStore(TEST_URL)
-        pool = SimpleNamespace(
+        host = SimpleNamespace(
             runner_id="runner-1",
             runtime_database_url=TEST_URL,
             get_memory_store=lambda agent_id: self.memory_store,
             get_runtime_store=lambda: self.runtime_store,
         )
         self.context = CortexRuntimeContext(
-            settings=CortexSettings(profile_max_chars=50), pool=pool, store=self.store
+            settings=CortexSettings(profile_max_chars=50), host=host, store=self.store
         )
         self.workflow = build_cortex_build_workflow(self.context)
         self.curator = _Curator({"profile": "", "upserts": [], "deletes": []})
@@ -322,7 +322,7 @@ class CortexBuildEngineTests(_CortexBuildFixture):
         )
         output = await FORWARD_PIPELINE_STRATEGY.run(
             WorkflowExecutionContext(
-                pool=self.engine_host,  # type: ignore[arg-type]
+                host=self.engine_host,  # type: ignore[arg-type]
                 workflow=self.workflow,
                 run_id=run_id,
                 workflow_input={},
@@ -354,13 +354,13 @@ class CortexBuildSpecTests(unittest.TestCase):
 
         self.assertIn(CORTEX_AGENT_ID, enabled.list_agents())
         self.assertNotIn(CORTEX_AGENT_ID, disabled.list_agents())
-        def workflow_ids(pool):
-            return {w.workflow_id for w in pool.get_workflow_registry().list()}
+        def workflow_ids(host):
+            return {w.workflow_id for w in host.get_workflow_registry().list()}
 
         self.assertIn(CORTEX_BUILD_WORKFLOW_ID, workflow_ids(enabled))
         self.assertNotIn(CORTEX_BUILD_WORKFLOW_ID, workflow_ids(disabled))
         spec = enabled.get_registered_agent_spec(CORTEX_AGENT_ID)
-        self.assertIs(spec.runtime_context.pool, enabled)
+        self.assertIs(spec.runtime_context.host, enabled)
 
 
 def _postgres_url() -> str:

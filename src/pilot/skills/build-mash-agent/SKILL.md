@@ -46,7 +46,7 @@ Create this file structure:
 ```
 {project_name}/
   __init__.py
-  spec.py          # AgentSpec subclass(es) + build_pool()
+  spec.py          # AgentSpec subclass(es) + build_host()
   tools.py         # Custom tool implementations (if any)
 ```
 
@@ -55,7 +55,7 @@ Create this file structure:
 Every Mash agent implements `AgentSpec`. Here is the minimal scaffold:
 
 ```python
-from mash import AgentMetadata, AgentSpec, Host, HostBuilder
+from mash import AgentMetadata, AgentSpec, HostBuilder
 from mash.core.config import AgentConfig
 from mash.core.llm import AnthropicProvider
 from mash.skills import SkillRegistry
@@ -84,7 +84,7 @@ class AssistantAgent(AgentSpec):
         )
 
 
-def build_pool():
+def build_host():
     return (
         HostBuilder()
         .agent(
@@ -96,15 +96,12 @@ def build_pool():
                 usage_guidance="Default agent for user requests.",
             ),
         )
-        # Messages reach agents through a host; this one holds the one agent.
-        .host(Host(host_id="assistant", agents=("assistant",)))
         .build()
     )
 ```
 
-`AgentMetadata` is required for every pooled agent — registration rejects an
-agent without it. It is the self-description the companion routes host
-requests by, so write it like routing documentation, not marketing copy.
+`AgentMetadata` is required for every agent; registration rejects an agent
+without it. It is the self-description the companion routes messages by, so write it like routing documentation, not marketing copy.
 
 ### tools.py — Custom Tools
 
@@ -336,15 +333,15 @@ class MyAgent(AgentSpec):
 
 ```bash
 # Start the host server
-mash host serve --host-app {project_name}.spec:build_pool --port 8000
+mash host serve --host-app {project_name}.spec:build_host --port 8000
 
 # Create a policy, then save the connection with the app and policy every
 # message runs under (connect validates the URL and key against /health)
 echo '{"sandbox": true}' | mash policy put dev --file - --api-base-url http://127.0.0.1:8000 --api-key secret
 mash connect --api-base-url http://127.0.0.1:8000 --api-key secret --app-id my-app --policy-id dev
 
-# Talk to the agent through its host (build_pool defines one with only this agent)
-mash repl --host assistant
+# Talk to the agent through its host, whose only agent it is
+mash repl
 ```
 
 Or run programmatically:
@@ -353,13 +350,12 @@ Or run programmatically:
 from mash.api import run_host, MashHostConfig
 
 run_host(
-    build_pool(),
+    build_host(),
     config=MashHostConfig(bind_host="0.0.0.0", bind_port=8000, api_key="secret"),
 )
 ```
 
-For composing several agents into a host and driving it from `mash compose` /
-`mash repl`, load the `build-mash-host` skill. For a complete guide on
+For putting several agents on one host, load the `build-mash-host` skill. For a complete guide on
 building your own CLI for a Mash deployment, read
 `docs/posts/building-agent-clis.md`.
 
@@ -398,7 +394,7 @@ Give an event a JSON schema in `structured_output`; the event's
 
 ```json
 {
-  "event_id": "e-1", "host_id": "assistant", "app_id": "my-app", "policy_id": "dev",
+  "event_id": "e-1", "app_id": "my-app", "policy_id": "dev",
   "message": "Analyze this data",
   "structured_output": {
     "type": "object",

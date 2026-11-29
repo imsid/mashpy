@@ -61,14 +61,15 @@ CHANGELOG = WorkflowSpec(
 )
 ```
 
-Register with `HostBuilder().workflow(CHANGELOG)`. Agent-step agents are
-auto-registered from their `agent_spec`.
+Register with `HostBuilder().workflow(CHANGELOG)`. The workflow becomes one of
+the host's members, so the companion can route a message to it. Agent-step
+agents are auto-registered from their `agent_spec`.
 
-A pool built from workflows alone is a supported deploy shape:
+A host built from workflows alone is a supported deploy shape:
 `HostBuilder().workflow(spec).build()` with zero `.agent()` calls serves only
 workflow runs. A `WorkflowSpec` of pure `CodeStep`s references no agents;
-`AgentStep`s still require their `agent_id` to resolve in the pool. Hosts are
-unrelated to this shape — workflow run endpoints are pool-level.
+`AgentStep`s still require their `agent_id` to resolve on the host. The run
+endpoints take any registered workflow, member or not.
 
 ## Idempotency
 
@@ -132,9 +133,9 @@ and its stored output feeds the next step.
 
 - On start, after the API server has bound what code steps use, the host
   continues the runs under its runner id that are `queued` or `running`
-  (`Pool.recover_workflow_runs()`). A run continued 10 times without finishing
-  fails. Deployments that share a database give each pool its own runner id
-  (`MASH_RUNNER_ID`).
+  (`Host.recover_workflow_runs()`). A run continued 10 times without finishing
+  fails. The runner id (`MASH_RUNNER_ID`, default `default`) must stay the
+  same across restarts.
 - `resume_run(run_id)` puts a failed or cancelled run back in the queue under
   the same `run_id`; it reruns from the first step that did not complete.
   An agent step submits under a request id fixed by run, step and attempt, so
@@ -168,7 +169,7 @@ Three tables (in the shared schema baseline `001_baseline.sql`, with
   `(run_id, step_id, attempt, event_type)`. This is what makes **code** steps
   observable, since they emit no agent runtime events.
 
-`WorkflowStore` ([`store.py`](./store.py)) is opened and shared by `Pool`.
+`WorkflowStore` ([`store.py`](./store.py)) is opened and shared by `Host`.
 
 A run that finishes takes a `finished_seq` (`010_otel_export.sql`), and the
 host's OTLP exporter, when one is configured, exports runs in that order: a

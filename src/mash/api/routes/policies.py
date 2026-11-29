@@ -20,7 +20,7 @@ def _policy_id(value: str) -> str:
 
 
 def _store(request: Request) -> PolicyStore:
-    store = state_from_request(request).pool.get_policy_store()
+    store = state_from_request(request).host.get_policy_store()
     if store is None:
         raise APIError(
             code="POLICY_STORE_UNAVAILABLE",
@@ -59,8 +59,8 @@ def build_policies_router() -> APIRouter:
         Sessions and their ledgers stay.
         """
         resolved = _policy_id(policy_id)
-        pool = state_from_request(request).pool
-        events = pool.get_event_service()
+        host = state_from_request(request).host
+        events = host.get_event_service()
         if events is None:
             raise APIError(
                 code="POLICY_STORE_UNAVAILABLE",
@@ -69,7 +69,7 @@ def build_policies_router() -> APIRouter:
             )
 
         async def remove() -> None:
-            sandboxes, browsers = pool.get_sandboxes(), pool.get_browsers()
+            sandboxes, browsers = host.get_sandboxes(), host.get_browsers()
             if sandboxes is not None:
                 await sandboxes.delete(resolved)
             if browsers is not None:

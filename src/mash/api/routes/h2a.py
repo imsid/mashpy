@@ -5,11 +5,11 @@ these routes, never directly, and starts and reads the workflow runs it routes
 to. They speak H2A as ``AgentServer`` does (no ``{data}`` envelope), so the
 companion uses a plain ``AgentClient`` pointed at ``{host}/h2a``. Each call
 authenticates with the caller's agent token; the host checks it against the
-request's ``parent`` and the host snapshot stored with the parent request, not
-the caller's body: a routed request runs only on one of the host's agents, in
-the companion's session, under the parent request's app and policy, and a
-workflow runs only when the host lists it. So a caller can neither widen its
-host nor name another app or policy.
+request's ``parent`` as stored and against its own members, not the caller's
+body: a routed request runs only on one of the host's member agents, in the
+companion's session, under the parent request's app and policy, and a
+workflow runs only when it is one of the host's members. So a caller can
+neither reach past the host's members nor name another app or policy.
 """
 
 from __future__ import annotations
@@ -62,12 +62,6 @@ async def _stored_metadata(store, request_id: str) -> dict:
     return dict((accepted.payload or {}).get("request_metadata") or {})
 
 
-async def _stored_host(store, request_id: str) -> dict | None:
-    """The host snapshot stored with a request's accepted event, or None."""
-    host = (await _stored_metadata(store, request_id)).get("host")
-    return dict(host) if isinstance(host, dict) else None
-
-
 def build_h2a_router() -> APIRouter:
     router = APIRouter(prefix="/h2a")
 
@@ -76,7 +70,7 @@ def build_h2a_router() -> APIRouter:
         if not state.host_secret:
             return h2a_error(503, "H2A_UNAVAILABLE", "host secret is not configured")
         caller = agent_for_token(
-            state.host_secret, bearer_token(request), state.pool.list_agents()
+            state.host_secret, bearer_token(request), state.host.list_agents()
         )
         if caller is None:
             return h2a_error(401, "UNAUTHORIZED", "Missing or invalid agent token")
@@ -109,7 +103,7 @@ def build_h2a_router() -> APIRouter:
             )
 
         state = state_from_request(request)
-        store = state.pool.get_runtime_store()
+        store = state.host.get_runtime_store()
         if store is None:
             return h2a_error(503, "H2A_UNAVAILABLE", "runtime store is not available")
         parent_request_id = str(parent.get("request_id"))
@@ -120,15 +114,11 @@ def build_h2a_router() -> APIRouter:
             return h2a_error(
                 403, "FORBIDDEN", f"parent request does not belong to agent '{caller}'"
             )
-        # The composition the parent was submitted with, as stored; the body's
-        # "host" is the caller's copy and is not trusted.
-        stored = await _stored_metadata(store, parent_request_id)
-        host = stored.get("host") if isinstance(stored.get("host"), dict) else None
-        agents = host.get("agents") if host is not None else None
-        if not isinstance(agents, list) or agent_id not in agents:
+        if agent_id not in state.host.member_agent_ids():
             return h2a_error(
-                403, "FORBIDDEN", f"agent '{agent_id}' is not in the request's host"
+                403, "FORBIDDEN", f"agent '{agent_id}' is not one of the host's agents"
             )
+        stored = await _stored_metadata(store, parent_request_id)
         if identity.app_id is None or identity.policy_id is None or identity.policy is None:
             return h2a_error(400, "INVALID_PARENT", "parent request has no app or policy")
         for key in ("app_id", "policy_id", "policy"):
@@ -166,7 +156,7 @@ def build_h2a_router() -> APIRouter:
             parent["event_session_id"] = event_session_id
 
         try:
-            client = state.pool.get_client(agent_id)
+            client = state.host.get_client(agent_id)
         except AgentDisabledError as exc:
             return h2a_error(409, "AGENT_DISABLED", str(exc))
         except ValueError as exc:
@@ -179,7 +169,6 @@ def build_h2a_router() -> APIRouter:
                 metadata=body.get("metadata"),
                 request_id=request_id,
                 context=body.get("context"),
-                host=host,
                 parent=parent,
                 app_id=identity.app_id,
                 policy_id=identity.policy_id,
@@ -210,7 +199,7 @@ def build_h2a_router() -> APIRouter:
             return caller
         if not isinstance(parent_request_id, str) or not parent_request_id.strip():
             return h2a_error(400, "INVALID_PARENT", "parent request_id is required")
-        store = state_from_request(request).pool.get_runtime_store()
+        store = state_from_request(request).host.get_runtime_store()
         if store is None:
             return h2a_error(503, "H2A_UNAVAILABLE", "runtime store is not available")
         identity = await store.get_request_identity(parent_request_id)
@@ -235,13 +224,10 @@ def build_h2a_router() -> APIRouter:
         owned = await _own_parent(request, parent_request_id)
         if isinstance(owned, JSONResponse):
             return owned
-        _, store, identity = owned
-        # The workflows the parent was submitted with, as stored.
-        host = await _stored_host(store, parent_request_id)
-        workflows = host.get("workflows") if host is not None else None
-        if not isinstance(workflows, list) or workflow_id not in workflows:
+        _, _, identity = owned
+        if workflow_id not in state_from_request(request).host.member_workflow_ids():
             return h2a_error(
-                403, "FORBIDDEN", f"workflow '{workflow_id}' is not in the request's host"
+                403, "FORBIDDEN", f"workflow '{workflow_id}' is not one of the host's workflows"
             )
         workflow_input = body.get("input")
         if workflow_input is None:
@@ -258,7 +244,7 @@ def build_h2a_router() -> APIRouter:
             return h2a_error(
                 400, "INVALID_REQUEST", "dedup_key must begin with the parent request id"
             )
-        service = state_from_request(request).pool.get_workflow_service()
+        service = state_from_request(request).host.get_workflow_service()
         try:
             run = await service.run_workflow(
                 workflow_id,
@@ -294,7 +280,7 @@ def build_h2a_router() -> APIRouter:
         if isinstance(owned, JSONResponse):
             return owned
         _, _, identity = owned
-        service = state_from_request(request).pool.get_workflow_service()
+        service = state_from_request(request).host.get_workflow_service()
         try:
             run = await service.get_run(workflow_id, run_id)
         except (WorkflowNotFoundError, ValueError):

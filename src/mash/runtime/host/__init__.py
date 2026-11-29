@@ -1,4 +1,4 @@
-"""Pool and host composition exports.
+"""Host exports.
 
 Lazy exports: submodules here import back into ``mash.runtime.service`` and
 ``mash.runtime.factory``, which themselves import ``host.directory``. Keeping
@@ -12,15 +12,13 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .builder import HostBuilder
-    from .host import AgentDisabledError, AgentInUseError, Pool
+    from .host import AgentDisabledError, AgentInUseError, Host
     from .directory import AgentMetadata
-    from .types import Host
 
 __all__ = [
     "AgentDisabledError",
     "AgentInUseError",
     "AgentMetadata",
-    "Pool",
     "Host",
     "HostBuilder",
 ]
@@ -29,8 +27,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "AgentDisabledError": (".host", "AgentDisabledError"),
     "AgentInUseError": (".host", "AgentInUseError"),
     "AgentMetadata": (".directory", "AgentMetadata"),
-    "Pool": (".host", "Pool"),
-    "Host": (".types", "Host"),
+    "Host": (".host", "Host"),
     "HostBuilder": (".builder", "HostBuilder"),
 }
 

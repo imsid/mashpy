@@ -1,4 +1,4 @@
-export function buildAgentUsage(hosts = [], workflows = []) {
+export function buildAgentUsage(host = null, workflows = []) {
   const usage = new Map();
   const add = (agentId, entry) => {
     if (!agentId) return;
@@ -7,11 +7,12 @@ export function buildAgentUsage(hosts = [], workflows = []) {
     usage.set(agentId, entries);
   };
 
-  for (const host of hosts) {
-    // The companion routes every host's requests to the host's agents.
-    add('companion', { type: 'host', id: host.host_id, role: 'router' });
-    for (const agentId of host.agents || []) {
-      add(agentId, { type: 'host', id: host.host_id, role: 'agent' });
+  if (host) {
+    // The companion routes every event to one of the host's member agents.
+    add('companion', { type: 'host', id: 'host', role: 'router' });
+    for (const member of host.agents || []) {
+      const agentId = typeof member === 'string' ? member : member.agent_id;
+      add(agentId, { type: 'host', id: 'companion', role: 'routes here' });
     }
   }
 

@@ -9,15 +9,15 @@ tags:
 
 # Synthetic Evals
 
-Before an agent sees any real traffic, there are no traces to learn from. A developer who has just defined a host composition has declared what the agent is supposed to do (its capabilities, its tools, the agents in its host) but has no empirical signal on whether it actually does those things well. This is the cold-start problem: you want to evaluate your agent before rolling it out, and you have nothing to evaluate against.
+Before an agent sees any real traffic, there are no traces to learn from. A developer who has just built a host has declared what the agent is supposed to do (its capabilities, its tools, the agents in its host) but has no empirical signal on whether it actually does those things well. This is the cold-start problem: you want to evaluate your agent before rolling it out, and you have nothing to evaluate against.
 
-Synthetic evals address this directly. Given a host composition and some developer guidance, the system generates a representative dataset of test cases and a scoring rubric derived from the host's declared capabilities. The developer can then run that dataset through the host at any point and get scored results, before the first user ever sends a message.
+Synthetic evals address this directly. Given a host and some developer guidance, the system generates a representative dataset of test cases and a scoring rubric derived from the host's declared capabilities. The developer can then run that dataset through the host at any point and get scored results, before the first user ever sends a message.
 
 Synthetic evals are also useful beyond cold start. As a host evolves, there will always be scenarios it has not yet encountered in production. A synthetic dataset can be deliberately seeded to cover edge cases, capability boundaries, and multi-agent paths that organic traffic may take weeks to surface.
 
 This is not a substitute for evaluating against live traces, which carry their own value: real distribution, real user intent, real failure modes. Synthetic and live evals are complementary; this post covers the synthetic side.
 
-The system lives entirely inside Mash, opt-in per pool with `HostBuilder.enable_evals()`. Generation runs as a masher workflow; scoring runs as a durable workflow that uses masher only as an LLM judge. Evals persist to a dedicated Postgres store that ships with Mash. No external eval infrastructure is required.
+The system lives entirely inside Mash, opt-in per host with `HostBuilder.enable_evals()`. Generation runs as a masher workflow; scoring runs as a durable workflow that uses masher only as an LLM judge. Evals persist to a dedicated Postgres store that ships with Mash. No external eval infrastructure is required.
 
 ---
 
@@ -25,7 +25,7 @@ The system lives entirely inside Mash, opt-in per pool with `HostBuilder.enable_
 
 ### Host
 
-A host is a named composition of agents and workflows. It is the unit of deployment and the unit of evaluation. When a user request arrives, the built-in companion classifies it and routes it to one of the host's agents or workflows.
+A host is the agents and workflows deployed together. It is the unit of deployment and the unit of evaluation. When a user request arrives, the built-in companion classifies it and routes it to one of the host's agents or workflows.
 
 ```
 Host: travel-assistant
@@ -34,7 +34,7 @@ Host: travel-assistant
 
 ### AgentSpec
 
-An AgentSpec is the implementation of one agent: its system prompt, tools, skills, and LLM model. AgentSpecs evolve: developers change system prompts, add or remove tools, swap models. The host composition can evolve too: an agent gets added, another gets retired. Each experiment records the state of both at the moment it ran.
+An AgentSpec is the implementation of one agent: its system prompt, tools, skills, and LLM model. AgentSpecs evolve: developers change system prompts, add or remove tools, swap models. The host's agents can change too: an agent gets added, another gets retired. Each experiment records the state of both at the moment it ran.
 
 ### Dataset
 
@@ -46,13 +46,13 @@ A rubric is a set of weighted criteria derived from the host's declared capabili
 
 ### Eval
 
-An eval is the test definition: a dataset and a scoring rubric, bundled under one ID. It records which host it was generated for, but it carries no snapshot of that host's state; the eval defines *what to measure*, not *what is being measured*.
+An eval is the test definition: a dataset and a scoring rubric, bundled under one ID. It records the id of the host boot that generated it, but it carries no snapshot of that host's state; the eval defines *what to measure*, not *what is being measured*.
 
 An eval is created by running the `gen-synthetic-evals` workflow. After generation the developer can adjust it, rebalancing rubric weights and tuning criteria, up until the first experiment is created. From that point the eval is locked: experiments are only comparable if they ran the exact same dataset against the exact same rubric, so once results exist against an eval, the eval can never change. To measure something different, generate a new eval.
 
 ### Experiment
 
-An experiment is one execution of an eval against the host as it exists right now. Creating and running an experiment are one action: the system snapshots the live host composition and the AgentSpec of every agent in it, then runs every dataset input through the host and scores each output with an LLM judge. Rows run in parallel, each under its own host session, and each row also captures operational metrics (tokens, steps, tool calls, latency) folded from that session's runtime events.
+An experiment is one execution of an eval against the host as it exists right now. Creating and running an experiment are one action: the system snapshots the host's member agents and workflows and the AgentSpec of every agent, then runs every dataset input through the host and scores each output with an LLM judge. Rows run in parallel, each under its own host session, and each row also captures operational metrics (tokens, steps, tool calls, latency) folded from that session's runtime events.
 
 An experiment runs exactly once. Its snapshot is not configuration; it is a record of what was actually evaluated. There is no baseline stored anywhere: an eval can have many experiments, each capturing the system's state at one point in time, and any two of them can be compared. The delta between two experiments (which prompts changed, which tools were added, how scores and costs moved) is computed at read time from their snapshots and their runs, never stored.
 
@@ -62,14 +62,14 @@ An experiment runs exactly once. Its snapshot is not configuration; it is a reco
 
 ```
 eval_id                                   the test definition
- ├── host_id (which host it was generated for)
+ ├── host_id (the host boot that generated it)
  ├── dataset (row_count rows; default 20, max 100)
  └── scoring_rubric
       (editable until the first experiment; locked after)
 
 experiment_id                             one execution, run once
  ├── eval_id (FK)
- ├── host_composition (snapshot of the live host at run start)
+ ├── host_composition (the host's members at run start)
  ├── agent_spec_snapshot (per-agent spec state at run start)
  ├── status (pending → completed | failed)
  └── experiment_runs (one per dataset row)
@@ -91,7 +91,7 @@ comparison (read time only, nothing stored)
 The key invariants:
 
 - The dataset and rubric are fixed per eval_id once the first experiment exists. Every experiment on an eval ran the same inputs and was scored on the same criteria: that is what makes them comparable.
-- An experiment always runs against the live host: whatever composition and AgentSpecs are deployed when it starts. The snapshot records exactly that state.
+- An experiment always runs against the live host: whatever agents, workflows and AgentSpecs are deployed when it starts. The snapshot records exactly that state.
 - Nothing derived is stored. Deltas between experiments, score aggregates, and operational rollups are all computed at read time.
 
 The intended loop: define an eval, run an experiment against the current host state, change something (a system prompt, a tool, a model), run another experiment on the same eval, and compare the two.
@@ -110,21 +110,21 @@ Triggered from the admin UI Evals tab with a target host, the user to run as, op
 
 | Step | What It Does |
 |---|---|
-| generate (SKILL) | The eval agent reads the host composition and generates exactly `row_count` synthetic rows plus a weighted rubric |
+| generate (SKILL) | The eval agent reads the host's agents and generates exactly `row_count` synthetic rows plus a weighted rubric |
 | persist (tool) | `run_gen_synthetic_evals_workflow` validates the rows and rubric, writes dataset, rubric, and eval to Postgres, and returns eval_id |
 
 The persistence tool does no LLM work and takes no snapshots. It validates the generated rows and rubric (including that the dataset has exactly the requested number of rows, so the size is deterministic rather than the model's judgment) and hands everything to the eval store.
 
 ### Running an experiment: `run-experiment`
 
-Triggered from the admin UI with an `eval_id`, a `host_id` and the user the
+Triggered from the admin UI with an `eval_id` and the app and policy the
 host's requests act for, each invocation is
 a normal three-CodeStep workflow. The experiment tables are the durable handoff
 between preparation, host execution, and judging.
 
 | Stage | What It Does |
 |---|---|
-| prepare-experiment | Validates the eval and host, snapshots the host, AgentSpecs, rubric, and dataset, and atomically seeds the row ledger |
+| prepare-experiment | Validates the eval, snapshots the host's members, AgentSpecs, rubric, and dataset, and atomically seeds the row ledger |
 | execute-rows | Runs unfinished rows through the snapshotted host with async fan-out and persists outputs, failures, sessions, and metrics |
 | judge-rows | Scores executed rows with `eval-judge-agent`, updates the ledger, and finalizes the experiment aggregate |
 
@@ -157,7 +157,7 @@ Because deltas are computed rather than stored, any experiment can serve as the 
 
 ### SKILL
 
-Generation has one SKILL, `gen-synthetic-evals`. It gives masher the instructions for reading a host composition and producing a high-quality dataset and rubric: how to infer scenario diversity from declared capabilities, how to spread rows across sampling categories, how to generate inputs that exercise multi-agent routing, and how to construct and weight rubric criteria. Changing the SKILL changes generation behavior without touching workflow code. Scoring has no SKILL; its judge prompt is built in code from the rubric.
+Generation has one SKILL, `gen-synthetic-evals`. It gives masher the instructions for reading the host's agents and producing a high-quality dataset and rubric: how to infer scenario diversity from declared capabilities, how to spread rows across sampling categories, how to generate inputs that exercise multi-agent routing, and how to construct and weight rubric criteria. Changing the SKILL changes generation behavior without touching workflow code. Scoring has no SKILL; its judge prompt is built in code from the rubric.
 
 ---
 
@@ -207,7 +207,7 @@ Typical criteria for a multi-agent host: `task_completion`, `agent_routing`, `to
 {
     "eval_id": str,                     # UUID
     "created_at": datetime,
-    "host_id": str,                     # host the eval was generated for
+    "host_id": str,                     # host boot that generated the eval
     "user_guidance": str,               # developer's seed guidance
     "dataset_id": str,                  # FK → dataset
     "rubric_id": str,                   # FK → rubric
@@ -225,10 +225,10 @@ The eval carries no host or AgentSpec snapshot. Whether an eval is locked is der
     "created_at": datetime,             # stamped when scoring starts
     "completed_at": datetime | None,    # stamped when scoring finishes
     "status": str,                      # pending | completed | failed
-    "host_composition": {               # live composition at run start
-        "host_id": str,
+    "host_composition": {               # the host's members at run start
+        "host_id": str,                 # the boot the experiment ran on
         "agents": list[str],            # agent_ids the companion routes to
-        "workflows": list[str],         # the host's own workflow ids
+        "workflows": list[str],         # workflow ids it routes to
     },
     "agent_spec_snapshot": {            # AgentSpec state at run start
         "<agent_id>": {
@@ -338,8 +338,8 @@ Result: `eval_id = eval-001`. The developer bumps `task_completion` to 0.45 and 
 
 **Step 2: Run the first experiment.**
 
-The developer runs `run-experiment` with `eval_id = eval-001` and the target
-host. The workflow snapshots the live composition, AgentSpecs, rubric, and
+The developer runs `run-experiment` with `eval_id = eval-001`. The workflow
+snapshots the host's members, AgentSpecs, rubric, and
 dataset, then executes and judges the 100 durable row records. This first
 experiment also locks `eval-001`.
 

@@ -6,7 +6,8 @@
 
 waits for its ``/health``, and returns how the host reaches it. The child is
 the app's own trusted code, so it inherits the host's environment, plus its
-agent token and the host's API URL. It does not get ``MASH_HOST_SECRET`` or
+agent token, the host's API URL and the host's id, so the child builds the
+same host under the same id. It does not get ``MASH_HOST_SECRET`` or
 ``MASH_API_KEY``: those are the host's, and the agent's model can read any file
 the process can, ``/proc/self/environ`` included. A supervisor restarts a child that exits,
 with backoff from 1 to 30 seconds, on the same port. Children live and die
@@ -35,6 +36,7 @@ from ..agent_process import (
     MASH_SANDBOX_ENABLED_ENV,
 )
 from .tokens import MASH_HOST_SECRET_ENV, derive_agent_token
+from .types import MASH_HOST_ID_ENV
 
 # The host secret derives every agent, sandbox and link token, and the API key
 # admits any caller. A child authenticates with its own token and needs neither.
@@ -104,6 +106,7 @@ class AgentProcessProvider:
         self,
         *,
         host_app: str,
+        host_id: str,
         host_secret: str,
         host_api_url: str,
         sandboxes: bool = False,
@@ -117,6 +120,7 @@ class AgentProcessProvider:
         if not str(host_secret or "").strip():
             raise ValueError(f"{MASH_HOST_SECRET_ENV} is required to start agents")
         self._host_app = host_app
+        self._host_id = host_id
         self._host_secret = host_secret
         self._host_api_url = host_api_url
         self._sandboxes = sandboxes
@@ -182,6 +186,7 @@ class AgentProcessProvider:
         return {
             **self._environ,
             "MASH_HOST_APP": self._host_app,
+            MASH_HOST_ID_ENV: self._host_id,
             MASH_AGENT_TOKEN_ENV: child.token,
             MASH_HOST_API_URL_ENV: self._host_api_url,
             MASH_SANDBOX_ENABLED_ENV: "1" if self._sandboxes else "0",

@@ -12,7 +12,7 @@ inside a `CodeStep` when its external effects use stable identities.
   (one agent-loop run; pydantic-or-JSON-schema output, optional passthrough
   input and `skill_name`).
 - Code that invokes agents declares the statically known dependencies through
-  `CodeStep.agent_ids`. Pool registration rejects unresolved declarations.
+  `CodeStep.agent_ids`. Host registration rejects unresolved declarations.
 - State threads forward: step *n*'s output merges over `workflow_input` into step
   *n+1*'s input; the final step's output is the run result.
 - The workflow layer owns its persistence — `workflow_runs`, `workflow_steps`,
@@ -27,7 +27,7 @@ inside a `CodeStep` when its external effects use stable identities.
   ledger and skips completed items when it runs again.
 - Idempotency of a step's external effects is the author's job (`StepContext`
   exposes stable `run_id`/`step_id`); the framework never invents keys.
-- `Pool` owns workflow registration, the shared `WorkflowStore`, and
+- `Host` owns workflow registration, the shared `WorkflowStore`, and
   `WorkflowService` construction.
 
 ## Change Rules
@@ -40,7 +40,7 @@ inside a `CodeStep` when its external effects use stable identities.
   together.
 - If the store schema changes, update the migration, `store.py`, `WorkflowService`
   reads, and tests together.
-- If registration semantics change, update `HostBuilder`/`Pool` tests together.
+- If registration semantics change, update `HostBuilder`/`Host` tests together.
 
 ## Minimal Validation
 - `python -m compileall src/mash/workflows`

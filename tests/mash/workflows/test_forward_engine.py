@@ -15,7 +15,7 @@ from unittest.mock import patch
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
-    from mash.runtime.host.host import Pool
+    from mash.runtime.host.host import Host
 
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowRegistry, WorkflowSpec
 from mash.workflows.engine import FORWARD_PIPELINE_STRATEGY, WorkflowExecutionContext
@@ -122,7 +122,7 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
         self.store = WorkflowStore(self.url)
         await self.store.open()
         self.registry = WorkflowRegistry()
-        self.host = cast("Pool", _FakeHost(self.registry, self.store))
+        self.host = cast("Host", _FakeHost(self.registry, self.store))
 
     async def asyncTearDown(self) -> None:
         await self.store.close()
@@ -158,7 +158,7 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
             )
         output = await FORWARD_PIPELINE_STRATEGY.run(
             WorkflowExecutionContext(
-                pool=self.host,
+                host=self.host,
                 workflow=self.registry.get(workflow_id),
                 run_id=run_id,
                 workflow_input=workflow_input,
@@ -253,8 +253,8 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
     async def test_step_the_host_died_in_keeps_its_agent_request(self) -> None:
         submitted: list[str] = []
 
-        async def _fake_post(pool, *, agent_id, message, structured_output, **kwargs):
-            del pool, agent_id, message, structured_output
+        async def _fake_post(host, *, agent_id, message, structured_output, **kwargs):
+            del host, agent_id, message, structured_output
             from mash.workflows.agents import agent_step_request_id
 
             request_id = agent_step_request_id(
@@ -263,8 +263,8 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
             submitted.append(request_id)
             return request_id
 
-        async def _fake_collect(pool, agent_id, request_id):
-            del pool, agent_id, request_id
+        async def _fake_collect(host, agent_id, request_id):
+            del host, agent_id, request_id
             return {"response": {"structured_output": {"doubled": 2, "message": "ok"}}}
 
         self.registry.register(

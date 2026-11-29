@@ -1,9 +1,7 @@
 """Pilot CLI — the storefront for a Pilot deployment.
 
-The deployment is a flat pool of agents; which agents work together is your
-configuration. Browse the pool with `pilot browse`, compose hosts with
-`pilot compose` (saved to the host config file, see `pilot.store`), and
-enter one with `pilot repl --host <id>` — the REPL is scoped to that host.
+Browse the host's agents and workflows with `pilot browse`, and talk to it
+with `pilot repl`: the companion routes each message to one of them.
 """
 
 from __future__ import annotations
@@ -17,8 +15,6 @@ from mash.cli.config import load_config
 from mash.cli.render import RichRenderer
 from mash.cli.session import Repl, Target
 
-from . import store
-from .spec import GUIDE_HOST_ID
 
 PILOT_DEFAULT_API_BASE_URL = os.environ.get(
     "PILOT_API_BASE_URL",
@@ -47,24 +43,6 @@ def _resolve_connection(args: argparse.Namespace) -> tuple[str, str | None]:
     return base_url, api_key
 
 
-def _describe_host(client: MashHostClient, host_id: str) -> dict[str, Any]:
-    """Fetch the merged view of a published host."""
-    try:
-        described = client.get_host(host_id)
-    except Exception as exc:
-        raise ValueError(
-            f"host '{host_id}' is not available on this deployment. "
-            f"Check `pilot hosts` or create it with `pilot compose`: {exc}"
-        ) from exc
-    return described
-
-
-def _split_ids(raw: str | None) -> list[str]:
-    if not raw:
-        return []
-    return [part.strip() for part in raw.split(",") if part.strip()]
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pilot",
@@ -74,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--api-key", default=None, help="Bearer API key")
     subparsers = parser.add_subparsers(dest="command")
 
-    repl = subparsers.add_parser("repl", help="Enter the REPL of a composed host")
+    repl = subparsers.add_parser("repl", help="Talk to the host")
     repl.add_argument("--session-id", default=None, help="Remote session id")
     repl.add_argument(
         "--app-id",
@@ -86,29 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Policy to run under (falls back to `mash connect --policy-id`)",
     )
-    repl.add_argument(
-        "--host",
-        dest="target_host",
-        default=None,
-        help="Host to enter (see `pilot hosts`)",
-    )
 
     subparsers.add_parser(
-        "browse", help="Browse the agent pool and your configured hosts"
+        "browse", help="Browse the agents and workflows the companion routes to"
     )
-
-    compose = subparsers.add_parser(
-        "compose", help="Compose agents into a host (define-or-replace)"
-    )
-    compose.add_argument("host_id", help="Id for the composition")
-    compose.add_argument(
-        "--agents", default=None, help="Comma-separated agent ids the companion routes to"
-    )
-    compose.add_argument(
-        "--workflows", default=None, help="Comma-separated workflow ids"
-    )
-
-    subparsers.add_parser("hosts", help="List the hosts in your config file")
 
     return parser
 
@@ -129,27 +88,6 @@ def _agent_listing_rows(agents: list[dict[str, Any]]) -> list[list[str]]:
     return rows
 
 
-def _configured_host_rows() -> list[list[str]]:
-    rows: list[list[str]] = []
-    for host_id, entry in sorted(store.load_hosts().items()):
-        rows.append(
-            [
-                host_id,
-                ", ".join(entry["agents"]),
-                ", ".join(entry["workflows"]),
-            ]
-        )
-    return rows
-
-
-def _render_configured_hosts(renderer: RichRenderer) -> None:
-    rows = _configured_host_rows()
-    if rows:
-        renderer.table(["Host", "Agents", "Workflows"], rows)
-    else:
-        renderer.info("(no hosts configured)")
-
-
 def _workflow_rows(workflows: list[dict[str, Any]]) -> list[list[str]]:
     rows: list[list[str]] = []
     for workflow in sorted(workflows, key=lambda w: str(w.get("workflow_id") or "")):
@@ -164,67 +102,25 @@ def _workflow_rows(workflows: list[dict[str, Any]]) -> list[list[str]]:
 
 
 def _run_browse(client: MashHostClient, renderer: RichRenderer) -> int:
-    renderer.info("Agent pool")
+    host = client.get_host()
+    renderer.info("Agents")
     renderer.table(
-        ["Agent", "Listing", "Description"], _agent_listing_rows(client.list_agents())
+        ["Agent", "Listing", "Description"], _agent_listing_rows(host.get("agents") or [])
     )
-    renderer.info("Workflows (attach with `pilot compose ... --workflows <id>`)")
-    workflow_rows = _workflow_rows(client.list_workflows())
+    renderer.info("Workflows")
+    members = set(host.get("workflows") or [])
+    workflow_rows = _workflow_rows(
+        [w for w in client.list_workflows() if w.get("workflow_id") in members]
+    )
     if workflow_rows:
         renderer.table(["Workflow", "Steps"], workflow_rows)
     else:
-        renderer.info("(none registered)")
-    renderer.info(f"Configured hosts ({store.hosts_file_path()})")
-    _render_configured_hosts(renderer)
-    renderer.info(
-        "Compose a host with `pilot compose <host-id> --agents a,b "
-        "--workflows w`, then enter it with "
-        "`pilot repl --host <host-id>`."
-    )
+        renderer.info("(none)")
+    renderer.info("Talk to them with `pilot repl`.")
     return 0
 
 
-def _run_compose(
-    client: MashHostClient, renderer: RichRenderer, args: argparse.Namespace
-) -> int:
-    agents = _split_ids(args.agents)
-    workflows = _split_ids(args.workflows)
-    client.define_host(args.host_id, agents=agents, workflows=workflows)
-    store.record_host(args.host_id, agents=agents, workflows=workflows)
-    renderer.info(
-        f"Composed host '{args.host_id}' ({len(agents)} agent(s), "
-        f"{len(workflows)} workflow(s)). Saved to {store.hosts_file_path()}."
-    )
-    renderer.info(f"Enter it with `pilot repl --host {args.host_id}`.")
-    return 0
-
-
-def _run_hosts(renderer: RichRenderer) -> int:
-    _render_configured_hosts(renderer)
-    renderer.info(
-        "Enter one with `pilot repl --host <id>`; compose or replace one "
-        "with `pilot compose`."
-    )
-    return 0
-
-
-def _run_repl(
-    client: MashHostClient,
-    renderer: RichRenderer,
-    args: argparse.Namespace,
-    base_url: str,
-) -> int:
-    if args.target_host:
-        # Hosts are config: publish them to the deployment (idempotent
-        # PUTs), then enter the requested one.
-        store.publish_hosts(client, renderer)
-        host_id = args.target_host
-        _describe_host(client, host_id)
-    else:
-        # The guide host, which the pool defines, routes among pilot and
-        # builder.
-        host_id = GUIDE_HOST_ID
-
+def _run_repl(args: argparse.Namespace, client: MashHostClient, base_url: str) -> int:
     saved = load_config()
     app_id = args.app_id or (saved.app_id if saved else None)
     policy_id = args.policy_id or (saved.policy_id if saved else None)
@@ -238,10 +134,7 @@ def _run_repl(
         session_id=args.session_id or Repl.new_session_id(),
         app_id=app_id,
         policy_id=policy_id,
-        host_id=host_id,
     )
-    # /agents and /workflow are host-scoped natively by mash >= 0.5.3
-    # (default_commands reads ctx.host_id).
     Repl(client, target, app_name="pilot").run()
     return 0
 
@@ -252,17 +145,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     renderer = RichRenderer()
 
     try:
-        if args.command == "hosts":
-            return _run_hosts(renderer)
-        if args.command in ("repl", "browse", "compose"):
+        if args.command in ("repl", "browse"):
             base_url, api_key = _resolve_connection(args)
             client = MashHostClient(base_url, api_key=api_key)
             try:
                 if args.command == "browse":
                     return _run_browse(client, renderer)
-                if args.command == "compose":
-                    return _run_compose(client, renderer, args)
-                return _run_repl(client, renderer, args, base_url)
+                return _run_repl(args, client, base_url)
             finally:
                 client.close()
     except Exception as exc:

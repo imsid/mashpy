@@ -14,7 +14,7 @@ narrative.
 
 ## Data model (`models.py`)
 
-- `Eval` — one evaluation setup bound to a `host_id`: the developer's
+- `Eval` — one evaluation setup, recording the `host_id` of the boot that generated it: the developer's
   `user_guidance` plus a `dataset_id` and `rubric_id`.
 - `DatasetRow` — one test case: `input`, `scenario_description`,
   `sampling_category`, `expected_behavior`.
@@ -22,18 +22,19 @@ narrative.
   weighted criteria, each with its own `scoring_prompt` and a 1–5 scale by
   default.
 - `Experiment` — one full run of the dataset against the host. Captures
-  `host_composition`, `agent_spec_snapshot`, and `rubric_snapshot` at run start.
+  `host_composition` (the host's members), `agent_spec_snapshot`, and
+  `rubric_snapshot` at run start.
 - `ExperimentRun` — one row's result: `actual_output`, `weighted_score`,
   per-criterion `CriterionScore`s with rationales, the `session_id` it
   executed under, lifecycle `status`, `error`, and operational `metrics`.
 
 ## Lifecycle
 
-Evals are on only in a pool built with `HostBuilder.enable_evals()`.
+Evals are on only in a host built with `HostBuilder.enable_evals()`.
 
-1. **Generate** — the `gen-synthetic-evals` masher workflow takes a host id,
-   optional user guidance, and a row count; it derives a dataset and rubric
-   from the host's composition and persists them via
+1. **Generate** — the `gen-synthetic-evals` masher workflow takes optional
+   user guidance and a row count; it derives a dataset and rubric from the
+   host's member agents and persists them via
    `EvalService.persist_eval`.
 2. **Refine** — the rubric can be edited (`update_rubric`) until the eval has
    an experiment. From then on the eval is locked (`is_eval_locked` — derived,

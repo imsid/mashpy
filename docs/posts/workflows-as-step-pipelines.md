@@ -70,8 +70,8 @@ and the last step's output is the run result. The `steps` list is the control
 flow: a reviewer reads it in one place, a unit test calls `pull_metrics`
 directly, and a change to the pipeline is a diff.
 
-Workflows register on the pool next to agents with `.workflow(WEEKLY_METRICS)`.
-A pool can be workflows alone: a workflow of pure `CodeStep`s references no
+Workflows register on the host next to agents with `.workflow(WEEKLY_METRICS)`,
+and the companion can route a message to one. A host can be workflows alone: a workflow of pure `CodeStep`s references no
 agents, and `HostBuilder().workflow(spec).build()` with no `.agent()` calls
 serves only workflow runs.
 
@@ -89,7 +89,7 @@ flowchart LR
     S2 --> R["run result\nMetricsDigest"]
 ```
 
-`WorkflowSpec` checks the pipeline when the pool is built. Step ids must be
+`WorkflowSpec` checks the pipeline when the host is built. Step ids must be
 unique, both edges of every step must be typed, and with `input_model` set the
 check goes field by field, so a step that expects a field no earlier step
 provides fails before anything deploys.
@@ -122,7 +122,7 @@ board. It starts from the agent's system prompt and this message, so every
 run is self-contained. Inside the step the model reasons, calls tools and may
 use the policy's sandbox; none of that changes the pipeline. An `AgentStep`
 can also carry its own `agent_spec`, which the builder registers as a
-workflow-only agent, hidden from listings and hosts.
+workflow-only agent, hidden from listings and never routed to.
 
 ## App and policy
 

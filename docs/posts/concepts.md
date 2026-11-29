@@ -69,15 +69,15 @@ Events let you observe the agent loop while it is running. Each event has a defi
 
 ### Host
 
-A host is a pool of agents composed together. It is the bridge between a user application and one or more agents. A host holds agents and workflows, all as equal members, and a router decides for each message which of them handle it. Workflow agents run a deterministic sequence of tasks and return structured output.
+A host is a set of agents deployed together. It is the bridge between a user application and one or more agents. A host holds agents and workflows, all as equal members, and a router decides for each message which of them handle it. Workflow agents run a deterministic sequence of tasks and return structured output.
 
-Host is a Mash-only concept for structuring how applications interface with agents. The interaction model between user application, host, and agents is governed by the [H2A Protocol](../rfcs/host-to-agent-protocol.md). Composing agents through a host means you can add or remove agents without changing the application. Hosts are self-hosted services, accessible over HTTP or via the CLI. The host is also the trust boundary: the application tells it which app and policy each request acts under.
+Host is a Mash-only concept for structuring how applications interface with agents. The interaction model between user application, host, and agents is governed by the [H2A Protocol](../rfcs/host-to-agent-protocol.md). Putting agents behind a host means you can add or remove agents without changing the application. Hosts are self-hosted services, accessible over HTTP or via the CLI. The host is also the trust boundary: the application tells it which app and policy each request acts under.
 
 ### Eval
 
 A dataset of test inputs plus a weighted scoring rubric to evaluate the host. There are two types of evals: **Synthetic evals** are generated based on the host's declared capabilities and used for evaluating before any real traffic exists and **Live evals** are generated from traces of real user traffic when they exist. 
 
-Each eval run is an **Experiment** that takes a given Eval configuration and current snapshot of Host and Agent composition and measures deterministic operational metrics (latency, tokens, steps) alongside qualitative criteria scored by an LLM judge. Experiments can then be compared against each other to see the relative performance difference between two sets of changes. 
+Each eval run is an **Experiment** that takes a given Eval configuration and current snapshot of the host's agents and measures deterministic operational metrics (latency, tokens, steps) alongside qualitative criteria scored by an LLM judge. Experiments can then be compared against each other to see the relative performance difference between two sets of changes. 
 
 **Mash**
 Python SDK for building agents, a runtime for deploying and managing a Host with its agents and their sandboxes, and exposes an interface for embedding agents into any application.

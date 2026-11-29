@@ -2,9 +2,9 @@
 
 Status: Draft
 
-Version: 0.10.0
+Version: 0.11.0
 
-Last Updated: 2026-11-28
+Last Updated: 2026-11-29
 
 ## 1. Overview
 
@@ -121,12 +121,11 @@ An event includes:
 
 - `session_id`: the session it belongs to, from the route
 - `event_id`: unique in its session; posting the same `event_id` again returns the stored event
-- `host_id`: the host composition that runs it (section 10.3)
 - `app_id` and `policy_id` (section 6.6)
 - `message`
 - optional `context`, `metadata` and `structured_output`, passed on to the request
 
-A session's first event binds it to that event's `host_id` and `policy_id`. The host stores the event, returns the id of the request it runs as, and runs a session's events one at a time. Each runs as a request on the host's companion, which routes it to one of the composition's agents or workflows (section 10.3).
+A session's first event binds it to that event's `policy_id`. The host stores the event, returns the id of the request it runs as, and runs a session's events one at a time. Each runs as a request on the host's companion, which routes it to one of the host's member agents or workflows (section 10.3).
 
 The user application consumes the event's lifecycle from the host through the event's stream, answers its interactions and cancels it, all addressed by `session_id` and `event_id`.
 
@@ -138,7 +137,6 @@ The host resolves the companion's client and submits the event's request with:
 - `session_id`: the event's session
 - `request_id`: derived from the session and event ids, so a host that restarts resubmits the same request
 - `app_id`, `policy_id` and the policy's snapshot
-- `host`: the composition's snapshot
 - optional `context`, `structured_output` and `metadata`
 
 When the companion routes the message to an agent, it submits that agent's request in the same session with a `conversation` parent (section 6.1). In a host whose agents run in separate processes it does so through the agent relay (section 10.5). The host follows the companion's request, then the routed request, and relays both to the event's stream.
@@ -165,7 +163,7 @@ sequenceDiagram
     participant Agent as Routed agent runtime
     participant Store as Event Store
 
-    App->>Host: POST /sessions/{session_id}/events {event_id, host_id, message, ...}
+    App->>Host: POST /sessions/{session_id}/events {event_id, app_id, policy_id, message, ...}
     Host-->>App: 202 {session_id, event_id, request_id, status: queued}
     App->>Host: GET /sessions/{session_id}/events/{event_id}/stream
     Host->>Companion: post_request(message, session_id, request_id)
@@ -210,7 +208,6 @@ Inputs:
 - optional `metadata: object`: opaque caller context stored with the request and readable by tools; it is never shown to the model
 - optional `request_id: string`: the id to give the request, so a caller that retries submission reaches the same request
 - optional `context: string`: prompt text added to the request
-- optional `host: object`: the host composition snapshot the request runs against (`host_id`, `agents`, `workflows`)
 - optional `parent: object`: the request or workflow step that issued this request
 
 `parent` has one of two shapes:
@@ -660,26 +657,28 @@ A body that fails schema validation returns `422 VALIDATION_ERROR` with the vali
 
 ### 10.2 Events
 
-Every input to a host is an event in a session. The user application names the session in the route. A session is created by its first event and bound to that event's `host_id` and `policy_id`. The host runs a session's events one at a time, in arrival order, each as one request on the companion (section 10.3); the rest wait. When the event's request ends, or the request the companion routed it to, the host records its response or error on the event.
+Every input to a host is an event in a session. The user application names the session in the route. A session is created by its first event and bound to that event's `policy_id`. The host runs a session's events one at a time, in arrival order, each as one request on the companion (section 10.3); the rest wait. When the event's request ends, or the request the companion routed it to, the host records its response or error on the event.
 
-- `POST /sessions/{session_id}/events`: body `{event_id, host_id, app_id, policy_id, message, context?, metadata?, structured_output?}`. Returns `202` with the event: `{"data": {"session_id", "event_id", "request_id", "seq", "status", ...}}`. `request_id` is derived from the session and event ids, so it is known while the event waits. An `event_id` the session already has returns `200` with that event and runs nothing. An unknown host or policy returns `404 HOST_NOT_FOUND` or `404 POLICY_NOT_FOUND`; a session bound to another host or policy returns `409 SESSION_HOST_MISMATCH` or `409 SESSION_POLICY_MISMATCH`.
+- `POST /sessions/{session_id}/events`: body `{event_id, app_id, policy_id, message, context?, metadata?, structured_output?}`. Returns `202` with the event: `{"data": {"session_id", "event_id", "request_id", "seq", "status", ...}}`. `request_id` is derived from the session and event ids, so it is known while the event waits. An `event_id` the session already has returns `200` with that event and runs nothing. An unknown policy returns `404 POLICY_NOT_FOUND`, and a session bound to another policy returns `409 SESSION_POLICY_MISMATCH`.
 - `POST /sessions/{session_id}/events` with body `{event_id, interaction_id, response}` answers an interaction of the event's request (section 6.3). Returns `200`, `404 INTERACTION_NOT_FOUND` for an interaction the request has not opened, `400 INVALID_INTERACTION_RESPONSE` for a response its schema does not allow, and `409 INTERACTION_CLOSED` for one closed by another answer, a timeout or a cancel. Repeating the stored answer returns `200`.
 - `GET /sessions/{session_id}/events/{event_id}/stream?after=`: the SSE stream of the event's request (section 6.2). Each frame's `id:` is its sequence number, and `after` resumes after it. The companion's frames come first; when it routed the message, its terminal frame is left out and the routed request's frames follow, numbered on from the companion's, so one `after` covers both. While the event waits, the stream holds with an `event.queued` frame. An event cancelled before it started gets one `event.cancelled` frame. The host closes the stream after writing `request.completed`, `request.error`, `request.cancelled` or `event.cancelled`.
 - `GET /sessions/{session_id}/events/{event_id}`: the event's `status` (`queued`, `running`, `waiting`, `completed`, `failed` or `cancelled`), its request's open interactions, `response` and `error`.
-- `GET /sessions/{session_id}/events` and `GET /hosts/{host_id}/events`: the events of a session, or of every session on a host, in arrival order.
+- `GET /sessions/{session_id}/events` and `GET /events`: the events of a session, or of every session, in arrival order.
 - `POST /sessions/{session_id}/events/{event_id}/interactions/{interaction_id}/handoff`: for an open `browser` interaction, mints a short-lived link to the browser and returns `{url, expires_at}`.
 
 The host is the trust boundary for `app_id` and `policy_id`: the user application authenticates to the host and asserts them, and the host passes them, with the policy's snapshot, to the companion. The relay copies them from the companion's request onto the request it routes (section 10.5).
 
-### 10.3 Host Compositions
+### 10.3 Host Members
 
-A host MAY expose named compositions of agents and workflows, defined with `PUT /hosts/{host_id}` and body `{agents, workflows}`. An event names one with `host_id`. Its request runs on the companion with a snapshot of the composition taken when the request starts, so redefining the composition does not affect requests already running.
+A host serves one set of member agents and workflows, fixed by its deploy, and `GET /host` returns them. Every event's request runs on the companion, which routes among them. A host MAY register agents and workflows that are not members, such as built-in ones; the companion never routes to those.
 
-The companion reads the conversation's board and classifies the message with one structured output call whose only field is an enum of the composition's agent ids, its workflow ids, `about` and `unclear`. Then it:
+A host MAY record an id of its own on the sessions, events and requests it writes, for instance one per boot. The user application never sends it, and the host checks no event against it.
+
+The companion reads the conversation's board and classifies the message with one structured output call whose only field is an enum of the member agent ids, the member workflow ids, `about` and `unclear`. Then it:
 
 - for an agent: submits that agent's request in the event's session, with a `conversation` parent and a request id derived from its own, and ends. The routed request reads the board and writes its entry. The event's response is the routed request's.
 - for a workflow: fills the workflow's input with a second structured output call, asks the user for each required field it could not fill (an `info` interaction), runs the workflow and waits for it, writes one board entry with the outcome, and ends with it as its reply.
-- for `about`: replies with the composition's agent and workflow descriptions, with no model call.
+- for `about`: replies with the members' descriptions, with no model call.
 - for `unclear`: asks the user to pick an agent (a `choice` interaction), then routes to it.
 
 ### 10.4 Request Control
@@ -695,10 +694,10 @@ A host whose agents run in separate processes MAY expose a relay that the compan
 - Each agent authenticates with its own bearer token. The relay returns `401 UNAUTHORIZED` for a token that matches no agent.
 - `POST /agent/{agent_id}/request` MUST carry a `parent` of kind `conversation` whose `agent_id` is the caller, and the caller MUST be the companion. Its `session_id` MUST be the parent request's session. Otherwise the relay returns `403 FORBIDDEN`.
 - The relay looks up the parent request. A parent request it does not know returns `400 INVALID_PARENT`, and one that belongs to another agent returns `403 FORBIDDEN`.
-- `agent_id` MUST be in the `agents` of the `host` snapshot stored with the parent request; a parent without one has no targets. Otherwise the relay returns `403 FORBIDDEN`. The relay forwards that stored snapshot and ignores a `host` in the body, so an agent cannot widen its composition.
+- `agent_id` MUST be one of the host's member agents. Otherwise the relay returns `403 FORBIDDEN`. The relay reads the members from the host, never from the body, so an agent cannot reach past them.
 - The relay sets the forwarded request's `app_id`, `policy_id` and `policy` to the parent request's. A value in the body that differs from the parent's returns `403 FORBIDDEN`. The companion cannot act for another app or under another policy through the requests it routes.
 - An allowed request is forwarded to the agent's client. A `409 SESSION_POLICY_MISMATCH` from the agent is returned as is.
-- `POST /workflow/{workflow_id}/run` with body `{parent: {request_id}, input, dedup_key?}` starts a workflow run for the companion's request. The workflow MUST be in the `workflows` of the stored `host` snapshot, and the run acts for the parent request's app and policy. `dedup_key` MUST begin with the parent request id; a key that names a queued or running run returns that run. `GET /workflow/{workflow_id}/runs/{run_id}?parent_request_id=` reads it.
+- `POST /workflow/{workflow_id}/run` with body `{parent: {request_id}, input, dedup_key?}` starts a workflow run for the companion's request. The workflow MUST be one of the host's member workflows, and the run acts for the parent request's app and policy. `dedup_key` MUST begin with the parent request id; a key that names a queued or running run returns that run. `GET /workflow/{workflow_id}/runs/{run_id}?parent_request_id=` reads it.
 
 ### 10.6 Policies
 

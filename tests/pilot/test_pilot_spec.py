@@ -27,7 +27,7 @@ from pilot.catalog.workflows.changelog import (
     ChangelogIn,
     build_changelog_workflow_spec,
 )
-from pilot.spec import GUIDE_HOST_ID, build_pool
+from pilot.spec import build_host
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -63,16 +63,16 @@ def _keyless_models() -> Iterator[None]:
         yield
 
 
-def _agent_runtime(pool, agent_id: str):
+def _agent_runtime(host, agent_id: str):
     """The runtime serving ``agent_id`` in-process."""
-    return pool._agent_provider.agent_servers[agent_id].runtime
+    return host._agent_provider.agent_servers[agent_id].runtime
 
 
-def test_pool_has_the_guide_the_builder_and_the_changelog_workflow() -> None:
+def test_host_has_the_guide_the_builder_and_the_changelog_workflow() -> None:
     with _keyless_models():
-        pool = build_pool()
+        host = build_host()
         try:
-            described = {str(item["agent_id"]) for item in pool.describe_agents()}
+            described = {str(item["agent_id"]) for item in host.describe_agents()}
             assert described == {
                 PILOT_AGENT_ID,
                 BUILDER_AGENT_ID,
@@ -80,30 +80,28 @@ def test_pool_has_the_guide_the_builder_and_the_changelog_workflow() -> None:
                 EVAL_JUDGE_AGENT_ID,
                 COMPANION_AGENT_ID,
             }
-            assert CHANGELOG_AGENT_ID in pool.list_registered_agents()
-            guide = pool.get_host(GUIDE_HOST_ID)
-            # The companion routes every guide request to these agents.
-            assert guide.agents == (PILOT_AGENT_ID, BUILDER_AGENT_ID)
-            assert CHANGELOG_WORKFLOW_ID in guide.workflows
-            assert pool.snapshot_for(guide)["workflows"] == [CHANGELOG_WORKFLOW_ID]
+            assert CHANGELOG_AGENT_ID in host.list_registered_agents()
+            # The companion routes every message to these agents and workflows.
+            assert host.member_agent_ids() == [PILOT_AGENT_ID, BUILDER_AGENT_ID]
+            assert CHANGELOG_WORKFLOW_ID in host.member_workflow_ids()
         finally:
-            asyncio.run(pool.close())
+            asyncio.run(host.close())
 
 
 def test_agents_get_sandbox_and_browser_tools() -> None:
     with _keyless_models():
 
         async def _run() -> None:
-            pool = build_pool()
-            pool.configure_runtime_database_url("postgresql://test/runtime")
-            pool.configure_sandboxes(SandboxManager(LocalSandboxProvider()))
-            assert pool.wants_browsers()
-            pool.configure_browsers(
+            host = build_host()
+            host.configure_runtime_database_url("postgresql://test/runtime")
+            host.configure_sandboxes(SandboxManager(LocalSandboxProvider()))
+            assert host.wants_browsers()
+            host.configure_browsers(
                 BrowserManager(LocalBrowserProvider(), host_secret="local-agents")
             )
-            await pool.start()
+            await host.start()
             try:
-                guide = _agent_runtime(pool, PILOT_AGENT_ID)
+                guide = _agent_runtime(host, PILOT_AGENT_ID)
                 # The sandbox tools come from the host, not from the specs. The
                 # guide declares no file roots, so it gets run_code only.
                 guide_tools = set(guide.agent.tools.list_tools())
@@ -112,11 +110,10 @@ def test_agents_get_sandbox_and_browser_tools() -> None:
                 # Only the guide lists sites, so only it drives the browser.
                 assert {"browser_navigate", "browser_snapshot", "browser_handoff"} <= guide_tools
 
-                companion = _agent_runtime(pool, COMPANION_AGENT_ID)
+                companion = _agent_runtime(host, COMPANION_AGENT_ID)
                 companion_turn = companion.build_turn_agent(
                     session_id="s-1",
                     trace_id="trace-2",
-                    host=pool.snapshot_for(pool.get_host(GUIDE_HOST_ID)),
                     app_id="app-1",
                 )
                 # The companion routes with a classifier, not tools.
@@ -126,7 +123,7 @@ def test_agents_get_sandbox_and_browser_tools() -> None:
                 } & set(companion_turn.tools.list_tools())
                 assert "run_code" not in companion_turn.tools
 
-                builder = _agent_runtime(pool, BUILDER_AGENT_ID)
+                builder = _agent_runtime(host, BUILDER_AGENT_ID)
                 assert "Skill" in builder.agent.tools
                 assert "browser_navigate" not in builder.agent.tools
                 assert sorted(s.name for s in builder.agent.skills.list_skills()) == [
@@ -135,11 +132,11 @@ def test_agents_get_sandbox_and_browser_tools() -> None:
                     "build-mash-workflow",
                 ]
 
-                summarizer = _agent_runtime(pool, CHANGELOG_AGENT_ID)
+                summarizer = _agent_runtime(host, CHANGELOG_AGENT_ID)
                 assert "run_code" in summarizer.agent.tools
                 assert str(REPO_ROOT) in str(summarizer.agent.config.system_prompt)
             finally:
-                await pool.close()
+                await host.close()
 
         asyncio.run(_run())
 

@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from mash.memory.search.service import MemorySearchService
 from mash.memory.search.types import FusionWeights, RetrievalConfig
-from mash.runtime import Pool
+from mash.runtime import Host
 from mash.memory.store import MemoryStore
 from mash.runtime.client import AgentClientLike
 from mash.runtime.events import RuntimeStore
@@ -44,7 +44,7 @@ class APIError(RuntimeError):
 
 @dataclass
 class AppRuntimeState:
-    pool: Pool
+    host: Host
     eval_service: Any
     api_key: Optional[str]
     default_events_limit: int
@@ -54,15 +54,6 @@ class AppRuntimeState:
     public_url: str = ""
     # The OTLP exporter, when an endpoint is set and mashpy[otel] is installed.
     otel_exporter: Any = None
-
-
-class DefineHostRequest(BaseModel):
-    # A body in the old primary/subagents shape fails instead of defining an
-    # empty host.
-    model_config = ConfigDict(extra="forbid")
-
-    agents: list[str] = Field(default_factory=list)
-    workflows: list[str] = Field(default_factory=list)
 
 
 class CompactSessionRequest(BaseModel):
@@ -85,7 +76,6 @@ class CommandEventIngest(BaseModel):
     agent_id: str
     event_type: str
     session_id: Optional[str] = None
-    host_id: Optional[str] = None
     command_name: Optional[str] = None
     args: Optional[str] = None
     duration_ms: Optional[int] = None
@@ -177,27 +167,27 @@ def build_runtime_event_sse_payload(
 def get_client(request: Request, agent_id: str) -> AgentClientLike:
     state = state_from_request(request)
     try:
-        return state.pool.get_client(agent_id.strip())
+        return state.host.get_client(agent_id.strip())
     except ValueError as exc:
         raise APIError(code="AGENT_NOT_FOUND", message=str(exc), status_code=404) from exc
 
 
 def get_runtime_store(request: Request, agent_id: str) -> RuntimeStore:
-    """The pool's shared runtime store, after checking ``agent_id`` is registered."""
+    """The host's shared runtime store, after checking ``agent_id`` is registered."""
     state = state_from_request(request)
     try:
-        state.pool.require_agent(agent_id)
+        state.host.require_agent(agent_id)
     except ValueError as exc:
         raise APIError(code="AGENT_NOT_FOUND", message=str(exc), status_code=404) from exc
-    store = state.pool.get_runtime_store()
+    store = state.host.get_runtime_store()
     if store is None:
-        raise APIError(code="RUNTIME_UNAVAILABLE", message="pool is not started", status_code=503)
+        raise APIError(code="RUNTIME_UNAVAILABLE", message="host is not started", status_code=503)
     return store
 
 
 def get_workflow_service(request: Request):
     state = state_from_request(request)
-    return state.pool.get_workflow_service()
+    return state.host.get_workflow_service()
 
 
 def get_eval_service(request: Request):

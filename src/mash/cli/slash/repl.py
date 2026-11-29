@@ -72,7 +72,6 @@ def register(shell) -> None:
             ctx.client.submit_feedback(
                 ctx.agent_id,
                 message=message,
-                host_id=ctx.host_id,
                 session_id=ctx.session_id,
                 request_id=ctx.last_request_id,
             )

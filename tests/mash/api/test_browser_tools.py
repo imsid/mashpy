@@ -1,4 +1,4 @@
-"""Browser tools end to end: a pool, its agent process stand-in, the relay, a browser."""
+"""Browser tools end to end: a host, its agent process stand-in, the relay, a browser."""
 
 from __future__ import annotations
 
@@ -39,15 +39,15 @@ class BrowserToolsEndToEndTests(unittest.IsolatedAsyncioTestCase):
                 agent_id="billing", tool_name=tool_name, arguments=arguments
             )
             spec.browser_sites = lambda: list(sites)
-            pool = HostBuilder().agent(spec, metadata=metadata()).build()
+            host = HostBuilder().agent(spec, metadata=metadata()).build()
             provider = LocalBrowserProvider(pages=PAGES)
-            pool.configure_runtime_database_url("postgresql://test/runtime")
-            pool.configure_sandboxes(SandboxManager(LocalSandboxProvider()))
-            pool.configure_browsers(BrowserManager(provider, host_secret="local-agents"))
-            await pool.start()
+            host.configure_runtime_database_url("postgresql://test/runtime")
+            host.configure_sandboxes(SandboxManager(LocalSandboxProvider()))
+            host.configure_browsers(BrowserManager(provider, host_secret="local-agents"))
+            await host.start()
             interactions: list[dict[str, Any]] = []
             try:
-                client = pool.get_client("billing")
+                client = host.get_client("billing")
                 request_id = await client.post_request("go", session_id="s-1", **TEST_IDENTITY)
                 events = []
                 async for event in client.stream_response(request_id, timeout=20):
@@ -56,10 +56,10 @@ class BrowserToolsEndToEndTests(unittest.IsolatedAsyncioTestCase):
                         payload = event["data"]
                         # The interaction carries no link: one is minted when
                         # someone asks, as the events API does.
-                        handoff = pool.get_browsers().mint_link(
+                        handoff = host.get_browsers().mint_link(
                             "p-1", request_id, payload["interaction_id"]
                         )
-                        relay = await pool._agent_provider._ensure_relay()
+                        relay = await host._agent_provider._ensure_relay()
                         url = f"{relay}/s/{handoff.token}/browser/"
                         async with httpx.AsyncClient() as http:
                             view = await http.get(url, follow_redirects=False)
@@ -77,7 +77,7 @@ class BrowserToolsEndToEndTests(unittest.IsolatedAsyncioTestCase):
                             after = await http.get(interactions[-1]["link"], follow_redirects=False)
                         interactions[-1]["view_status_after"] = after.status_code
             finally:
-                await pool.close()
+                await host.close()
                 await provider.close()
         self.assertEqual(events[-1]["event"], "request.completed", events[-1])
         return events[-1]["data"]["response"]["text"], interactions, provider

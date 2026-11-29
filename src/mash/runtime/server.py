@@ -217,10 +217,6 @@ class AgentServer:
         if context is not None and not isinstance(context, str):
             return _json_error(400, "INVALID_REQUEST", "context must be a string")
 
-        host = payload.get("host")
-        if host is not None and not isinstance(host, dict):
-            return _json_error(400, "INVALID_REQUEST", "host must be an object")
-
         parent = payload.get("parent")
         if parent is not None:
             try:
@@ -264,7 +260,6 @@ class AgentServer:
                 message=message,
                 session_id=session_id.strip(),
                 structured_output=structured_output,
-                host_snapshot=host,
                 context=context,
                 metadata=metadata,
                 request_id=request_id,
