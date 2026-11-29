@@ -245,7 +245,7 @@ async def view_stage() -> None:
     app = FastAPI()
     app.include_router(build_browser_link_router())
     app.state.runtime_state = SimpleNamespace(
-        pool=SimpleNamespace(get_browsers=lambda: browsers),
+        host=SimpleNamespace(get_browsers=lambda: browsers),
         host_secret="smoke-secret",
         public_url="http://127.0.0.1:18080",
     )

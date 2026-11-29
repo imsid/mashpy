@@ -63,7 +63,7 @@ function AgentCard({ agent, usedIn, highlighted }) {
             ))}
           </div>
         ) : (
-          <span className="text-xs text-slate-400">No host or workflow references.</span>
+          <span className="text-xs text-slate-400">The companion does not route here, and no workflow uses it.</span>
         )}
       </div>
       <div className="flex flex-wrap gap-4">
@@ -84,14 +84,15 @@ function AgentCard({ agent, usedIn, highlighted }) {
 export default function Agents() {
   const location = useLocation();
   const state = useApi(async () => {
-    const [deployment, catalog] = await Promise.all([
+    const [deployment, host, catalog] = await Promise.all([
       api.listAgents(),
+      api.getHost(),
       api.listWorkflows(),
     ]);
     const definitions = await Promise.all(
       (catalog.workflows || []).map((workflow) => api.getWorkflow(workflow.workflow_id)),
     );
-    return { ...deployment, workflowDefinitions: definitions };
+    return { ...deployment, host, workflowDefinitions: definitions };
   }, []);
 
   useEffect(() => {
@@ -104,11 +105,11 @@ export default function Agents() {
     <div>
       <PageHeader
         title="Agents"
-        description="The role-less agent pool — the building blocks for hosts."
+        description="Every agent on the host. The companion routes each message to one of its member agents."
       />
       <Async state={state} empty={(d) => !d.agents?.length}>
         {(data) => {
-          const usage = buildAgentUsage(data.hosts, data.workflowDefinitions);
+          const usage = buildAgentUsage(data.host, data.workflowDefinitions);
           const agents = [...data.agents].sort((a, b) =>
             a.agent_id.localeCompare(b.agent_id),
           );

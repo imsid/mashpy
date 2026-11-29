@@ -46,7 +46,7 @@ for server_name, tools in manager.get_all_tools().items():
         agent.tools.register(adapter)
 ```
 
-A server that adds tools later shows them after the agent restarts (`POST /api/v1/agent/{agent_id}/disable`, then `/enable`, or a deploy).
+A server that adds tools later shows them after the agent's process restarts, with the host or a deploy.
 
 Remote tools get namespaced names, like `mcp_github_search_issues` for a `search_issues` tool on the `github` server, with the original name and server kept in metadata for routing the call back. The prefix lets the model tell remote tools apart from local ones (and from the same tool name on two different servers), and it keeps the registry's flat namespace collision-free.
 

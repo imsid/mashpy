@@ -1,6 +1,6 @@
 ---
 title: The Companion
-description: How a host is composed over the pool, and how the built-in companion classifies each message and routes it to one agent or workflow, with no model call between the agent and the user.
+description: What a host is made of, and how the built-in companion classifies each message and routes it to one agent or workflow, with no model call between the agent and the user.
 date: 2026-11-28
 author: imsid
 tags:
@@ -18,16 +18,16 @@ agent at all. The Slack bot posts every one of these to the same host and
 never names an agent.
 
 Every event to a host starts on the built-in companion, which picks where the
-message goes. This post covers how a host is composed and how the companion
+message goes. This post covers what a host is made of and how the companion
 routes.
 
-## Hosts over a pool
+## The host
 
-A deployment is a flat pool of agents and workflows, and hosts are
-compositions over it:
+A deployment is one host: the agents and workflows the app registers on the
+builder.
 
 ```python
-pool = (
+host = (
     HostBuilder()
     .agent(AnalystAgent(), metadata=AgentMetadata(
         display_name="Analyst",
@@ -37,24 +37,21 @@ pool = (
     ))
     .agent(ResearchAgent(), metadata=AgentMetadata(...))
     .workflow(WEEKLY_METRICS)
-    .host(Host(host_id="team-bot", agents=("analyst", "researcher"),
-               workflows=("weekly-metrics",)))
     .build()
 )
 ```
 
-A `Host` is an immutable value: an id and the agent and workflow ids it
-includes. It can be defined in code like above, or on a running pool with
-`PUT /api/v1/hosts/{host_id}` or `mash compose`. An agent can be in any
-number of hosts. A host with one agent is how an app talks to that agent.
+Every agent and workflow added this way is a member: something the companion
+can route to. A host with one agent is how an app talks to that agent. The
+builder also registers `companion`, an agent the app never writes, which
+routes and is never a route itself. `enable_evals()` adds its two workflows as
+members. Its agents, and Cortex's, are registered without being members.
 
-The builder also registers `companion`, an agent the app never writes. A host
-never lists it; it routes for every host.
-
-When an event starts, the companion's request snapshots `{host_id, agents,
-workflows}` into its metadata on `invoke_agent.start`. A recovered request
-routes with the composition it started with, and redefining a host affects
-only events that start later.
+Each agent runs in its own process, and each of those processes builds the
+same host from the app's code. The companion's process reads the member list
+from its own copy, so the host and the companion always agree on what can be
+routed to. A deploy that changes the agents changes the list for every event
+after it.
 
 ## The classifier
 
@@ -117,10 +114,10 @@ parent = {
 Each agent runs in its own process, so starting the request is an HTTP call.
 The companion's process posts it to the host's `/h2a` relay with its agent
 token. The relay accepts a `conversation` parent only from the companion, only
-in the parent request's session, and only for an agent in the host snapshot
-stored with the parent request. It copies the parent's app and policy onto
-the routed request. The companion cannot widen its host or act for another
-app or policy.
+in the parent request's session, and only for one of the host's member
+agents. It copies the parent's app and policy onto the routed request. The
+companion cannot reach past the host's members or act for another app or
+policy.
 
 The companion's request ends with `routed` in its response metadata, naming
 the agent and the request. The host's `EventService` sees it and follows the

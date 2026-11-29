@@ -1,6 +1,6 @@
 ---
 name: gen-synthetic-evals
-description: Generate a synthetic eval dataset and scoring rubric for a host composition.
+description: Generate a synthetic eval dataset and scoring rubric for a host.
 ---
 
 # Gen Synthetic Evals
@@ -8,13 +8,13 @@ description: Generate a synthetic eval dataset and scoring rubric for a host com
 Use this skill only for workflow id `gen-synthetic-evals` and step id `generate`.
 
 Purpose: generate synthetic test-case rows and a weighted scoring rubric for
-the host composition described in the request. You only generate — the
+the host described in the request. You only generate — the
 workflow validates and persists your structured output in a later code step.
 Do not call any workflow tool.
 
 The request's `input` object is the generation brief:
 
-- `host_id`, `user_guidance`, `row_count` — the trigger parameters.
+- `user_guidance`, `row_count` — the trigger parameters.
 - `agent_profiles` — the host's agents, which the built-in companion routes
   each request to; each profile carries the agent's declared `capabilities`,
   `description`, and `usage_guidance`.

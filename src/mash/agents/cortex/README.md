@@ -1,8 +1,8 @@
 # Cortex
 
 `src/mash/agents/cortex` is Mash's per-app memory. The host keeps one Cortex
-per app in Postgres, shared by every agent in the pool and built from every
-session in the app. A pool turns it on
+per app in Postgres, shared by every agent on the host and built from every
+session in the app. A host turns it on
 with `HostBuilder().enable_cortex(profile_max_chars=4000)`.
 
 - `models.py`: `CortexSettings`, `CortexEntry`, `CortexSnapshot`,
@@ -14,7 +14,7 @@ with `HostBuilder().enable_cortex(profile_max_chars=4000)`.
 - `tools.py`: `CortexReader`, the profile block and `search_cortex`.
 - `spec.py`: `CortexAgentSpec`, agent id `cortex-agent`.
 - `workflows.py`: the `cortex-build` workflow.
-- `context.py`: `CortexRuntimeContext`, the pool, settings and store the
+- `context.py`: `CortexRuntimeContext`, the host, settings and store the
   workflow steps and API routes share on the host.
 - `routes.py`: the Cortex API router.
 
@@ -29,7 +29,7 @@ app row deletes its entries.
 
 ## Reads in agent processes
 
-`build_agent_server` gives each runtime a `CortexReader` when the pool
+`build_agent_server` gives each runtime a `CortexReader` when the host
 enables Cortex. Reads run in the agent's process, which holds the database
 credentials; agents' code runs in the policy's sandbox, which has no route to
 the database.

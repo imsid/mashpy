@@ -116,7 +116,6 @@ def build_turn_agent(
     self: "AgentRuntime",
     *,
     session_id: str,
-    host: dict[str, Any] | None = None,
     app_id: str | None = None,
     policy: dict[str, Any] | None = None,
     parent_kind: str | None = None,
@@ -127,10 +126,8 @@ def build_turn_agent(
     tools bound to the request: the conversation tools for its session and
     app, and ``search_cortex`` for its app. The request's policy narrows the
     sandbox and browser tools. A request the companion routed gets
-    ``read_board`` and ``search_board`` over its session. ``host`` is the
-    request's composition, kept for callers.
+    ``read_board`` and ``search_board`` over its session.
     """
-    del host
     base = self.agent
     config = replace(base.config)
     config.system_prompt = self.system_prompt

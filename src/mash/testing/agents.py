@@ -4,7 +4,7 @@
 its own ``127.0.0.1`` port, and a host relay (``/h2a``, ``/sandbox`` and
 ``/browser``) on another, so every request, routed request, workflow step,
 sandbox and browser call takes the
-same HTTP path as with agent processes. The servers share the pool's stores,
+same HTTP path as with agent processes. The servers share the host's stores,
 standing in for the shared Postgres.
 """
 
@@ -32,7 +32,7 @@ DEFAULT_LOCAL_SECRET = "local-agents"
 
 
 class _Unowned:
-    """A store shared with the pool: the agent server must not close it."""
+    """A store shared with the host: the agent server must not close it."""
 
     def __init__(self, store: Any) -> None:
         self._store = store
@@ -53,8 +53,8 @@ class _Server(uvicorn.Server):
 class LocalAgentProvider:
     """Each agent's ``AgentServer`` on a localhost port in this process."""
 
-    def __init__(self, pool: Any, *, host_secret: str = DEFAULT_LOCAL_SECRET) -> None:
-        self._pool = pool
+    def __init__(self, host: Any, *, host_secret: str = DEFAULT_LOCAL_SECRET) -> None:
+        self._host = host
         self._host_secret = host_secret
         self._running: dict[str, tuple[_Server, asyncio.Task[None], AgentEndpoint]] = {}
         self._relay: tuple[_Server, asyncio.Task[None]] | None = None
@@ -71,13 +71,13 @@ class LocalAgentProvider:
             return running[2]
         relay_url = await self._ensure_relay()
         token = derive_agent_token(self._host_secret, agent_id)
-        spec = self._pool.get_registered_agent_spec(agent_id)
-        shared_memory = self._pool.get_memory_store(agent_id)
+        spec = self._host.get_registered_agent_spec(agent_id)
+        shared_memory = self._host.get_memory_store(agent_id)
         runtime = AgentRuntime.from_spec(
             spec,
-            runtime_database_url=self._pool.runtime_database_url,
+            runtime_database_url=self._host.runtime_database_url,
             session_id=str(uuid.uuid4()),
-            runtime_store=_Unowned(self._pool.get_runtime_store()),
+            runtime_store=_Unowned(self._host.get_runtime_store()),
             memory_store=(
                 _Unowned(shared_memory)
                 if shared_memory is not None
@@ -85,12 +85,12 @@ class LocalAgentProvider:
             ),
         )
         runtime.attach_host_access(
-            HostRelay(self._pool, host_api_url=relay_url, token=token)
+            HostRelay(self._host, host_api_url=relay_url, token=token)
         )
         # As in an agent process: a spec can opt out of the sandbox tools.
-        if self._pool.get_sandboxes() is not None and spec.enable_sandbox():
+        if self._host.get_sandboxes() is not None and spec.enable_sandbox():
             runtime.enable_sandbox_tools(host_api_url=relay_url, token=token)
-        browsers = getattr(self._pool, "get_browsers", lambda: None)()
+        browsers = getattr(self._host, "get_browsers", lambda: None)()
         if browsers is not None and spec.browser_sites():
             runtime.enable_browser_tools(host_api_url=relay_url, token=token)
         server = AgentServer(runtime, token=token)
@@ -128,7 +128,7 @@ class LocalAgentProvider:
                 relay.include_router(build_browser_router())
                 relay.include_router(build_browser_link_router())
                 relay.state.runtime_state = AppRuntimeState(
-                    pool=self._pool,
+                    host=self._host,
                     eval_service=None,
                     api_key=None,
                     default_events_limit=2000,

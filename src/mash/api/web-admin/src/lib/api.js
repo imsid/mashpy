@@ -142,7 +142,7 @@ export const api = {
   openapi,
   createSession,
 
-  // --- Deployment / pool ---
+  // --- Deployment ---
   health: () => request('/health'),
   listAgents: () => request('/agent'),
   listThoughts: (params) => request('/telemetry/thoughts', { params }),
@@ -153,13 +153,9 @@ export const api = {
   listToolInvocations: () => request('/telemetry/tool-invocations'),
   listSkillInvocations: () => request('/telemetry/skill-invocations'),
 
-  // --- Hosts ---
-  listHosts: () => request('/hosts'),
-  getHost: (hostId) => request(`/hosts/${encodeURIComponent(hostId)}`),
-  getHostSnapshot: (hostId) =>
-    request(`/hosts/${encodeURIComponent(hostId)}/snapshot`),
-  defineHost: (hostId, body) =>
-    request(`/hosts/${encodeURIComponent(hostId)}`, { method: 'PUT', body }),
+  // --- Host ---
+  getHost: () => request('/host'),
+  getHostSnapshot: () => request('/host/snapshot'),
   postEvent: (sessionId, body) =>
     request(`/sessions/${encodeURIComponent(sessionId)}/events`, { method: 'POST', body }),
 

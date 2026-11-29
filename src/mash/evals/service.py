@@ -35,11 +35,10 @@ class EvalService:
     async def list_evals(
         self,
         *,
-        host_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[Eval]:
-        return await self._store.list_evals(host_id=host_id, limit=limit, offset=offset)
+        return await self._store.list_evals(limit=limit, offset=offset)
 
     async def get_eval_detail(self, eval_id: str) -> dict[str, Any]:
         eval_ = await self._store.get_eval(eval_id)
@@ -365,7 +364,7 @@ def diff_agent_specs(
     """Per-agent field-level delta between two agent-spec snapshots.
 
     Both inputs map ``agent_id -> spec-snapshot`` (see
-    ``Pool.snapshot_host_agent_specs``). Returns one entry per agent that
+    ``Host.snapshot_agent_specs``). Returns one entry per agent that
     changed, was added, or was removed, listing the fields that differ.
     Computed at comparison time only — deltas are never stored.
     """

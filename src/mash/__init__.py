@@ -3,7 +3,7 @@
 Agents and workflows import as peers from the package root:
 
     from mash import (
-        AgentSpec, AgentMetadata, Host, HostBuilder, Pool,
+        AgentSpec, AgentMetadata, Host, HostBuilder,
         WorkflowSpec, CodeStep, AgentStep, StepContext,
     )
 
@@ -15,7 +15,7 @@ from importlib.metadata import PackageNotFoundError, metadata, version
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from mash.runtime import AgentMetadata, AgentSpec, Host, HostBuilder, Pool
+    from mash.runtime import AgentMetadata, AgentSpec, Host, HostBuilder
     from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowSpec
 
 _DEFAULT_DOCS_URL = "https://github.com/imsid/mashpy#readme"
@@ -47,7 +47,6 @@ _EXPORTS: dict[str, str] = {
     "AgentMetadata": "mash.runtime",
     "Host": "mash.runtime",
     "HostBuilder": "mash.runtime",
-    "Pool": "mash.runtime",
     # The leaf module, not mash.workflows: authoring-time imports must not
     # load the workflow service and engine.
     "WorkflowSpec": "mash.workflows.spec",
@@ -72,7 +71,6 @@ __all__ = [
     "AgentMetadata",
     "Host",
     "HostBuilder",
-    "Pool",
     "WorkflowSpec",
     "CodeStep",
     "AgentStep",

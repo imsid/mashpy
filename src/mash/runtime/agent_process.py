@@ -1,19 +1,20 @@
-"""Serving one agent of a pool in its own process.
+"""Serving one agent of a host in its own process.
 
-The host runs ``mash agent serve`` as a child process per agent. It imports the
-same ``build_pool()`` the host runs, serves one agent from it behind an
+The host runs ``mash agent serve`` as a child process per agent. It builds the
+same host the serving process runs, under the serving host's id
+(``MASH_HOST_ID``), serves one agent from it behind an
 ``AgentServer`` on a localhost port, and reaches the host for everything else: the companion's routed requests and workflow runs go to the host's H2A relay
 (``{host}/h2a``) with the agent's token, and the host checks them against the
-request's host snapshot.
+host's members, the same list this process builds.
 When the host has sandboxes, every agent served here gets ``run_code``,
 ``sandbox_put`` and ``sandbox_get``, which act in the request policy's sandbox
 through the host's ``/sandbox`` relay, unless its spec's ``enable_sandbox()``
 returns False. When the host has browsers, an agent whose spec lists sites
 (``browser_sites()``) also gets the browser tools, which act in the request
 policy's browser through the host's ``/browser`` relay. When
-the pool enables Cortex, it also gets read access to the request app's Cortex.
-The pool itself is never started in an agent process; it only supplies the
-agent's spec and the metadata of the agents it may call.
+the host enables Cortex, it also gets read access to the request app's Cortex.
+The host itself is never started in an agent process; it only supplies the
+agent's spec, its members and their metadata.
 """
 
 from __future__ import annotations
@@ -43,20 +44,24 @@ MASH_PARENT_PID_ENV = "MASH_PARENT_PID"
 class HostRelay:
     """Host access for an agent process: the host's agents resolve to the relay."""
 
-    def __init__(self, pool: Any, *, host_api_url: str, token: str) -> None:
-        self._pool = pool
+    def __init__(self, host: Any, *, host_api_url: str, token: str) -> None:
+        self._host = host
         self._relay_url = f"{host_api_url.rstrip('/')}/h2a"
         self._token = token
         self._clients: dict[str, AgentClient] = {}
         self._workflow_client: WorkflowRelayClient | None = None
 
+    def members(self) -> dict[str, Any]:
+        """The host's member agents and workflows, which the companion routes among."""
+        return self._host.members()
+
     def get_agent_metadata(self, agent_id: str) -> AgentMetadata | None:
-        return self._pool.get_agent_metadata(agent_id)
+        return self._host.get_agent_metadata(agent_id)
 
     def get_workflow(self, workflow_id: str) -> Any:
-        """The workflow's spec, as the pool registered it, or None."""
+        """The workflow's spec, as the host registered it, or None."""
         try:
-            return self._pool.get_workflow_registry().get(workflow_id)
+            return self._host.get_workflow_registry().get(workflow_id)
         except KeyError:
             return None
 
@@ -74,7 +79,7 @@ class HostRelay:
 
 
 def build_agent_server(
-    pool: Any,
+    host: Any,
     agent_id: str,
     *,
     token: str,
@@ -83,11 +88,11 @@ def build_agent_server(
     sandbox_tools: bool = False,
     browser_tools: bool = False,
 ) -> AgentServer:
-    """Build the ``AgentServer`` for one agent of ``pool``."""
+    """Build the ``AgentServer`` for one agent of ``host``."""
     resolved_agent_id = str(agent_id or "").strip()
-    spec = pool.get_registered_agent_spec(resolved_agent_id)
+    spec = host.get_registered_agent_spec(resolved_agent_id)
     if spec is None:
-        raise ValueError(f"agent '{resolved_agent_id}' is not registered in the pool")
+        raise ValueError(f"agent '{resolved_agent_id}' is not registered on the host")
     if not str(token or "").strip():
         raise ValueError("agent token is required")
     if not str(host_api_url or "").strip():
@@ -100,18 +105,18 @@ def build_agent_server(
         token=token,
     )
     server.runtime.attach_host_access(
-        HostRelay(pool, host_api_url=host_api_url, token=token)
+        HostRelay(host, host_api_url=host_api_url, token=token)
     )
     if sandbox_tools and spec.enable_sandbox():
         server.runtime.enable_sandbox_tools(host_api_url=host_api_url, token=token)
     if browser_tools and spec.browser_sites():
         server.runtime.enable_browser_tools(host_api_url=host_api_url, token=token)
-    if pool.cortex is not None:
+    if host.cortex is not None:
         from mash.agents.cortex import CortexReader, CortexStore
         from mash.core.database import resolve_database_url
 
         database_url = runtime_database_url or resolve_database_url()
-        server.runtime.enable_cortex(CortexReader(CortexStore(database_url), pool.cortex))
+        server.runtime.enable_cortex(CortexReader(CortexStore(database_url), host.cortex))
     return server
 
 

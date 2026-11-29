@@ -12,9 +12,8 @@ tags:
 
 A Mash app ships its own client by configuring `App`. It uses the same live
 REPL, request streaming, session picker and one-shot commands as `mash`.
-Deploy your pool first, define a host with `HostBuilder.host(...)` or
-`mash compose --host my-app --agents my-agent,docs-copilot`, and create the
-policy its events run under with `mash policy put my-app --file policy.json`.
+Deploy your host first, and create the policy its events run under with
+`mash policy put my-app --file policy.json`.
 
 ## Define the client
 
@@ -30,7 +29,6 @@ def hello(ctx, args):
 
 app = App(
     name="my-app",
-    default_host="my-app",
     default_base_url="http://127.0.0.1:8000",
     env_prefix="MY_APP",
     default_app="my-app",
@@ -47,9 +45,9 @@ def main() -> int:
 
 Every message is an event posted to the host, and every event names an app
 and a policy. Here each operating-system user gets a policy of their own, so
-each has their own sandbox and browser profile. `--host` overrides the app's
-target. The host and its composition belong to the deployment; opening the
-client does not change them.
+each has their own sandbox and browser profile. The client talks to whatever
+host the URL points at; which agents it routes to is decided by that host's
+deploy.
 
 Register the executable in `pyproject.toml`:
 
@@ -80,7 +78,7 @@ a string or a callable. The policy must already exist on the deployment.
 
 ```bash
 my-app connect --app-id my-app --policy-id my-app-sam
-my-app repl --policy-id my-app-sam --host my-app
+my-app repl --policy-id my-app-sam
 ```
 
 The app name appears in its header and names its history file under

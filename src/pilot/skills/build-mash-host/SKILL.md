@@ -1,80 +1,72 @@
 ---
 name: build-mash-host
-description: Compose several Mash agents and workflows into a host that the companion routes.
+description: Put several Mash agents and workflows on one host that the companion routes.
 ---
 
 # Build a Mash Host
 
-You are helping a developer compose several Mash agents into a multi-agent
-application. The model to keep in mind:
+You are helping a developer put several Mash agents behind one entry point.
+The model to keep in mind:
 
 | Concept | Role |
 |---|---|
-| `Pool` | The deployed flat pool of agents — the unit of deploy |
-| `Host` | A set of agents and workflows from the pool — the unit of composition |
-| `companion` | The built-in agent every pool has; it takes every host request and routes it |
+| `Host` | The agents and workflows deployed together: the unit of deploy |
+| `companion` | The built-in agent every host has; every event starts on it and it routes the message |
 | `AgentMetadata` | Required self-description registered with every agent; the companion routes by it |
-| `HostBuilder` | Fluent builder producing a `Pool` from agents, workflows, and host definitions |
+| `HostBuilder` | Fluent builder that registers agents and workflows and builds the `Host` |
 
-Every agent in a host is the same kind of member. The companion decides, per
-user message, which of them run and how many, or which workflow runs, waits
-for them and writes the answer. One pool can serve many hosts at once, and an
-agent can be in any number of them.
+Every agent and workflow added on the builder is a member: the companion
+decides, per user message, which one runs, waits for it and returns the
+answer. To serve a different set of agents, deploy another host.
 
-This skill covers composition and routing. For scaffolding each individual
-agent (tools, LLM provider, `AgentConfig`, env vars, serving), load
+This skill covers the host and routing. For scaffolding each individual agent
+(tools, LLM provider, `AgentConfig`, env vars, serving), load
 `build-mash-agent`; for durable step pipelines, load `build-mash-workflow`.
 
-## Step 1: Register Agents into the Pool
-
-Register every agent into the flat pool, then compose a `Host` over it:
+## Step 1: Register the agents and workflows
 
 ```python
-from mash import AgentMetadata, Host, HostBuilder
+from mash import AgentMetadata, HostBuilder
 
-pool = (
-    HostBuilder()
-    .agent(BillingAgent(), metadata=AgentMetadata(...))
-    .agent(
-        ResearchAgent(),
-        metadata=AgentMetadata(
-            display_name="Research Agent",
-            description="Handles deep research queries.",
-            capabilities=["web search", "document analysis"],
-            usage_guidance="Research-heavy questions.",
-        ),
+
+def build_host():
+    return (
+        HostBuilder()
+        .agent(BillingAgent(), metadata=AgentMetadata(...))
+        .agent(
+            ResearchAgent(),
+            metadata=AgentMetadata(
+                display_name="Research Agent",
+                description="Handles deep research queries.",
+                capabilities=["web search", "document analysis"],
+                usage_guidance="Research-heavy questions.",
+            ),
+        )
+        .workflow(MY_PIPELINE)   # optional; the companion can route to it too
+        .build()
     )
-    .host(Host(host_id="assistant", agents=("billing", "research")))
-    .build()
-)
 ```
 
-`AgentMetadata` is required for every pooled agent — registration rejects an
-agent without it. Write it like routing documentation, not marketing copy:
-the companion's model reads it to decide which agent gets a message.
-
-A host never lists `companion`. A `Host` can also attach workflows
-(`Host(..., workflows=("my-pipeline",))`), which the companion runs when a
-message asks for exactly what one does; give each workflow
-`metadata={"display_name": ..., "description": ...}` so the companion can
-choose it. See `build-mash-workflow` for defining them.
+`AgentMetadata` is required for every agent; registration rejects an agent
+without it. Write it like routing documentation, not marketing copy: the
+companion's model reads it to decide which agent gets a message. Give each
+workflow `metadata={"display_name": ..., "description": ...}` so the
+companion can choose it. See `build-mash-workflow` for defining them.
 
 The companion needs a model: it picks a provider from `GEMINI_API_KEY`,
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OSS_BASE_URL`, and
 `COMPANION_AGENT_<PROVIDER>_MODEL` overrides the model. On Gemini it routes
 with `thinking_level` `low`; `COMPANION_AGENT_THINKING_LEVEL` sets another.
 
-## How Host Routing Works
+## How routing works
 
 Every message to a host is an event in a session. Each event starts as a
 request on the companion, whose classifier picks one of the host's agents or
 workflows from their `AgentMetadata` and workflow `metadata` descriptions,
 answers "what can you do" itself, or asks the user to pick an agent when none
 fits. The picked agent runs in the conversation's session and reads every
-earlier entry there, whichever agent wrote it. Routing quality depends on the
-descriptions: a vague `description` or `usage_guidance` produces vague
-routing. To
-talk to one agent, define a host with only that agent.
+earlier entry there, whichever agent wrote it. A vague `description` or
+`usage_guidance` produces vague routing.
 
 ```bash
 curl -X PUT http://127.0.0.1:8000/api/v1/policies/dev \
@@ -82,63 +74,28 @@ curl -X PUT http://127.0.0.1:8000/api/v1/policies/dev \
 
 curl -X POST http://127.0.0.1:8000/api/v1/sessions/s-1/events \
   -H "Content-Type: application/json" \
-  -d '{"event_id": "e-1", "host_id": "assistant", "app_id": "my-app",
-       "policy_id": "dev", "message": "find recent papers"}'
+  -d '{"event_id": "e-1", "app_id": "my-app", "policy_id": "dev",
+       "message": "find recent papers"}'
 # -> {"event_id": "e-1", "request_id": "...", "status": "queued", "seq": 1, ...}
 ```
 
-Stream results from `GET /v1/sessions/s-1/events/e-1/stream`. A session's
-events run one at a time, and each request snapshots the host composition
-when it starts, so redefining a host never affects running requests. An event
-for a dynamic host that is gone after a restart waits until the host is
-defined again.
+Stream results from `GET /api/v1/sessions/s-1/events/e-1/stream`. A
+session's events run one at a time.
 
-## Code-Defined vs Dynamic Hosts
-
-A host is just data (a few agent and workflow ids), so there are two ways to
-define one:
-
-- **Code-defined** (`.host(Host(...))` as above) — ships with the deploy and
-  is re-created on every restart. Use this for compositions that must always
-  exist, e.g. when other clients target the deployment.
-- **Dynamic** — defined on a running pool, in code with
-  `pool.define_host(Host(host_id="research-only", agents=("research",)))` or
-  over the API with an idempotent `PUT`:
-
-  ```bash
-  curl -X PUT http://127.0.0.1:8000/api/v1/hosts/research-only \
-    -H "Content-Type: application/json" \
-    -d '{"agents": ["research"], "workflows": []}'
-  ```
-
-  Dynamic hosts are in-memory: they disappear on restart and must be
-  re-`PUT` (the PUT is idempotent, so clients can safely define their
-  composition on every startup). If a composition references an agent that
-  isn't in the pool, the server rejects it with a clear error.
-
-Because hosts are cheap, a client can compose a host per task, route a few
-requests through it, and forget it.
-
-## Composing from the CLI
+## From the CLI
 
 ```bash
+mash host serve --host-app my_app.spec:build_host --port 8000
 mash connect --api-base-url http://127.0.0.1:8000 --api-key secret \
   --app-id my-app --policy-id dev
-mash agents                                          # what's in the pool
-mash compose --host assistant --agents billing,research
-mash repl                                            # routed through 'assistant'
+mash browse      # the agents and workflows the companion routes to
+mash repl
 ```
-
-`mash compose` issues the idempotent `PUT /v1/hosts/{host_id}` and pins later
-commands to that host; `mash hosts` lists defined compositions. The REPL
-target is fixed for its lifetime — exit and `mash compose` again to change
-composition. With a code-defined host (`.host(...)` in `build_pool()`), skip
-`mash compose` and `mash repl` against the shipped host directly.
 
 ## Reference Documentation
 
 - Runtime & hosting: `src/mash/runtime/README.md`
-- How composition and routing work: `docs/posts/companion.md`
+- How routing works: `docs/posts/companion.md`
 - Events, sessions and the HTTP flow: `docs/posts/events-and-sessions.md`
 - API server: `src/mash/api/README.md`
 - CLI: `src/mash/cli/README.md`

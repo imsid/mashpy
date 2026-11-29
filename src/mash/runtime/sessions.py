@@ -1,7 +1,7 @@
 """Session reads over the memory store and runtime event log.
 
 These read Postgres only, so the runtime and the host share them: the runtime
-for its own agent, the host for any agent that uses the pool's shared memory
+for its own agent, the host for any agent that uses the host's shared memory
 store.
 """
 

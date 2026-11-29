@@ -21,18 +21,18 @@ from mash.testing.runtime_fixtures import build_spec, metadata
 @contextmanager
 def _client(*, cortex: bool = True) -> Iterator[tuple[TestClient, object]]:
     builder = HostBuilder().agent(build_spec(agent_id="assistant"), metadata=metadata())
-    pool = (builder.enable_cortex() if cortex else builder).build()
+    host = (builder.enable_cortex() if cortex else builder).build()
     config = MashHostConfig(
         runtime_database_url="postgresql://test/runtime"
     )
-    # The pool's built-in agents build their LLM providers at startup.
+    # The host's built-in agents build their LLM providers at startup.
     with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
-        with TestClient(create_app(pool, config=config)) as client:
-            yield client, pool
+        with TestClient(create_app(host, config=config)) as client:
+            yield client, host
 
 
-def _store(pool):
-    return cortex_context(pool).require_store()
+def _store(host):
+    return cortex_context(host).require_store()
 
 
 def test_routes_exist_only_with_cortex() -> None:
@@ -41,7 +41,7 @@ def test_routes_exist_only_with_cortex() -> None:
 
 
 def test_app_entries_are_created_listed_edited_and_deleted() -> None:
-    with _client() as (client, pool):
+    with _client() as (client, host):
         assert client.get("/api/v1/cortex/apps/app-1").json()["error"]["code"] == "CORTEX_NOT_FOUND"
 
         created = client.post(
@@ -72,8 +72,8 @@ def test_app_entries_are_created_listed_edited_and_deleted() -> None:
 
 
 def test_editing_a_build_entry_pins_it() -> None:
-    with _client() as (client, pool):
-        mem = _store(pool)._mem
+    with _client() as (client, host):
+        mem = _store(host)._mem
         mem.profiles["app-1"] = "Uses imperial."
         mem.entries["e-1"] = CortexEntry(
             entry_id="e-1", app_id="app-1", topic="units", content="Uses imperial",
@@ -97,8 +97,8 @@ def test_editing_a_build_entry_pins_it() -> None:
 
 
 def test_entries_page_newest_first() -> None:
-    with _client() as (client, pool):
-        mem = _store(pool)._mem
+    with _client() as (client, host):
+        mem = _store(host)._mem
         mem.profiles["app-1"] = ""
         for index in range(3):
             entry_id = f"e-{index}"
@@ -117,7 +117,7 @@ def test_entries_page_newest_first() -> None:
 
 
 def test_deleting_a_user_removes_everything() -> None:
-    with _client() as (client, pool):
+    with _client() as (client, host):
         client.post("/api/v1/cortex/apps/app-1/entries", json={"topic": "a", "content": "b"})
 
         assert client.delete("/api/v1/cortex/apps/app-1").json()["data"] == {"deleted": "app-1"}

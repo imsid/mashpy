@@ -12,7 +12,7 @@ from mash.core.llm import LLMProvider
 from mash.core.llm.types import LLMContentBlock, LLMResponse, LLMTokenUsage
 from mash.memory.board import entry_tokens
 from mash.memory.failed_turns import failed_turn_metadata, format_failed_request
-from mash.runtime import Host, HostBuilder
+from mash.runtime import HostBuilder
 from mash.runtime.engine import loop as loop_module
 from mash.runtime.engine.loop import RequestRun
 from mash.testing.runtime_fixtures import (
@@ -103,27 +103,26 @@ class FailedTurnReplayTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict(
                 os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}
             ), patch_companion_llm(RoutingLLMProvider("research")):
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(spec, metadata=metadata())
-                    .host(Host(host_id="h", agents=("research",)))
                     .build()
                 )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
                     async def _ask(message: str) -> str:
-                        accepted = await pool.submit_host_request(
-                            "h", message=message, session_id="s-1", app_id="app-1", policy_id="p-1"
+                        accepted = await host.submit_request(
+                            message=message, session_id="s-1", app_id="app-1", policy_id="p-1"
                         )
                         request_id = accepted["request_id"]
-                        async for event in pool.get_client("companion").stream_response(
+                        async for event in host.get_client("companion").stream_response(
                             request_id, timeout=10
                         ):
                             if event.get("event") == "request.completed":
                                 route = event["data"]["response"]["metadata"]["routed"]
                                 break
-                        async for event in pool.get_client("research").stream_response(
+                        async for event in host.get_client("research").stream_response(
                             route["request_id"], timeout=10
                         ):
                             if event.get("event") in {"request.completed", "request.error"}:
@@ -133,7 +132,7 @@ class FailedTurnReplayTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await _ask("refresh my follows"), "request.completed")
                     self.assertEqual(await _ask("dive into the Nvidia story"), "request.error")
 
-                    runtime = pool._agent_provider.agent_servers["research"].runtime
+                    runtime = host._agent_provider.agent_servers["research"].runtime
                     first, failed = await runtime.store.read_entries("s-1")
                     self.assertEqual(failed["agent_id"], "research")
                     self.assertEqual(failed["user_message"], "dive into the Nvidia story")
@@ -186,7 +185,7 @@ class FailedTurnReplayTests(unittest.IsolatedAsyncioTestCase):
                     )
                     self.assertEqual(await runtime.store.count_app_turns("app-1"), 2)
                 finally:
-                    await pool.close()
+                    await host.close()
 
 
 class FailedTurnScopeTests(unittest.IsolatedAsyncioTestCase):

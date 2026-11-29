@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from mash.runtime.structured_output import normalize_structured_output_schema
 
 if TYPE_CHECKING:
-    from mash.runtime.host.host import Pool
+    from mash.runtime.host.host import Host
 
 
 _WORKFLOW_TASK_STRUCTURED_OUTPUT = {
@@ -33,7 +33,7 @@ def agent_step_request_id(workflow_run_id: str, task_id: str, attempt: int = 1) 
 
 
 async def post_inline_agent_request(
-    pool: "Pool",
+    host: "Host",
     *,
     agent_id: str,
     message: str,
@@ -45,7 +45,6 @@ async def post_inline_agent_request(
     app_id: str,
     policy_id: str,
     policy: dict[str, Any],
-    host_snapshot: dict[str, Any] | None = None,
     attempt: int = 1,
 ) -> str:
     """Submit one agent request on behalf of a workflow step and return its id.
@@ -58,7 +57,7 @@ async def post_inline_agent_request(
         if isinstance(structured_output, dict)
         else _WORKFLOW_TASK_STRUCTURED_OUTPUT
     )
-    return await pool.get_client(agent_id).post_request(
+    return await host.get_client(agent_id).post_request(
         message,
         session_id=session_id,
         app_id=app_id,
@@ -66,7 +65,6 @@ async def post_inline_agent_request(
         policy=policy,
         structured_output=normalized,
         request_id=agent_step_request_id(workflow_run_id, task_id, attempt),
-        host=host_snapshot,
         parent={
             "kind": "workflow",
             "workflow_id": workflow_id,
@@ -77,10 +75,10 @@ async def post_inline_agent_request(
 
 
 async def collect_terminal_payload(
-    pool: "Pool", agent_id: str, request_id: str
+    host: "Host", agent_id: str, request_id: str
 ) -> dict[str, Any]:
     """Follow the request's stream to its end; its completed payload, or raise."""
-    client = pool.get_client(agent_id)
+    client = host.get_client(agent_id)
     async for event in client.stream_response(request_id):
         event_name = str(event.get("event") or "")
         payload = event.get("data")

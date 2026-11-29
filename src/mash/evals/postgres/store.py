@@ -63,15 +63,10 @@ class _InMemoryEvalStore:
     async def list_evals(
         self,
         *,
-        host_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[Eval]:
-        rows = [
-            e
-            for e in self._evals.values()
-            if host_id is None or e.host_id == host_id
-        ]
+        rows = list(self._evals.values())
         rows.sort(key=lambda e: e.created_at, reverse=True)
         return rows[offset : offset + limit]
 
@@ -292,14 +287,13 @@ class PostgresEvalStore:
     async def list_evals(
         self,
         *,
-        host_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[Eval]:
         await self.open()
         if self._mem is not None:
-            return await self._mem.list_evals(host_id=host_id, limit=limit, offset=offset)
-        return await loaders.list_evals(self._pool, host_id=host_id, limit=limit, offset=offset)
+            return await self._mem.list_evals(limit=limit, offset=offset)
+        return await loaders.list_evals(self._pool, limit=limit, offset=offset)
 
     async def get_eval(self, eval_id: str) -> Eval | None:
         await self.open()

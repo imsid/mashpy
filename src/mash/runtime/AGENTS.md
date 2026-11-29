@@ -2,15 +2,17 @@
 
 ## What Must Stay True
 - `AgentSpec` remains the runtime contract for building agents.
-- `HostBuilder` composes a flat pool and hosts of agents and workflows; the built-in companion routes every host request with a classifier and runs no agent loop.
+- `HostBuilder` builds one `Host`, the unit of deploy, from the agents and workflows the app registers; the built-in companion routes every event among the host's members with a classifier and runs no agent loop.
 - `AgentRuntime` is the per-agent execution core.
 - `AgentServer` is the per-agent HTTP/SSE adapter.
-- `Pool` owns agent registration, host definitions, and lifecycle.
+- `Host` owns agent registration, the member list, and lifecycle.
+- `host_id` is internal: new per build, shared with agent processes through `MASH_HOST_ID`, stamped on what the host writes. Clients never send it, and no session binding, lookup or filter depends on it.
+- The companion reads the members from the host its own process built, never from the request.
 - Hosted request execution is event-sourced through `runtime_store`.
 - `RequestEngine` and the `engine/` package remain the durability boundary; a request's durable state is its `runtime_request` row and its events.
 - `memory_store` and `runtime_store` remain separate responsibilities.
 - `AgentRuntime` receives stores via constructor injection — it never creates or closes them.
-- `Pool` owns shared store instances and their lifecycle; `AgentServer` owns its own.
+- `Host` owns shared store instances and their lifecycle; `AgentServer` owns its own.
 - Runtime servers and clients preserve the current host/session contracts.
 - A routed request's id is derived from the companion's request id (`routed_request_id`), and it runs in the companion's session.
 - Every step of the companion's route records its output as an event with a dedupe key, so a recovered companion request makes no model call twice and starts no request or workflow run twice.
@@ -22,7 +24,7 @@
 
 ## Change Rules
 - Keep the root package small. Prefer `engine/`, `events/`, and `host/` for bounded internals.
-- Keep host composition, transport, request coordination, and runtime lifecycle logic in this package.
+- Keep the host, transport, request coordination, and runtime lifecycle logic in this package.
 - If hosted request lifecycle, replay semantics, or `RuntimeEventType` changes, update runtime docs and tests together.
 - If storage contracts or store lifecycle ownership change, update `AgentSpec` docs and the runtime README Stores section.
 - Only the companion routes, and only to its host's agents and workflows. Its routed request's reply, approvals and questions reach the user through the event; nothing is relayed through the companion.

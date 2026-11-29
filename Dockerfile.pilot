@@ -5,7 +5,7 @@ ENV PIP_NO_CACHE_DIR=1
 ENV MASH_DATA_DIR=/var/lib/mash
 ENV MASH_API_HOST=0.0.0.0
 ENV MASH_API_PORT=8000
-ENV MASH_HOST_APP=pilot.spec:build_pool
+ENV MASH_HOST_APP=pilot.spec:build_host
 
 WORKDIR /opt/mash
 

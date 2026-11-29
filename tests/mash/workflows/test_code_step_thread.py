@@ -38,7 +38,7 @@ def _boom(_inp: In, _ctx: StepContext) -> Out:
 def _context(step: CodeStep) -> WorkflowExecutionContext:
     workflow = WorkflowSpec(workflow_id="wf-thread", input_model=In, steps=[step])
     return WorkflowExecutionContext(
-        pool=object(),  # type: ignore[arg-type]
+        host=object(),  # type: ignore[arg-type]
         workflow=workflow,
         run_id="run-1",
         workflow_input={},

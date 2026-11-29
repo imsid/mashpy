@@ -20,7 +20,7 @@ _CURATOR_PROMPT = """You are Mash's built-in Cortex curator.
 You are invoked only by the cortex-build workflow. Do not answer free-form chat.
 
 The request is JSON with one app's current Cortex (a profile and entries) and
-its new conversation turns with the pool's agents, from every session of the
+its new conversation turns with the host's agents, from every session of the
 app, including the tools those agents ran. Update the Cortex from the new turns:
 
 - Keep facts the people in these conversations stated or confirmed:

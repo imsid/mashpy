@@ -269,7 +269,7 @@ function RubricTab({ evalId, rubric, locked, onUpdated }) {
 
 // ---- Experiments Tab ----
 
-function RunExperimentDrawer({ open, onClose, evalId, hostId, rowCount, rubric, onDone }) {
+function RunExperimentDrawer({ open, onClose, evalId, rowCount, rubric, onDone }) {
   const [job, setJob] = useState(null);
   const [error, setError] = useState(null);
   const [appId, setAppId] = useState('');
@@ -277,8 +277,8 @@ function RunExperimentDrawer({ open, onClose, evalId, hostId, rowCount, rubric, 
 
   // Live host state — exactly what the experiment will snapshot at run start.
   const snapshotState = useApi(
-    () => (open && hostId ? api.getHostSnapshot(hostId) : Promise.resolve(null)),
-    [open, hostId],
+    () => (open ? api.getHostSnapshot() : Promise.resolve(null)),
+    [open],
   );
   const composition = snapshotState.data?.host_composition;
   const specSnapshot = snapshotState.data?.agent_spec_snapshot || {};
@@ -308,7 +308,7 @@ function RunExperimentDrawer({ open, onClose, evalId, hostId, rowCount, rubric, 
     }
     try {
       const run = await api.runWorkflow('run-experiment', {
-        input: { eval_id: evalId, host_id: hostId },
+        input: { eval_id: evalId },
         app_id: appId.trim(),
         policy_id: policyId.trim(),
       });
@@ -333,7 +333,7 @@ function RunExperimentDrawer({ open, onClose, evalId, hostId, rowCount, rubric, 
       open={open}
       onClose={handleClose}
       title="New Experiment"
-      subtitle={`Runs eval ${evalId} against host ${hostId || ''}.`}
+      subtitle={`Runs eval ${evalId} against the host.`}
       footer={
         !job ? (
           <div className="flex justify-end gap-2">
@@ -406,7 +406,7 @@ function RunExperimentDrawer({ open, onClose, evalId, hostId, rowCount, rubric, 
               ) : agentIds.length ? (
                 <div className="space-y-2">
                   <div className="flex items-center gap-2 text-sm">
-                    <Chip>{hostId}</Chip>
+                    <Chip>{composition.host_id}</Chip>
                     <span className="text-xs text-slate-400">
                       The experiment records this state when it runs.
                     </span>
@@ -458,7 +458,7 @@ function RunExperimentDrawer({ open, onClose, evalId, hostId, rowCount, rubric, 
   );
 }
 
-function ExperimentsTab({ evalId, hostId, rowCount, rubric, experiments, onRunDone }) {
+function ExperimentsTab({ evalId, rowCount, rubric, experiments, onRunDone }) {
   const [runOpen, setRunOpen] = useState(false);
   const navigate = useNavigate();
 
@@ -551,7 +551,6 @@ function ExperimentsTab({ evalId, hostId, rowCount, rubric, experiments, onRunDo
         open={runOpen}
         onClose={() => setRunOpen(false)}
         evalId={evalId}
-        hostId={hostId}
         rowCount={rowCount}
         rubric={rubric}
         onDone={() => {
@@ -646,7 +645,6 @@ export default function EvalDetail() {
             {activeTab === 'experiments' && (
               <ExperimentsTab
                 evalId={evalId}
-                hostId={eval_?.host_id}
                 rowCount={rows.length}
                 rubric={rubric}
                 experiments={experiments}

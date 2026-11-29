@@ -67,68 +67,6 @@
         "subcommands": []
       },
       {
-        "name": "compose",
-        "help": "Define a host composition on the deployment and target it",
-        "args": [
-          {
-            "flags": [
-              "--api-base-url"
-            ],
-            "name": "api_base_url",
-            "help": "Mash host base URL (falls back to saved config)",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--api-key"
-            ],
-            "name": "api_key",
-            "help": "Optional bearer API key",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Host id to define or replace",
-            "positional": false,
-            "required": true,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--agents"
-            ],
-            "name": "agents",
-            "help": "Comma-separated agent ids the companion routes to",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--workflows"
-            ],
-            "name": "workflows",
-            "help": "Comma-separated workflow ids",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          }
-        ],
-        "subcommands": []
-      },
-      {
         "name": "status",
         "help": "Show deployment status",
         "args": [
@@ -149,17 +87,6 @@
             ],
             "name": "api_key",
             "help": "Bearer API key",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
             "positional": false,
             "required": false,
             "default": null,
@@ -203,7 +130,7 @@
       },
       {
         "name": "browse",
-        "help": "Browse the pool: agents, workflows, and hosts",
+        "help": "Browse the host: the agents and workflows the companion routes to",
         "args": [
           {
             "flags": [
@@ -222,17 +149,6 @@
             ],
             "name": "api_key",
             "help": "Bearer API key",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
             "positional": false,
             "required": false,
             "default": null,
@@ -302,17 +218,6 @@
           },
           {
             "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
               "--app-id"
             ],
             "name": "app_id",
@@ -368,90 +273,6 @@
             ],
             "name": "api_key",
             "help": "Bearer API key",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--app-id"
-            ],
-            "name": "app_id",
-            "help": "App to act for (overrides the saved connection's)",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--policy-id"
-            ],
-            "name": "policy_id",
-            "help": "Policy to run under (overrides the saved connection's)",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--agent"
-            ],
-            "name": "agent",
-            "help": "Agent whose sessions to read",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          }
-        ],
-        "subcommands": []
-      },
-      {
-        "name": "hosts",
-        "help": "List defined hosts",
-        "args": [
-          {
-            "flags": [
-              "--api-base-url"
-            ],
-            "name": "api_base_url",
-            "help": "Mash host base URL",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--api-key"
-            ],
-            "name": "api_key",
-            "help": "Bearer API key",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
             "positional": false,
             "required": false,
             "default": null,
@@ -521,17 +342,6 @@
           },
           {
             "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
               "--app-id"
             ],
             "name": "app_id",
@@ -587,17 +397,6 @@
             ],
             "name": "api_key",
             "help": "Bearer API key",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
             "positional": false,
             "required": false,
             "default": null,
@@ -682,17 +481,6 @@
             ],
             "name": "api_key",
             "help": "Bearer API key",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
             "positional": false,
             "required": false,
             "default": null,
@@ -795,17 +583,6 @@
           },
           {
             "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
               "--app-id"
             ],
             "name": "app_id",
@@ -894,17 +671,6 @@
             ],
             "name": "api_key",
             "help": "Bearer API key",
-            "positional": false,
-            "required": false,
-            "default": null,
-            "choices": null
-          },
-          {
-            "flags": [
-              "--host"
-            ],
-            "name": "host_id",
-            "help": "Target host id",
             "positional": false,
             "required": false,
             "default": null,
@@ -1149,7 +915,7 @@
         "subcommands": [
           {
             "name": "serve",
-            "help": "Serve one agent of a pool (the host runs one per agent)",
+            "help": "Serve one agent of a host (the host runs one per agent)",
             "args": [
               {
                 "flags": [
@@ -1245,6 +1011,28 @@
             "args": [
               {
                 "flags": [
+                  "--api-base-url"
+                ],
+                "name": "api_base_url",
+                "help": "Mash host base URL",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--api-key"
+                ],
+                "name": "api_key",
+                "help": "Bearer API key",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
                   "policy_id"
                 ],
                 "name": "policy_id",
@@ -1274,6 +1062,28 @@
             "args": [
               {
                 "flags": [
+                  "--api-base-url"
+                ],
+                "name": "api_base_url",
+                "help": "Mash host base URL",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--api-key"
+                ],
+                "name": "api_key",
+                "help": "Bearer API key",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
                   "policy_id"
                 ],
                 "name": "policy_id",
@@ -1290,6 +1100,28 @@
             "name": "rm",
             "help": "Delete a policy with its sandbox and browser profile",
             "args": [
+              {
+                "flags": [
+                  "--api-base-url"
+                ],
+                "name": "api_base_url",
+                "help": "Mash host base URL",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--api-key"
+                ],
+                "name": "api_key",
+                "help": "Bearer API key",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
               {
                 "flags": [
                   "policy_id"

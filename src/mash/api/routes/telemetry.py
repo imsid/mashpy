@@ -34,7 +34,6 @@ def build_telemetry_router() -> APIRouter:
         agent_id: str,
         session_id: Optional[str] = Query(default=None),
         trace_id: Optional[str] = Query(default=None),
-        host_id: Optional[str] = Query(default=None),
         limit: Optional[int] = Query(default=None),
     ) -> dict[str, Any]:
         state = state_from_request(request)
@@ -47,7 +46,6 @@ def build_telemetry_router() -> APIRouter:
                 agent_id=agent_id,
                 session_id=normalize_optional_text(session_id),
                 trace_id=normalize_optional_text(trace_id),
-                host_id=normalize_optional_text(host_id),
                 limit=resolved_limit,
             )
         ]
@@ -58,7 +56,6 @@ def build_telemetry_router() -> APIRouter:
                 "agent_id": agent_id,
                 "session_id": normalize_optional_text(session_id),
                 "trace_id": normalize_optional_text(trace_id),
-                "host_id": normalize_optional_text(host_id),
                 "limit": resolved_limit,
             }
         )
@@ -85,7 +82,7 @@ def build_telemetry_router() -> APIRouter:
                 details={"param": "agent_id"},
             )
 
-        memory_store = state.pool.get_memory_store(agent_id_value)
+        memory_store = state.host.get_memory_store(agent_id_value)
         if memory_store is None:
             raise APIError(
                 code="MEMORY_SEARCH_UNAVAILABLE",
@@ -125,7 +122,6 @@ def build_telemetry_router() -> APIRouter:
         request: Request,
         agent_id: Optional[str] = Query(default=None),
         session_id: Optional[str] = Query(default=None),
-        host_id: Optional[str] = Query(default=None),
         status: Optional[str] = Query(default=None),
         limit: int = Query(default=5),
     ) -> dict[str, Any]:
@@ -152,20 +148,18 @@ def build_telemetry_router() -> APIRouter:
                 details={"param": "status"},
             )
 
-        # With a session but no agent, list a session's traces across the pool
+        # With a session but no agent, list a session's traces across the host
         # (routed requests / cross-agent workflow tasks). Use any agent's shared store.
         if resolved_agent_id is not None:
             store = get_runtime_store(request, resolved_agent_id)
         else:
-            store = state.pool.get_runtime_store()
+            store = state.host.get_runtime_store()
             if store is None:
-                raise APIError(code="RUNTIME_UNAVAILABLE", message="pool is not started", status_code=503)
+                raise APIError(code="RUNTIME_UNAVAILABLE", message="host is not started", status_code=503)
 
-        resolved_host_id = normalize_optional_text(host_id)
         traces = await store.list_recent_traces(
             resolved_agent_id,
             session_id=resolved_session_id,
-            host_id=resolved_host_id,
             status=resolved_status,
             limit=max(1, min(limit, 100)),
         )
@@ -174,7 +168,6 @@ def build_telemetry_router() -> APIRouter:
                 "traces": traces,
                 "agent_id": resolved_agent_id,
                 "session_id": resolved_session_id,
-                "host_id": resolved_host_id,
                 "status": resolved_status,
             }
         )
@@ -183,7 +176,6 @@ def build_telemetry_router() -> APIRouter:
     async def get_usage(
         request: Request,
         agent_id: str,
-        host_id: Optional[str] = Query(default=None),
         session_id: Optional[str] = Query(default=None),
         bucket: str = Query(default="day"),
         from_ts: Optional[float] = Query(default=None),
@@ -200,11 +192,9 @@ def build_telemetry_router() -> APIRouter:
 
         store = get_runtime_store(request, agent_id)
 
-        resolved_host_id = normalize_optional_text(host_id)
         resolved_session_id = normalize_optional_text(session_id)
         buckets = await store.aggregate_usage(
             agent_id,
-            host_id=resolved_host_id,
             session_id=resolved_session_id,
             bucket=normalized_bucket,
             from_ts=from_ts,
@@ -214,7 +204,6 @@ def build_telemetry_router() -> APIRouter:
             {
                 "buckets": buckets,
                 "agent_id": agent_id,
-                "host_id": resolved_host_id,
                 "session_id": resolved_session_id,
                 "bucket": normalized_bucket,
                 "from_ts": from_ts,
@@ -229,7 +218,7 @@ def build_telemetry_router() -> APIRouter:
         to_ts: Optional[float] = Query(default=None),
     ) -> dict[str, Any]:
         state = state_from_request(request)
-        invocations = await state.pool.aggregate_tool_invocations(from_ts=from_ts, to_ts=to_ts)
+        invocations = await state.host.aggregate_tool_invocations(from_ts=from_ts, to_ts=to_ts)
         return success({"invocations": invocations, "from_ts": from_ts, "to_ts": to_ts})
 
     @router.get("/telemetry/skill-invocations")
@@ -239,7 +228,7 @@ def build_telemetry_router() -> APIRouter:
         to_ts: Optional[float] = Query(default=None),
     ) -> dict[str, Any]:
         state = state_from_request(request)
-        invocations = await state.pool.aggregate_skill_invocations(from_ts=from_ts, to_ts=to_ts)
+        invocations = await state.host.aggregate_skill_invocations(from_ts=from_ts, to_ts=to_ts)
         return success({"invocations": invocations, "from_ts": from_ts, "to_ts": to_ts})
 
     @router.get("/telemetry/sessions")
@@ -252,12 +241,12 @@ def build_telemetry_router() -> APIRouter:
         state = state_from_request(request)
         participant_agent_id = normalize_optional_text(agent_id)
         resolved_workflow_id = normalize_optional_text(workflow_id)
-        # The runtime event log is shared across the pool, so any agent's store
+        # The runtime event log is shared across the host, so any agent's store
         # rolls up every session. agent_id matches sessions the agent
         # participated in (as the companion or a host agent); workflow_id matches
         # sessions where that workflow ran.
-        store = state.pool.get_runtime_store()
-        if store is None or not state.pool.list_agents():
+        store = state.host.get_runtime_store()
+        if store is None or not state.host.list_agents():
             return success({"sessions": [], "total": 0, "agent_id": participant_agent_id})
         resolved_limit = (
             parse_limit(limit, default=state.default_events_limit, max_value=2000)
@@ -301,7 +290,7 @@ def build_telemetry_router() -> APIRouter:
             agent_id=agent_id,
             event_type=event_type,
             session_id=normalize_optional_text(body.session_id),
-            host_id=normalize_optional_text(body.host_id),
+            host_id=state_from_request(request).host.host_id,
             trace_id=normalize_optional_text(body.trace_id),
             created_at=float(body.ts) if body.ts else time.time(),
             payload={

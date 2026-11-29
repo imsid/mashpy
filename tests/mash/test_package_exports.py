@@ -38,9 +38,8 @@ def test_top_level_exports_resolve_to_canonical_objects() -> None:
     from mash.runtime import (
         AgentMetadata,
         AgentSpec,
-        Host,
         HostBuilder,
-        Pool,
+        Host,
     )
     from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowSpec
 
@@ -48,7 +47,7 @@ def test_top_level_exports_resolve_to_canonical_objects() -> None:
     assert mash.AgentMetadata is AgentMetadata
     assert mash.Host is Host
     assert mash.HostBuilder is HostBuilder
-    assert mash.Pool is Pool
+    assert not hasattr(mash, "Pool")
     assert mash.WorkflowSpec is WorkflowSpec
     assert mash.CodeStep is CodeStep
     assert mash.AgentStep is AgentStep

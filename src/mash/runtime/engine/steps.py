@@ -234,7 +234,6 @@ async def _plan_step_payload(
     context: Context,
     session_id: str,
     trace_id: str,
-    host: dict[str, Any] | None = None,
     app_id: str | None = None,
     policy: dict[str, Any] | None = None,
     parent_kind: str | None = None,
@@ -242,7 +241,6 @@ async def _plan_step_payload(
     agent = runtime.build_turn_agent(
         session_id=session_id,
         trace_id=trace_id,
-        host=host,
         app_id=app_id,
         policy=policy,
         parent_kind=parent_kind,
@@ -283,7 +281,6 @@ async def _run_tool_call_payload(
     tool_call: ToolCall,
     session_id: str,
     trace_id: str,
-    host: dict[str, Any] | None = None,
     app_id: str | None = None,
     policy: dict[str, Any] | None = None,
     parent_kind: str | None = None,
@@ -291,7 +288,6 @@ async def _run_tool_call_payload(
     agent = runtime.build_turn_agent(
         session_id=session_id,
         trace_id=trace_id,
-        host=host,
         app_id=app_id,
         policy=policy,
         parent_kind=parent_kind,
@@ -450,15 +446,13 @@ def initial_state(
 ) -> dict[str, Any]:
     """The loop state before the first step, from the loaded context.
 
-    The host, app, policy and parent come from the request metadata stored
-    on ``invoke_agent.start``, so a recovered request keeps the original
-    composition even if the host is redefined while it runs.
+    The app, policy and parent come from the request metadata stored on
+    ``invoke_agent.start``, so a recovered request keeps them.
     """
     metadata = dict(request_metadata or {})
     parent = metadata.get("parent")
     return {
         "context": dict(context or {}),
-        "host": metadata.get("host") or None,
         "app_id": app_id_from_request_metadata(metadata),
         "policy": policy_from_request_metadata(metadata),
         "parent_kind": parent.get("kind") if isinstance(parent, dict) else None,
@@ -558,7 +552,6 @@ async def plan_request_step(
             context=context,
             session_id=session_id,
             trace_id=trace_id,
-            host=workflow_state.get("host") or None,
             app_id=workflow_state.get("app_id"),
             policy=workflow_state.get("policy"),
             parent_kind=workflow_state.get("parent_kind"),
@@ -751,7 +744,6 @@ async def _execute_and_record_tool_call(
     trace_id: str,
     loop_index: int,
     tool_call: ToolCall,
-    host: dict[str, Any] | None,
     app_id: str | None = None,
     policy: dict[str, Any] | None = None,
     parent_kind: str | None = None,
@@ -775,7 +767,6 @@ async def _execute_and_record_tool_call(
         tool_call=tool_call,
         session_id=session_id,
         trace_id=trace_id,
-        host=host,
         app_id=app_id,
         policy=policy,
         parent_kind=parent_kind,
@@ -861,7 +852,6 @@ async def run_step_tool_call(
         trace_id=trace_id,
         loop_index=loop_index,
         tool_call=tool_call,
-        host=workflow_state.get("host") or None,
         app_id=workflow_state.get("app_id"),
         policy=workflow_state.get("policy"),
         parent_kind=workflow_state.get("parent_kind"),
@@ -928,7 +918,6 @@ async def run_step_tool_batch(
     fixed number of pending tasks rather than one per call.
     """
     loop_index = int(workflow_state.get("loop_index") or 0)
-    host = workflow_state.get("host") or None
     app_id = workflow_state.get("app_id")
     policy = workflow_state.get("policy")
     parent_kind = workflow_state.get("parent_kind")
@@ -943,7 +932,6 @@ async def run_step_tool_batch(
             trace_id=trace_id,
             loop_index=loop_index,
             tool_call=tool_calls[index],
-            host=host,
             app_id=app_id,
             policy=policy,
             parent_kind=parent_kind,

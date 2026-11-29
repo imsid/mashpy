@@ -3,9 +3,8 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom';
 
 import { useBreakpoint, useScrollLock } from '../lib/useMediaQuery.js';
 
-// Grouped by the domain model: the deployed pool and its compositions,
-// then runtime activity, then docs. Agents and Workflows precede Hosts
-// because a host composes them.
+// Grouped by the domain model: what the host is made of, then runtime
+// activity, then docs.
 const NAV = [
   {
     items: [{ to: '/', label: 'Overview', end: true }],
@@ -13,9 +12,9 @@ const NAV = [
   {
     label: 'Deployment',
     items: [
+      { to: '/host', label: 'Host' },
       { to: '/agents', label: 'Agents' },
       { to: '/workflows', label: 'Workflows' },
-      { to: '/hosts', label: 'Hosts' },
       { to: '/tools', label: 'Tools' },
       { to: '/skills', label: 'Skills' },
     ],

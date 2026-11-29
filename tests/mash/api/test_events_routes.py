@@ -15,14 +15,13 @@ from fastapi.testclient import TestClient
 
 from mash.api import create_app
 from mash.api.config import MashHostConfig
-from mash.runtime import Host, HostBuilder
+from mash.runtime import HostBuilder
 from mash.sessions import event_request_id
 from mash.testing.runtime_fixtures import (
     DeterministicAgentSpec,
     DeterministicLLMProvider,
     RoutingLLMProvider,
     ToolCallingLLMProvider,
-    build_spec,
     metadata,
     patch_companion_llm,
 )
@@ -65,15 +64,13 @@ def _client(provider: Any = None, *, ask: bool = False, slow_seconds: float = 0.
             patch.dict(os.environ, {"MASH_DATA_DIR": str(Path(tmp)), "MASH_DATABASE_URL": ""})
         )
         stack.enter_context(patch_companion_llm(RoutingLLMProvider("fast")))
-        pool = (
+        host = (
             HostBuilder()
             .agent(_FastSpec(provider, ask=ask, slow_seconds=slow_seconds), metadata=metadata())
-            .host(Host(host_id="assistant", agents=("fast",)))
-            .host(Host(host_id="other", agents=("fast",)))
             .build()
         )
         app = create_app(
-            pool, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
+            host, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
         )
         with TestClient(app) as client:
             client.put("/api/v1/policies/p-2", json={})
@@ -85,7 +82,6 @@ def _post(client: TestClient, event_id: str, session_id: str = "s-1", **body: An
         f"/api/v1/sessions/{session_id}/events",
         json={
             "event_id": event_id,
-            "host_id": "assistant",
             "app_id": "app-1",
             "policy_id": "p-1",
             "message": f"message {event_id}",
@@ -161,7 +157,7 @@ def test_a_seen_event_returns_its_row_and_runs_once() -> None:
     with _client() as client:
         first = _post(client, "e-1")
         assert first.status_code == 202
-        for body in ({}, {"message": "something else"}, {"host_id": "nope", "policy_id": "nope"}):
+        for body in ({}, {"message": "something else"}, {"app_id": "app-9", "policy_id": "nope"}):
             again = _post(client, "e-1", **body)
             assert again.status_code == 200, again.text
             assert again.json()["data"]["seq"] == first.json()["data"]["seq"]
@@ -197,32 +193,32 @@ def test_listings_filter_on_the_reported_status() -> None:
     with _client(DeterministicLLMProvider(response_text="done", delay_seconds=0.5)) as client:
         _post(client, "e-1")
         _post(client, "e-2")
-        _post(client, "o-1", session_id="s-other", host_id="other")
+        _post(client, "o-1", session_id="s-other")
         _wait(client, "e-1", {"running"})
+        _wait(client, "o-1", {"running"}, session_id="s-other")
         running = client.get(
-            "/api/v1/hosts/assistant/events", params={"status": "running,waiting"}
+            "/api/v1/events", params={"status": "running,waiting"}
         ).json()["data"]["events"]
-        assert [e["event_id"] for e in running] == ["e-1"]
+        assert [e["event_id"] for e in running] == ["e-1", "o-1"]
         queued = client.get(
             "/api/v1/sessions/s-1/events", params={"status": "queued"}
         ).json()["data"]["events"]
         assert [e["event_id"] for e in queued] == ["e-2"]
         assert client.get(
-            "/api/v1/hosts/assistant/events", params={"status": "later"}
+            "/api/v1/events", params={"status": "later"}
         ).status_code == 400
         _wait(client, "e-2", {"completed"})
         page = client.get(
-            "/api/v1/hosts/assistant/events", params={"after_seq": 0, "limit": 1}
+            "/api/v1/events", params={"after_seq": 0, "limit": 1}
         ).json()["data"]["events"]
         assert [e["event_id"] for e in page] == ["e-1"]
 
 
-def test_a_session_keeps_its_host_and_policy() -> None:
+def test_a_session_keeps_its_policy() -> None:
     with _client() as client:
         assert _post(client, "e-1").status_code == 202
-        host = _post(client, "e-2", host_id="other")
-        assert host.status_code == 409
-        assert host.json()["error"]["code"] == "SESSION_HOST_MISMATCH"
+        # host_id is the host's own; an event that sends one is refused.
+        assert _post(client, "e-2", host_id="other").status_code == 400
         policy = _post(client, "e-3", policy_id="p-2")
         assert policy.status_code == 409
         assert policy.json()["error"]["code"] == "SESSION_POLICY_MISMATCH"
@@ -233,7 +229,6 @@ def test_a_session_keeps_its_host_and_policy() -> None:
 
 def test_bad_events_are_refused_and_insert_nothing() -> None:
     with _client() as client:
-        assert _post(client, "e-1", host_id="nope").json()["error"]["code"] == "HOST_NOT_FOUND"
         assert _post(client, "e-2", policy_id="nope").json()["error"]["code"] == "POLICY_NOT_FOUND"
         bad_schema = _post(client, "e-3", structured_output=["not", "a", "schema"])
         assert bad_schema.status_code == 400
@@ -358,7 +353,7 @@ def test_cancelling_an_event_cancels_its_routed_request() -> None:
         deadline = time.monotonic() + 10
         children: list[dict] = []
         while time.monotonic() < deadline and not children:
-            store = client.app.state.runtime_state.pool.get_runtime_store()
+            store = client.app.state.runtime_state.host.get_runtime_store()
             children = client.portal.call(store.list_child_requests, request_id)
             time.sleep(0.03)
         [child] = children
@@ -388,15 +383,14 @@ def test_a_browser_handoff_mints_a_link_each_time_someone_asks() -> None:
             patch.dict(os.environ, {"MASH_DATA_DIR": str(Path(tmp)), "MASH_DATABASE_URL": ""})
         )
         stack.enter_context(patch_companion_llm(RoutingLLMProvider("fast")))
-        pool = (
+        host = (
             HostBuilder()
             .agent(_FastSpec(provider, sites=["https://*.pge.com"]), metadata=metadata())
-            .host(Host(host_id="assistant", agents=("fast",)))
             .build()
         )
-        pool.configure_browsers(BrowserManager(browsers, host_secret="local-agents"))
+        host.configure_browsers(BrowserManager(browsers, host_secret="local-agents"))
         app = create_app(
-            pool,
+            host,
             config=MashHostConfig(
                 runtime_database_url="postgresql://test/runtime",
                 host_secret="local-agents",

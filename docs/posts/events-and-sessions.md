@@ -27,8 +27,8 @@ the event id:
 curl -X POST http://127.0.0.1:8000/api/v1/sessions/slack:C42:1731864100.0001/events \
   -H "Authorization: Bearer $MASH_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"event_id": "1731864100.0001", "host_id": "team-bot", "app_id": "growth",
-       "policy_id": "growth", "message": "pull last week'\''s churn"}'
+  -d '{"event_id": "1731864100.0001", "app_id": "growth", "policy_id": "growth",
+       "message": "pull last week'\''s churn"}'
 ```
 
 ```json
@@ -43,7 +43,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/sessions/slack:C42:1731864100.0001/eve
 }
 ```
 
-`event_id`, `host_id`, `app_id`, `policy_id` and `message` are required. Three
+`event_id`, `app_id`, `policy_id` and `message` are required. Three
 optional fields shape the request: `context` is prompt text the model sees
 next to the message, `metadata` is opaque context for code that the model
 never sees, and `structured_output` is a JSON schema the answer must match.
@@ -70,22 +70,23 @@ changes nothing, whatever the body says. A Slack redelivery runs once, and the
 bot needs no dedup table of its own.
 
 Session and event ids are 1 to 255 letters, digits, `.`, `_`, `:` or `-`.
-Session ids are global across the host, so an app that can't promise unique
+Session ids are global across the deployment, so an app that can't promise unique
 ids prefixes them, as the `slack:` above does.
 
 ## What a session binds
 
-The first event creates the session and binds it to its `host_id` and
-`policy_id`. A later event naming another host gets `409
-SESSION_HOST_MISMATCH`, and one naming another policy `409
-SESSION_POLICY_MISMATCH`. The thread stays on the `team-bot` host and the
-`growth` policy for its whole life.
+The first event creates the session and binds it to its `policy_id`. A later
+event naming another policy gets `409 SESSION_POLICY_MISMATCH`. The thread
+stays on the `growth` policy for its whole life.
 
 `app_id` is not bound. Each event carries its own, and the request stores it
-for memory scoping, which [Apps and Cortex](apps-and-cortex.md) covers. An
-event for a host that isn't defined, such as a host defined over the API
-before a restart, stays queued until `PUT /api/v1/hosts/{host_id}` defines it
-again.
+for memory scoping, which [Apps and Cortex](apps-and-cortex.md) covers.
+
+The session row also records `host_id`, the id of the host boot that took
+its first event. The bot never sends it. Each build of the host takes a new
+id and stamps it on what it writes, so the events of one thread can show two
+ids when a deploy landed in the middle of it. Nothing checks a later event
+against the session's id.
 
 ## One event at a time
 
@@ -104,8 +105,7 @@ reads the board that Alice's request just wrote to. Work that should run in
 parallel goes to another session: two threads in `#growth` run at once.
 
 `EventService` runs the queues inside the host. Dequeue claims the session's
-oldest queued event when nothing in the session is started and its host is
-defined, then submits it to the host's companion under the derived request
+oldest queued event when nothing in the session is started, then submits it to the host's companion under the derived request
 id. A watcher follows the request to its end, copies the outcome onto the row
 and dequeues the next event. Each step is idempotent, so on start the host
 watches every started event again and dequeues every session with queued
@@ -171,9 +171,9 @@ The other routes read state:
 |---|---|
 | `GET /sessions/{sid}/events/{eid}` | the event's status, `request_id`, open interactions, response or error |
 | `GET /sessions/{sid}/events` | the session's events in `seq` order, filtered by `status`, `after_seq`, `limit` |
-| `GET /hosts/{host_id}/events` | the same across every session on the host |
+| `GET /events` | the same across every session |
 
-`GET /hosts/team-bot/events?status=running,waiting` is how a restarted bot
+`GET /events?status=running,waiting` is how a restarted bot
 finds the events it was following.
 
 ## Answering and cancelling

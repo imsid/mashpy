@@ -25,7 +25,7 @@ from mash.api import create_app
 from mash.api.config import MashHostConfig
 from mash.api.routes.h2a import build_h2a_router
 from mash.agents.companion import COMPANION_AGENT_ID
-from mash.runtime import Host, HostBuilder
+from mash.runtime import HostBuilder
 from mash.runtime.agent_process import HostRelay, build_agent_server
 from mash.runtime.events import RequestStatus, RuntimeEvent, RuntimeEventType
 from mash.runtime.host.processes import AgentEndpoint
@@ -41,14 +41,12 @@ from mash.testing.runtime_fixtures import (
 )
 
 SECRET = "host-secret"
-HOST_SNAPSHOT = {"host_id": "assistant", "agents": ["research"], "workflows": []}
 
 
-def _build_pool():
+def _build_host():
     return (
         HostBuilder()
         .agent(build_spec(agent_id="research", response_text="research-ok"), metadata=metadata())
-        .host(Host(host_id="assistant", agents=("research",)))
         .build()
     )
 
@@ -98,14 +96,14 @@ class TokenTests(unittest.TestCase):
 class BuildAgentServerTests(unittest.TestCase):
     def test_serves_the_named_agent(self) -> None:
         server = build_agent_server(
-            _build_pool(), "research", token="tok", host_api_url="http://host"
+            _build_host(), "research", token="tok", host_api_url="http://host"
         )
 
         self.assertEqual(server.agent_id, "research")
 
     def test_host_agents_resolve_to_the_host_relay(self) -> None:
         server = build_agent_server(
-            _build_pool(), "companion", token="tok", host_api_url="http://host/"
+            _build_host(), "companion", token="tok", host_api_url="http://host/"
         )
 
         relay = server.runtime.get_host_access()
@@ -117,7 +115,7 @@ class BuildAgentServerTests(unittest.TestCase):
 
     def test_agent_gets_sandbox_tools_when_the_host_has_sandboxes(self) -> None:
         server = build_agent_server(
-            _build_pool(), "research", token="tok", host_api_url="http://host", sandbox_tools=True
+            _build_host(), "research", token="tok", host_api_url="http://host", sandbox_tools=True
         )
 
         self.assertIsInstance(server.runtime.tools.get("run_code"), RunCodeTool)
@@ -134,9 +132,9 @@ class BuildAgentServerTests(unittest.TestCase):
     def test_agent_with_file_roots_gets_the_file_tools(self) -> None:
         spec = build_spec(agent_id="research", response_text="ok")
         spec.sandbox_file_roots = lambda: [Path("/srv/exports")]
-        pool = HostBuilder().agent(spec, metadata=metadata()).build()
+        host = HostBuilder().agent(spec, metadata=metadata()).build()
         server = build_agent_server(
-            pool, "research", token="tok", host_api_url="http://host", sandbox_tools=True
+            host, "research", token="tok", host_api_url="http://host", sandbox_tools=True
         )
 
         turn_agent = build_turn_agent(server.runtime, session_id="s-1")
@@ -147,7 +145,7 @@ class BuildAgentServerTests(unittest.TestCase):
 
     def test_agent_gets_no_sandbox_tools_without_sandboxes(self) -> None:
         server = build_agent_server(
-            _build_pool(), "research", token="tok", host_api_url="http://host"
+            _build_host(), "research", token="tok", host_api_url="http://host"
         )
 
         for name in ("run_code", "sandbox_put", "sandbox_get"):
@@ -156,9 +154,9 @@ class BuildAgentServerTests(unittest.TestCase):
     def test_agent_that_does_not_use_the_sandbox_gets_no_sandbox_tools(self) -> None:
         spec = build_spec(agent_id="research", response_text="ok")
         spec.enable_sandbox = lambda: False
-        pool = HostBuilder().agent(spec, metadata=metadata()).build()
+        host = HostBuilder().agent(spec, metadata=metadata()).build()
         server = build_agent_server(
-            pool, "research", token="tok", host_api_url="http://host", sandbox_tools=True
+            host, "research", token="tok", host_api_url="http://host", sandbox_tools=True
         )
 
         turn_agent = build_turn_agent(server.runtime, session_id="s-1")
@@ -178,15 +176,15 @@ class BuildAgentServerTests(unittest.TestCase):
             return tools
 
         spec.build_tools = tools_with_run_code
-        pool = HostBuilder().agent(spec, metadata=metadata()).build()
+        host = HostBuilder().agent(spec, metadata=metadata()).build()
         with self.assertRaisesRegex(ValueError, "registers its own 'run_code' tool"):
             build_agent_server(
-                pool, "research", token="tok", host_api_url="http://host", sandbox_tools=True
+                host, "research", token="tok", host_api_url="http://host", sandbox_tools=True
             )
 
     def test_unknown_agent_raises(self) -> None:
         with self.assertRaises(ValueError):
-            build_agent_server(_build_pool(), "missing", token="tok", host_api_url="http://host")
+            build_agent_server(_build_host(), "missing", token="tok", host_api_url="http://host")
 
 
 def _parent(request_id: str, agent_id: str = COMPANION_AGENT_ID) -> dict:
@@ -212,18 +210,22 @@ class H2ARelayAuthTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client_for_research = _RecordingClient()
         self.store, self.memory = build_test_stores()
-        pool = SimpleNamespace(
+        host = SimpleNamespace(
             list_agents=lambda: [COMPANION_AGENT_ID, "research", "other"],
+            # The companion routes to research only; "other" is registered
+            # but not a member.
+            member_agent_ids=lambda: ["research"],
+            member_workflow_ids=lambda: [],
             get_client=lambda agent_id: self.client_for_research,
             get_runtime_store=lambda: self.store,
             get_memory_store=lambda agent_id: self.memory,
         )
         app = FastAPI()
         app.include_router(build_h2a_router())
-        app.state.runtime_state = SimpleNamespace(pool=pool, host_secret=SECRET)
+        app.state.runtime_state = SimpleNamespace(host=host, host_secret=SECRET)
         self.app = app
         self.http = TestClient(app)
-        self._accept("req-1", agent_id=COMPANION_AGENT_ID, app_id="app-1", host=HOST_SNAPSHOT)
+        self._accept("req-1", agent_id=COMPANION_AGENT_ID, app_id="app-1")
 
     def _accept(
         self,
@@ -232,7 +234,6 @@ class H2ARelayAuthTests(unittest.TestCase):
         agent_id: str,
         app_id: str | None = None,
         parent: dict | None = None,
-        host: dict | None = None,
         session_id: str = "s-1",
         event_session_id: str | None = None,
     ) -> None:
@@ -243,8 +244,6 @@ class H2ARelayAuthTests(unittest.TestCase):
         )
         if parent is not None:
             request_metadata["parent"] = parent
-        if host is not None:
-            request_metadata["host"] = host
         if event_session_id is not None:
             request_metadata["event_session_id"] = event_session_id
         asyncio.run(
@@ -269,7 +268,6 @@ class H2ARelayAuthTests(unittest.TestCase):
             # A routed request runs in the companion's session.
             "session_id": "s-1",
             "request_id": "req-1-route",
-            "host": HOST_SNAPSHOT,
             "parent": _parent("req-1"),
         }
         body.update(overrides)
@@ -287,7 +285,6 @@ class H2ARelayAuthTests(unittest.TestCase):
         [call] = self.client_for_research.calls
         self.assertEqual(call["request_id"], "req-1-route")
         self.assertEqual(call["session_id"], "s-1")
-        self.assertEqual(call["host"], HOST_SNAPSHOT)
         self.assertEqual(call["parent"]["agent_id"], COMPANION_AGENT_ID)
         self.assertEqual(
             (call["app_id"], call["policy_id"], call["policy"]), ("app-1", "p-1", DEFAULT_POLICY)
@@ -295,8 +292,7 @@ class H2ARelayAuthTests(unittest.TestCase):
 
     def test_the_parents_stored_event_session_replaces_the_callers(self) -> None:
         self._accept(
-            "req-ev", agent_id=COMPANION_AGENT_ID, app_id="app-1", host=HOST_SNAPSHOT,
-            event_session_id="s-user",
+            "req-ev", agent_id=COMPANION_AGENT_ID, app_id="app-1", event_session_id="s-user"
         )
 
         resp = self._submit(parent={**_parent("req-ev"), "event_session_id": "s-forged"})
@@ -328,7 +324,7 @@ class H2ARelayAuthTests(unittest.TestCase):
         self.assertEqual(self.client_for_research.calls, [])
 
     def test_a_parent_without_an_app_or_policy_is_400(self) -> None:
-        self._accept("req-anon", agent_id=COMPANION_AGENT_ID, host=HOST_SNAPSHOT)
+        self._accept("req-anon", agent_id=COMPANION_AGENT_ID)
 
         resp = self._submit(parent=_parent("req-anon"))
 
@@ -360,7 +356,7 @@ class H2ARelayAuthTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 401)
 
     def test_only_the_companion_routes(self) -> None:
-        self._accept("req-o", agent_id="other", app_id="app-1", host=HOST_SNAPSHOT)
+        self._accept("req-o", agent_id="other", app_id="app-1")
 
         resp = self._submit(caller="other", parent=_parent("req-o", agent_id="other"))
 
@@ -373,32 +369,9 @@ class H2ARelayAuthTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(self.client_for_research.calls, [])
 
-    def test_the_target_must_be_in_the_parents_stored_host(self) -> None:
-        self._accept("req-w", agent_id=COMPANION_AGENT_ID, app_id="app-1",
-                     host={**HOST_SNAPSHOT, "agents": ["writer"]})
-
-        resp = self._submit(parent=_parent("req-w"))
-
-        self.assertEqual(resp.status_code, 403)
-        self.assertEqual(self.client_for_research.calls, [])
-
-    def test_a_host_in_the_body_cannot_widen_the_parents_host(self) -> None:
-        # The caller writes the body; only the parent's stored snapshot counts.
-        resp = self._submit(target="other", host={**HOST_SNAPSHOT, "agents": ["research", "other"]})
-
-        self.assertEqual(resp.status_code, 403)
-        self.assertEqual(self.client_for_research.calls, [])
-
-    def test_the_parents_stored_host_is_forwarded(self) -> None:
-        resp = self._submit(host={**HOST_SNAPSHOT, "agents": ["research", "other"]})
-
-        self.assertEqual(resp.status_code, 202, resp.text)
-        self.assertEqual(self.client_for_research.calls[0]["host"], HOST_SNAPSHOT)
-
-    def test_a_parent_without_a_host_may_not_claim_one(self) -> None:
-        self._accept("req-bare", agent_id=COMPANION_AGENT_ID, app_id="app-1")
-
-        resp = self._submit(parent=_parent("req-bare"))
+    def test_a_host_in_the_body_cannot_reach_past_the_members(self) -> None:
+        # The caller writes the body; only the host's members count.
+        resp = self._submit(target="other", host={"agents": ["research", "other"]})
 
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(self.client_for_research.calls, [])
@@ -409,16 +382,7 @@ class H2ARelayAuthTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(self.client_for_research.calls, [])
 
-    def test_without_a_host_there_is_no_target(self) -> None:
-        self._accept("req-bare", agent_id=COMPANION_AGENT_ID, app_id="app-1")
-        bare = _parent("req-bare")
-        for target in (COMPANION_AGENT_ID, "research"):
-            with self.subTest(target=target):
-                resp = self._submit(target=target, host=None, parent=bare)
-                self.assertEqual(resp.status_code, 403)
-        self.assertEqual(self.client_for_research.calls, [])
-
-    def test_an_agent_outside_the_host_is_still_refused(self) -> None:
+    def test_an_agent_that_is_not_a_member_is_refused(self) -> None:
         resp = self._submit(target="other")
 
         self.assertEqual(resp.status_code, 403)
@@ -455,19 +419,19 @@ class AgentProcessEndToEndTests(unittest.IsolatedAsyncioTestCase):
 
         primary_token = derive_agent_token(SECRET, "companion")
         research_token = derive_agent_token(SECRET, "research")
-        # Each agent process imports the pool itself and serves one agent from it.
+        # Each agent process imports the host itself and serves one agent from it.
         primary_server = build_agent_server(
-            _build_pool(), "companion", token=primary_token, host_api_url="http://host"
+            _build_host(), "companion", token=primary_token, host_api_url="http://host"
         )
         research_server = build_agent_server(
-            _build_pool(), "research", token=research_token, host_api_url="http://host"
+            _build_host(), "research", token=research_token, host_api_url="http://host"
         )
-        host_pool = _build_pool()
-        host_pool.configure_agent_provider(
+        served_host = _build_host()
+        served_host.configure_agent_provider(
             _FixedAgents()
         )
         host_app = create_app(
-            host_pool,
+            served_host,
             config=MashHostConfig(
                 runtime_database_url="postgresql://test/runtime",
                 host_secret=SECRET,
@@ -487,19 +451,19 @@ class AgentProcessEndToEndTests(unittest.IsolatedAsyncioTestCase):
         await research_server.runtime.open()
         try:
             async with host_app.router.lifespan_context(host_app):
-                accepted = await host_pool.submit_host_request(
-                    "assistant", message="delegate", session_id="s-1", app_id="app-1", policy_id="p-1"
+                accepted = await served_host.submit_request(
+                    message="delegate", session_id="s-1", app_id="app-1", policy_id="p-1"
                 )
                 events = [
                     event
-                    async for event in host_pool.get_client("companion").stream_response(
+                    async for event in served_host.get_client("companion").stream_response(
                         accepted["request_id"], timeout=10
                     )
                 ]
                 route = events[-1]["data"]["response"]["metadata"]["routed"]
                 routed = [
                     event
-                    async for event in host_pool.get_client("research").stream_response(
+                    async for event in served_host.get_client("research").stream_response(
                         route["request_id"], timeout=10
                     )
                 ]

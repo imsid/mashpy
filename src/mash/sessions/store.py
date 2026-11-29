@@ -80,7 +80,7 @@ class _InMemoryEventStore:
             session = self.sessions.setdefault(
                 session_id, SessionRecord(session_id, host_id, policy_id)
             )
-            _check_binding(session, host_id, policy_id)
+            _check_binding(session, policy_id)
             self._seq += 1
             record = EventRecord(
                 session_id=session_id,
@@ -94,7 +94,7 @@ class _InMemoryEventStore:
             return record, True
 
     async def claim_next(
-        self, session_id: str, host_defined: Callable[[str], bool]
+        self, session_id: str
     ) -> tuple[EventRecord, SessionRecord, dict[str, Any]] | None:
         async with self._lock:
             session = self.sessions.get(session_id)
@@ -104,7 +104,7 @@ class _InMemoryEventStore:
             if any(e.status == STARTED for e in rows):
                 return None
             queued = sorted((e for e in rows if e.status == QUEUED), key=lambda e: e.seq)
-            if not queued or not host_defined(session.host_id):
+            if not queued:
                 return None
             policy = await self._policy(session.policy_id)
             if policy is None:
@@ -146,7 +146,6 @@ class _InMemoryEventStore:
         self,
         *,
         session_id: str | None = None,
-        host_id: str | None = None,
         statuses: Iterable[str] | None = None,
         after_seq: int = 0,
         limit: int = 100,
@@ -156,21 +155,13 @@ class _InMemoryEventStore:
             e
             for e in self.events.values()
             if (session_id is None or e.session_id == session_id)
-            and (host_id is None or self.sessions[e.session_id].host_id == host_id)
             and (wanted is None or e.status in wanted)
             and e.seq > after_seq
         ]
         return sorted(rows, key=lambda e: e.seq)[:limit]
 
-    async def sessions_with_queued(self, host_id: str | None = None) -> list[str]:
-        return sorted(
-            {
-                e.session_id
-                for e in self.events.values()
-                if e.status == QUEUED
-                and (host_id is None or self.sessions[e.session_id].host_id == host_id)
-            }
-        )
+    async def sessions_with_queued(self) -> list[str]:
+        return sorted({e.session_id for e in self.events.values() if e.status == QUEUED})
 
     async def delete_policy(
         self, policy_id: str, remove: Callable[[], Awaitable[None]]
@@ -188,9 +179,7 @@ class _InMemoryEventStore:
             self._policies._mem.records.pop(policy_id, None)  # type: ignore[union-attr]
 
 
-def _check_binding(session: SessionRecord, host_id: str, policy_id: str) -> None:
-    if session.host_id != host_id:
-        raise SessionMismatchError(session.session_id, "host", session.host_id)
+def _check_binding(session: SessionRecord, policy_id: str) -> None:
     if session.policy_id != policy_id:
         raise SessionMismatchError(session.session_id, "policy", session.policy_id)
 
@@ -232,7 +221,8 @@ class EventStore:
         """Insert a queued event; ``(record, created)``.
 
         A seen ``(session_id, event_id)`` returns its row and changes nothing.
-        The policy is read ``FOR SHARE``, so a policy delete either sees this
+        A new session records ``host_id``, the host that received its first
+        event; nothing checks a later event against it. The policy is read ``FOR SHARE``, so a policy delete either sees this
         event or commits first and this insert finds no policy. Raises
         ``PolicyNotFoundError`` and ``SessionMismatchError``.
         """
@@ -266,7 +256,6 @@ class EventStore:
                     row = await cursor.fetchone()
                     _check_binding(
                         SessionRecord(session_id, row["host_id"], row["policy_id"]),
-                        host_id,
                         policy_id,
                     )
                     await cursor.execute(
@@ -290,16 +279,15 @@ class EventStore:
                     return existing, False
 
     async def claim_next(
-        self, session_id: str, host_defined: Callable[[str], bool]
+        self, session_id: str
     ) -> tuple[EventRecord, SessionRecord, dict[str, Any]] | None:
         """Start the session's oldest queued event, when it may start.
 
-        It may when the session has no started event and its host is defined
-        on this process. Returns the started event, its session and the policy
+        It may when the session has no started event. Returns the started event, its session and the policy
         it runs under, read in the same transaction.
         """
         if self._mem is not None:
-            return await self._mem.claim_next(session_id, host_defined)
+            return await self._mem.claim_next(session_id)
         await self.open()
         async with self._pool.connection() as conn:
             async with conn.transaction():
@@ -327,7 +315,7 @@ class EventStore:
                         (session_id,),
                     )
                     queued = await cursor.fetchone()
-                    if queued is None or not host_defined(session.host_id):
+                    if queued is None:
                         return None
                     await cursor.execute(
                         "SELECT policy FROM policies WHERE policy_id = %s FOR SHARE",
@@ -422,16 +410,14 @@ class EventStore:
         self,
         *,
         session_id: str | None = None,
-        host_id: str | None = None,
         statuses: Iterable[str] | None = None,
         after_seq: int = 0,
         limit: int = 100,
     ) -> list[EventRecord]:
-        """Events in seq order, of one session or of every session on a host."""
+        """Events in seq order, of one session or of every session."""
         if self._mem is not None:
             return await self._mem.list_events(
                 session_id=session_id,
-                host_id=host_id,
                 statuses=statuses,
                 after_seq=after_seq,
                 limit=limit,
@@ -441,9 +427,6 @@ class EventStore:
         if session_id is not None:
             clauses.append("e.session_id = %s")
             params.append(session_id)
-        if host_id is not None:
-            clauses.append("s.host_id = %s")
-            params.append(host_id)
         if statuses is not None:
             clauses.append("e.status = ANY(%s)")
             params.append(list(statuses))
@@ -451,7 +434,7 @@ class EventStore:
         rows = await self._fetch(
             f"""
             SELECT {_EVENT_COLUMNS}
-            FROM events AS e JOIN sessions AS s ON s.session_id = e.session_id
+            FROM events AS e
             WHERE {' AND '.join(clauses)}
             ORDER BY e.seq LIMIT %s
             """,
@@ -459,18 +442,17 @@ class EventStore:
         )
         return [_record(row) for row in rows]
 
-    async def sessions_with_queued(self, host_id: str | None = None) -> list[str]:
-        """Sessions with a queued event, on ``host_id`` or on any host."""
+    async def sessions_with_queued(self) -> list[str]:
+        """Sessions with a queued event."""
         if self._mem is not None:
-            return await self._mem.sessions_with_queued(host_id)
+            return await self._mem.sessions_with_queued()
         rows = await self._fetch(
             """
-            SELECT DISTINCT e.session_id
-            FROM events AS e JOIN sessions AS s ON s.session_id = e.session_id
-            WHERE e.status = 'queued' AND (%s::text IS NULL OR s.host_id = %s)
-            ORDER BY e.session_id
+            SELECT DISTINCT session_id FROM events
+            WHERE status = 'queued'
+            ORDER BY session_id
             """,
-            (host_id, host_id),
+            (),
         )
         return [str(row["session_id"]) for row in rows]
 

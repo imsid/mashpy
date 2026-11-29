@@ -240,7 +240,7 @@ function SessionEntry({
 
 const SESSION_HEADERS = ['', 'Agent', 'Session ID', 'Started', 'Tokens', 'Cache read', 'Cache write', 'Traces'];
 
-// Pool-wide session rollup, or scoped to sessions where the selected agent
+// Host-wide session rollup, or scoped to sessions where the selected agent
 // participated (as the companion or a host agent) and/or the selected workflow ran.
 // Each session expands to its traces, which may span multiple agents.
 function SessionsTab({ agentId, workflowId, initialSession, initialTrace }) {
@@ -425,7 +425,7 @@ function SessionsTab({ agentId, workflowId, initialSession, initialTrace }) {
   );
 }
 
-// CLI command events for one agent, or merged across the pool when `agentId`
+// CLI command events for one agent, or merged across the host when `agentId`
 // is empty (matching the Sessions tab's all-agents default).
 function CliTab({ agentId, agents }) {
   const agentKey = agents.map((a) => a.agent_id).join(',');
@@ -536,7 +536,7 @@ export default function Logs() {
     <div>
       <PageHeader
         title="Logs"
-        description="Sessions, traces, and CLI activity across the pool."
+        description="Sessions, traces, and CLI activity across the host."
       />
 
       <FilterBar className="mb-4">

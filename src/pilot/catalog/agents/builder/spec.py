@@ -1,7 +1,7 @@
 """Builder: builds Mash apps in the policy's sandbox.
 
 It writes each app into its folder there, installs mashpy with uv, and checks the
-result by importing the pool and running the app's tests. The ``build-mash-*``
+result by building the host and running the app's tests. The ``build-mash-*``
 skills are its recipes.
 """
 
@@ -45,7 +45,7 @@ How to build:
   skill leaves something open.
 
 How to check:
-- Import the pool: `uv run python -c "from <package>.spec import build_pool; build_pool()"`.
+- Build the host: `uv run python -c "from <package>.spec import build_host; build_host()"`.
 - Write a few tests for the app's own code (tools, code steps) and run them with
   `uv run --with pytest pytest -q`.
 - You cannot serve the app: your sandbox has no Docker and no route to a

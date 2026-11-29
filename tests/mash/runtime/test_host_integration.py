@@ -1,4 +1,4 @@
-"""Integration tests for pool-managed runtime server contracts."""
+"""Integration tests for host-managed runtime server contracts."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from mash.logging import (
     get_session_id,
 )
 from mash.runtime.client import AgentClientError
-from mash.runtime import AgentSpec, Host, HostBuilder
+from mash.runtime import AgentSpec, HostBuilder
 from mash.skills.registry import SkillRegistry
 from mash.testing.runtime_fixtures import (
     DEFAULT_POLICY,
@@ -294,39 +294,10 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.companion.inner = RoutingLLMProvider(agent_id)
         return self.companion.inner
 
-    def test_host_validation_rejects_unknown_members(self) -> None:
+    def test_builder_registers_the_agents_as_the_hosts_members(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = (
-                    HostBuilder()
-                    .agent(
-                        build_spec(agent_id="primary", response_text="primary-ok"),
-                        metadata=metadata(),
-                    )
-                    .build()
-                )
-                with self.assertRaises(ValueError):
-                    pool.define_host(Host(host_id="h", agents=("missing",)))
-                with self.assertRaises(ValueError):
-                    pool.define_host(Host(host_id="h", agents=("primary", "missing")))
-                with self.assertRaises(ValueError):
-                    pool.define_host(Host(host_id="h", agents=("primary",), workflows=("missing",)))
-                # The companion routes every host; listing it is refused.
-                with self.assertRaises(ValueError):
-                    pool.define_host(Host(host_id="h", agents=("companion",)))
-
-    def test_host_type_rejects_invalid_composition(self) -> None:
-        with self.assertRaises(ValueError):
-            Host(host_id="", agents=("a",))
-        with self.assertRaises(ValueError):
-            Host(host_id="h", agents=("",))
-        with self.assertRaises(ValueError):
-            Host(host_id="h", agents=("a", "a"))
-
-    def test_builder_composes_flat_pool_and_hosts(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="primary", response_text="primary-ok"),
@@ -336,10 +307,9 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         build_spec(agent_id="research", response_text="research-ok"),
                         metadata=metadata(),
                     )
-                    .host(Host(host_id="assistant", agents=("primary", "research")))
                     .build()
                 )
-                described = {str(item["agent_id"]): item for item in pool.describe_agents()}
+                described = {str(item["agent_id"]): item for item in host.describe_agents()}
                 self.assertEqual(
                     sorted(described.keys()),
                     ["companion", "primary", "research"],
@@ -348,17 +318,12 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("role", item)
                     self.assertIsNotNone(item["metadata"])
 
-                host = pool.get_host("assistant")
-                self.assertEqual(host.agents, ("primary", "research"))
+                self.assertEqual(host.member_agent_ids(), ["primary", "research"])
                 self.assertEqual(
-                    pool.snapshot_for(host),
-                    {
-                        "host_id": "assistant",
-                        "agents": ["primary", "research"],
-                        "workflows": [],
-                    },
+                    host.members(),
+                    {"host_id": host.host_id, "agents": ["primary", "research"], "workflows": []},
                 )
-                described_host = pool.describe_host("assistant")
+                described_host = host.describe()
                 self.assertEqual(
                     [member["agent_id"] for member in described_host["agents"]],
                     ["primary", "research"],
@@ -372,7 +337,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 primary_spec = build_spec(agent_id="primary", response_text="primary-ok")
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(primary_spec, metadata=metadata())
                     .workflow(
@@ -387,20 +352,13 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                             ],
                         )
                     )
-                    .host(
-                        Host(
-                            host_id="changelog-host",
-                            agents=("primary",),
-                            workflows=("changelog",),
-                        )
-                    )
                     .build()
                 )
                 workflow_ids = {
-                    item.workflow_id for item in pool.get_workflow_registry().list()
+                    item.workflow_id for item in host.get_workflow_registry().list()
                 }
                 self.assertEqual(workflow_ids, {"changelog"})
-                self.assertEqual(pool.get_host("changelog-host").workflows, ("changelog",))
+                self.assertEqual(host.member_workflow_ids(), ["changelog"])
 
     def test_code_step_declared_agents_must_be_registered(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -432,7 +390,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
     def test_code_step_declared_agents_use_pool_registration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="worker", response_text="ok"),
@@ -456,7 +414,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     .build()
                 )
 
-                workflow = pool.get_workflow_registry().get("dispatch-work")
+                workflow = host.get_workflow_registry().get("dispatch-work")
                 self.assertEqual(workflow.steps[0].agent_ids, ("worker",))
 
     async def test_host_builder_registers_multiple_workflow_agents(self) -> None:
@@ -464,7 +422,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 worker_a = build_spec(agent_id="worker-a", response_text="{}")
                 worker_b = build_spec(agent_id="worker-b", response_text="{}")
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="primary", response_text="primary-ok"),
@@ -485,40 +443,40 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     .build()
                 )
 
-                described = {str(item["agent_id"]): item for item in pool.describe_agents()}
+                described = {str(item["agent_id"]): item for item in host.describe_agents()}
                 self.assertEqual(
                     sorted(described.keys()),
                     ["companion", "primary"],
                 )
-                self.assertEqual(pool.list_agents(), ["primary", "companion"])
+                self.assertEqual(host.list_agents(), ["primary", "companion"])
                 self.assertEqual(
-                    sorted(item.workflow_id for item in pool.get_workflow_registry().list()),
+                    sorted(item.workflow_id for item in host.get_workflow_registry().list()),
                     ["wf-a", "wf-b"],
                 )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    self.assertIsNotNone(pool.get_client("worker-a"))
-                    self.assertIsNotNone(pool.get_client("worker-b"))
+                    self.assertIsNotNone(host.get_client("worker-a"))
+                    self.assertIsNotNone(host.get_client("worker-b"))
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_host_starts_runtime_servers_and_client_round_trip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = HostBuilder().agent(
+                host = HostBuilder().agent(
                     build_spec(agent_id="primary", response_text="primary-ok"),
                     metadata=metadata(),
                 ).build()
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    client = pool.get_client("primary")
+                    client = host.get_client("primary")
                     request_id = await client.post_request("hello", session_id="s-1", **TEST_IDENTITY)
                     result = await _collect_terminal_payload(client, request_id, timeout=5)
                     self.assertEqual(result["response"]["text"], "primary-ok")
 
-                    primary = _agent_runtime(pool, "primary")
+                    primary = _agent_runtime(host, "primary")
                     sessions = await primary.list_sessions()
                     self.assertEqual(len(sessions), 1)
                     self.assertEqual(sessions[0]["session_id"], "s-1")
@@ -534,12 +492,12 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("unused_tools", signal_rows[-1]["signals"])
                     self.assertIn("unused_tool_tokens", signal_rows[-1]["signals"])
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_host_start_does_not_self_probe_runtime_health_over_http(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = HostBuilder().agent(
+                host = HostBuilder().agent(
                     build_spec(agent_id="primary", response_text="primary-ok"),
                     metadata=metadata(),
                 ).build()
@@ -547,15 +505,15 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "mash.runtime.client.AgentClient.health",
                     side_effect=AgentClientError("unexpected health probe"),
                 ):
-                    pool.configure_runtime_database_url("postgresql://test/runtime")
-                    await pool.start()
+                    host.configure_runtime_database_url("postgresql://test/runtime")
+                    await host.start()
                 try:
-                    client = pool.get_client("primary")
+                    client = host.get_client("primary")
                     request_id = await client.post_request("hello", session_id="s-1", **TEST_IDENTITY)
                     result = await _collect_terminal_payload(client, request_id, timeout=5)
                     self.assertEqual(result["response"]["text"], "primary-ok")
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_host_exposes_workflow_service_for_registered_workflows(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -564,7 +522,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     agent_id="primary",
                     response_text='{"last_run_ts":"2026-05-14T00:00:00Z"}',
                 )
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(primary_spec, metadata=metadata())
                     .workflow(
@@ -581,10 +539,10 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     .build()
                 )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    workflow_service = pool.get_workflow_service()
+                    workflow_service = host.get_workflow_service()
                     self.assertIsNotNone(workflow_service)
                     listed = await workflow_service.list_workflows()
                     self.assertEqual(len(listed), 1)
@@ -592,9 +550,9 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
                     run = await workflow_service.run_workflow("changelog", app_id="app-1", policy_id="p-1")
                     self.assertEqual(run.status, "queued")
-                    self.assertTrue(run.run_id.startswith(f"mw:{pool.runner_id}:changelog:"))
+                    self.assertTrue(run.run_id.startswith(f"mw:{host.runner_id}:changelog:"))
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_workflow_agent_step_submits_through_the_client(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -603,7 +561,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     agent_id="worker",
                     response_text='{"ok":true}',
                 )
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="primary", response_text="primary-ok"),
@@ -623,10 +581,10 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     .build()
                 )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    service = pool.get_workflow_service()
+                    service = host.get_workflow_service()
                     run = await service.run_workflow(
                         "wf",
                         workflow_input={"target_agent_id": "primary"},
@@ -643,7 +601,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
                     self.assertEqual(finished.status, "completed")
                     self.assertEqual(finished.result, {"ok": True})
-                    worker = _agent_runtime(pool, "worker")
+                    worker = _agent_runtime(host, "worker")
                     sessions = await worker.list_sessions()
                     # The run executes under the threaded caller session (no
                     # synthetic workflow:...:run: scheme), tagged by run id.
@@ -678,7 +636,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         ("app-7", "p-1", DEFAULT_POLICY),
                     )
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_provider_exception_is_surfaced_on_the_terminal_event(self) -> None:
         class FakeProviderError(RuntimeError):
@@ -704,14 +662,14 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     "mash.runtime.engine.loop.retry_transient",
                     _no_retry,
                 ):
-                    pool = HostBuilder().agent(
+                    host = HostBuilder().agent(
                         build_spec(agent_id="primary", response_text="unused"),
                         metadata=metadata(),
                     ).build()
-                    pool.configure_runtime_database_url("postgresql://test/runtime")
-                    await pool.start()
+                    host.configure_runtime_database_url("postgresql://test/runtime")
+                    await host.start()
                     try:
-                        client = pool.get_client("primary")
+                        client = host.get_client("primary")
                         request_id = await client.post_request("hi", session_id="s-1", **TEST_IDENTITY)
                         events = await _collect_events(client, request_id, timeout=5)
 
@@ -722,16 +680,16 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(payload["error_code"], "overloaded")
                         self.assertIs(payload["retryable"], True)
                     finally:
-                        await pool.close()
+                        await host.close()
 
-    async def _routed(self, pool: Any, request_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    async def _routed(self, host: Any, request_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
         """The companion's route for ``request_id`` and the routed request's terminal payload."""
         companion = await _collect_terminal_payload(
-            pool.get_client("companion"), request_id, timeout=5
+            host.get_client("companion"), request_id, timeout=5
         )
         route = companion["response"]["metadata"]["routed"]
         result = await _collect_terminal_payload(
-            pool.get_client(route["agent_id"]), route["request_id"], timeout=5
+            host.get_client(route["agent_id"]), route["request_id"], timeout=5
         )
         return route, result
 
@@ -739,26 +697,23 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 router = self._route("research")
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="research", response_text="research-ok"),
                         metadata=metadata(),
                     )
-                    .host(
-                        Host(host_id="assistant", agents=("research",))
-                    )
                     .build()
                 )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    accepted = await pool.submit_host_request(
-                        "assistant", message="delegate", session_id="s-1",
+                    accepted = await host.submit_request(
+                        message="delegate", session_id="s-1",
                         app_id="app-1", policy_id="p-1",
                     )
                     self.assertEqual(accepted["agent_id"], "companion")
-                    route, result = await self._routed(pool, accepted["request_id"])
+                    route, result = await self._routed(host, accepted["request_id"])
                     self.assertEqual(route["agent_id"], "research")
                     self.assertEqual(result["response"]["text"], "research-ok")
 
@@ -766,50 +721,44 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     text = router.requests[0].messages[0].content[0].data["text"]
                     self.assertIn("AGENTS\n- research", text)
 
-                    # Every event of a host-routed request is stamped with the
-                    # composition's host_id, and the store can filter on it.
-                    store = pool.get_runtime_store()
+                    # Every event the host's processes write is stamped with
+                    # the id this build of the host took.
+                    store = host.get_runtime_store()
                     for request_id in (accepted["request_id"], route["request_id"]):
                         request_events = await store.list_request_events(request_id)
                         self.assertTrue(request_events)
                         for event in request_events:
-                            self.assertEqual(event.host_id, "assistant")
-                    self.assertTrue(await store.list_events("companion", host_id="assistant"))
-                    self.assertEqual(
-                        await store.list_events("companion", host_id="other-host"), []
-                    )
+                            self.assertEqual(event.host_id, host.host_id)
 
                     # The routed request answered in the conversation's session.
-                    research = _agent_runtime(pool, "research")
+                    research = _agent_runtime(host, "research")
                     [entry] = await research.store.read_entries("s-1")
                     self.assertEqual(
                         (entry["agent_id"], entry["user_message"]), ("research", "delegate")
                     )
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_host_request_passes_caller_context_to_the_routed_agent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 self._route("primary-app")
                 spec = build_spec(agent_id="primary-app", response_text="answered")
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(spec, metadata=metadata())
-                    .host(Host(host_id="assistant", agents=("primary-app",)))
                     .build()
                 )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    accepted = await pool.submit_host_request(
-                        "assistant",
+                    accepted = await host.submit_request(
                         message="hello",
                         session_id="s-ctx",
                         context="User timezone: PST. Workspace: mashpy.",
                         app_id="app-1", policy_id="p-1",
                     )
-                    _, result = await self._routed(pool, accepted["request_id"])
+                    _, result = await self._routed(host, accepted["request_id"])
                     self.assertEqual(result["response"]["text"], "answered")
 
                     # The caller's context reaches the routed agent's model via
@@ -819,7 +768,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         str(spec.provider.last_system),
                     )
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_request_metadata_is_readable_by_tools_and_invisible_to_model(
         self,
@@ -827,11 +776,11 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 primary_spec = _MetadataReadingAgentSpec(agent_id="primary-app")
-                pool = HostBuilder().agent(primary_spec, metadata=metadata()).build()
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host = HostBuilder().agent(primary_spec, metadata=metadata()).build()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    client = pool.get_client("primary-app")
+                    client = host.get_client("primary-app")
                     request_id = await client.post_request(
                         "hello",
                         session_id="s-meta",
@@ -849,142 +798,95 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     # Opaque to the model: metadata never enters the prompt.
                     self.assertNotIn("acme", str(primary_spec.provider.last_system))
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_a_routed_request_inherits_caller_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="research", response_text="research-ok"),
                         metadata=metadata(),
                     )
-                    .host(
-                        Host(host_id="assistant", agents=("research",))
-                    )
                     .build()
                 )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    accepted = await pool.submit_host_request(
-                        "assistant",
+                    accepted = await host.submit_request(
                         message="delegate",
                         session_id="s-1",
                         metadata={"tenant": "acme"},
                         app_id="app-1", policy_id="p-1",
                     )
-                    await self._routed(pool, accepted["request_id"])
+                    await self._routed(host, accepted["request_id"])
 
-                    research = _agent_runtime(pool, "research")
+                    research = _agent_runtime(host, "research")
                     [entry] = await research.store.read_entries("s-1")
                     self.assertEqual(entry["metadata"]["metadata"], {"tenant": "acme"})
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_a_routed_tool_reads_the_event_session(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 research = _MetadataReadingAgentSpec(agent_id="research")
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(research, metadata=metadata())
-                    .host(Host(host_id="assistant", agents=("research",)))
                     .build()
                 )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    accepted = await pool.submit_host_request(
-                        "assistant",
+                    accepted = await host.submit_request(
                         message="delegate",
                         session_id="s-1",
                         app_id="app-1", policy_id="p-1",
                     )
-                    await self._routed(pool, accepted["request_id"])
+                    await self._routed(host, accepted["request_id"])
 
                     # A routed request runs in the conversation's own session.
                     self.assertEqual(research.tool.sessions, [("s-1", "s-1")])
                 finally:
-                    await pool.close()
+                    await host.close()
 
-    async def test_dynamically_defined_host_routes_to_an_agent(self) -> None:
+    async def test_a_host_with_no_agents_routes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                # No .host() at build time: the composition arrives after start().
-                pool = (
-                    HostBuilder()
-                    .agent(
-                        build_spec(agent_id="research", response_text="research-ok"),
-                        metadata=metadata(),
-                    )
-                    .build()
-                )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host = HostBuilder().build()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    pool.define_host(
-                        Host(host_id="h-dyn", agents=("research",))
-                    )
-                    accepted = await pool.submit_host_request(
-                        "h-dyn", message="delegate", session_id="s-1",
-                        app_id="app-1", policy_id="p-1",
-                    )
-                    _, result = await self._routed(pool, accepted["request_id"])
-                    self.assertEqual(result["response"]["text"], "research-ok")
-                finally:
-                    await pool.close()
-
-    async def test_a_bare_companion_request_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = (
-                    HostBuilder()
-                    .agent(
-                        build_spec(agent_id="research", response_text="research-ok"),
-                        metadata=metadata(),
-                    )
-                    .host(Host(host_id="assistant", agents=("research",)))
-                    .build()
-                )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
-                try:
-                    # Bare submit: no host snapshot, so there is nothing to route to.
-                    client = pool.get_client("companion")
+                    client = host.get_client("companion")
                     request_id = await client.post_request("delegate", session_id="s-2", **TEST_IDENTITY)
                     events = await _collect_events(client, request_id, timeout=5)
                     self.assertEqual(events[-1]["event"], "request.error")
-                    self.assertIn("routes only host requests", str(events[-1]["data"]["error"]))
-                    store = pool.get_runtime_store()
+                    self.assertIn("it has none", str(events[-1]["data"]["error"]))
+                    store = host.get_runtime_store()
                     self.assertEqual(await store.list_child_requests(request_id), [])
-                    # Bare requests carry no host_id on their events.
-                    for event in await store.list_request_events(request_id):
-                        self.assertIsNone(event.host_id)
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_no_agent_routes_and_a_routed_request_keeps_ask_user(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = (
+                host = (
                     HostBuilder()
                     .agent(
                         _AskingSpec(agent_id="research", response_text="r"),
                         metadata=metadata(),
                     )
-                    .host(Host(host_id="assistant", agents=("research",)))
                     .build()
                 )
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    host = pool.snapshot_for(pool.get_host("assistant"))
-                    research = _agent_runtime(pool, "research")
+                    research = _agent_runtime(host, "research")
                     direct = research.build_turn_agent(session_id="s-1", trace_id="t-2")
                     routed = research.build_turn_agent(
-                        session_id="s-1", trace_id="t-3", host=host, parent_kind="conversation"
+                        session_id="s-1", trace_id="t-3", parent_kind="conversation"
                     )
                     for agent in (direct, routed):
                         self.assertNotIn("AGENTS\n", str(agent.config.system_prompt))
@@ -993,33 +895,32 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("read_board", routed.tools)
                     self.assertNotIn("read_board", direct.tools)
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def _ask_on_routed(
         self, spec: AgentSpec, answer: Any
     ) -> tuple[Any, dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
         """Run a host request routed to an agent that opens one interaction; answer it there.
 
-        Returns the pool, the route, the routed request's
+        Returns the host, the route, the routed request's
         ``request.interaction.create`` and its stream.
         """
         self._route("research")
-        pool = (
+        host = (
             HostBuilder()
             .agent(spec, metadata=metadata())
-            .host(Host(host_id="assistant", agents=("research",)))
             .build()
         )
-        pool.configure_runtime_database_url("postgresql://test/runtime")
-        await pool.start()
-        accepted = await pool.submit_host_request(
-            "assistant", message="delegate", session_id="s-1", app_id="app-1", policy_id="p-1"
+        host.configure_runtime_database_url("postgresql://test/runtime")
+        await host.start()
+        accepted = await host.submit_request(
+            message="delegate", session_id="s-1", app_id="app-1", policy_id="p-1"
         )
         companion = await _collect_terminal_payload(
-            pool.get_client("companion"), accepted["request_id"], timeout=5
+            host.get_client("companion"), accepted["request_id"], timeout=5
         )
         route = companion["response"]["metadata"]["routed"]
-        client = pool.get_client("research")
+        client = host.get_client("research")
         opened: dict[str, Any] = {}
         events: list[dict[str, Any]] = []
         async for event in client.stream_response(route["request_id"], timeout=10):
@@ -1031,12 +932,12 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
             if event.get("event") in {"request.completed", "request.error"}:
                 break
-        return pool, route, opened, events
+        return host, route, opened, events
 
     async def test_a_routed_agents_question_is_its_own_interaction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool, route, opened, events = await self._ask_on_routed(
+                host, route, opened, events = await self._ask_on_routed(
                     _AskingChildSpec(agent_id="research"), "the blue one"
                 )
                 try:
@@ -1044,7 +945,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(events[-1]["data"]["response"]["text"], "the blue one")
                     self.assertEqual((opened["type"], opened["prompt"]), ("info", "Which one?"))
                     # Nothing is relayed: the companion's request holds no interaction.
-                    store = pool.get_runtime_store()
+                    store = host.get_runtime_store()
                     identity = await store.get_request_identity(route["request_id"])
                     companion_events = await store.list_request_events(identity.parent_request_id)
                     self.assertTrue(companion_events)
@@ -1052,12 +953,12 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         [e for e in companion_events if e.event_type == "mash.interaction.start"]
                     )
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_a_routed_agents_approval_is_its_own_interaction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool, _, opened, events = await self._ask_on_routed(
+                host, _, opened, events = await self._ask_on_routed(
                     _DeployingChildSpec(agent_id="research"), "approve"
                 )
                 try:
@@ -1068,42 +969,39 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     # The tool ran only because the user's approve reached the agent.
                     self.assertEqual(events[-1]["data"]["response"]["text"], "deployed")
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def _run_route(self, agent_id: str) -> tuple[Any, str, list[dict[str, Any]]]:
         self._route(agent_id)
-        pool = (
+        host = (
             HostBuilder()
             .agent(
                 build_spec(agent_id="research", response_text="research-ok"),
                 metadata=metadata(),
             )
-            .agent(
-                build_spec(agent_id="other", response_text="other-ok"),
-                metadata=metadata(),
-            )
-            .host(Host(host_id="assistant", agents=("research",)))
             .build()
         )
-        pool.configure_runtime_database_url("postgresql://test/runtime")
-        await pool.start()
-        accepted = await pool.submit_host_request(
-            "assistant", message="delegate", session_id="s-1", app_id="app-1", policy_id="p-1"
+        # Registered on the host but not a member: nothing routes to it.
+        host.register_agent(build_spec(agent_id="other", response_text="other-ok"), metadata=metadata())
+        host.configure_runtime_database_url("postgresql://test/runtime")
+        await host.start()
+        accepted = await host.submit_request(
+            message="delegate", session_id="s-1", app_id="app-1", policy_id="p-1"
         )
         request_id = accepted["request_id"]
-        events = await _collect_events(pool.get_client("companion"), request_id, timeout=10)
-        return pool, request_id, events
+        events = await _collect_events(host.get_client("companion"), request_id, timeout=10)
+        return host, request_id, events
 
     async def test_the_routed_request_is_started_by_the_companion(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool, request_id, events = await self._run_route("research")
+                host, request_id, events = await self._run_route("research")
                 try:
                     route = events[-1]["data"]["response"]["metadata"]["routed"]
                     await _collect_terminal_payload(
-                        pool.get_client("research"), route["request_id"], timeout=5
+                        host.get_client("research"), route["request_id"], timeout=5
                     )
-                    store = pool.get_runtime_store()
+                    store = host.get_runtime_store()
                     [child] = await store.list_child_requests(request_id)
                     self.assertEqual(
                         {
@@ -1129,28 +1027,28 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     ]
                     self.assertEqual(parent["started_by"], "user")
                 finally:
-                    await pool.close()
+                    await host.close()
 
     async def test_a_route_outside_the_host_fails(self) -> None:
-        # The companion itself, and an agent of the pool the host does not
-        # list, are not routes.
+        # The companion itself, and an agent registered on the host that is
+        # not a member, are not routes.
         for agent_id in ("companion", "other"):
             with self.subTest(agent_id=agent_id), tempfile.TemporaryDirectory() as tmp:
                 with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                    pool, request_id, events = await self._run_route(agent_id)
+                    host, request_id, events = await self._run_route(agent_id)
                     try:
                         self.assertEqual(events[-1]["event"], "request.error")
                         self.assertIn("not a route", str(events[-1]["data"]["error"]))
                         self.assertEqual(
-                            await pool.get_runtime_store().list_child_requests(request_id), []
+                            await host.get_runtime_store().list_child_requests(request_id), []
                         )
                     finally:
-                        await pool.close()
+                        await host.close()
 
     async def test_request_error_emits_terminal_event(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
-                pool = HostBuilder().agent(
+                host = HostBuilder().agent(
                     build_spec(
                         agent_id="primary",
                         response_text="ok",
@@ -1158,16 +1056,16 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     metadata=metadata(),
                 ).build()
-                pool.configure_runtime_database_url("postgresql://test/runtime")
-                await pool.start()
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
                 try:
-                    client = pool.get_client("primary")
+                    client = host.get_client("primary")
                     request_id = await client.post_request("boom", session_id="s-1", **TEST_IDENTITY)
                     events = await _collect_events(client, request_id, timeout=5)
                     self.assertEqual(events[-1]["event"], "request.error")
                     self.assertIn("boom", str(events[-1]["data"]["error"]))
                 finally:
-                    await pool.close()
+                    await host.close()
 
 async def _child_session(runtime, parent_request_id: str) -> str:
     """The session the latest child of ``parent_request_id`` ran in."""
@@ -1177,9 +1075,9 @@ async def _child_session(runtime, parent_request_id: str) -> str:
     return child["session_id"]
 
 
-def _agent_runtime(pool, agent_id: str):
+def _agent_runtime(host, agent_id: str):
     """The runtime serving ``agent_id`` in-process."""
-    return pool._agent_provider.agent_servers[agent_id].runtime
+    return host._agent_provider.agent_servers[agent_id].runtime
 
 
 async def _collect_events(client, request_id: str, *, timeout: float) -> list[dict[str, Any]]:

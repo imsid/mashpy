@@ -34,18 +34,22 @@ agent's and each sandbox's token.
   LLM provider, config). You subclass this.
 - **AgentMetadata** — self-description supplied when an agent is registered
   (display name, description, capabilities, usage guidance). The companion
-  routes host requests by it.
-- **HostBuilder** — fluent builder that composes a flat pool of agents,
-  workflows, and optional host definitions into a `Pool`.
-- **Pool** — the deployed pool of agents and workflows that the API
-  server runs. The pool is the unit of deploy; a pool with no user agents is a
-  valid, workflow-only deploy. The pool runs no agents itself: when the host
-  starts, it runs each agent as a subprocess and keeps an HTTP client for it.
+  routes each message by it.
+- **HostBuilder** — fluent builder that registers agents and workflows and
+  builds a `Host`.
+- **Host** — the agents and workflows the API server runs, and the unit of
+  deploy. Every event to it starts on the built-in `companion`, which routes
+  it to one of the agents or workflows the app registered. A host with no
+  agents is a valid, workflow-only deploy. The host runs no agents itself:
+  when it starts, it runs each agent as a subprocess and keeps an HTTP client
+  for it. `host_id` is internal: each build takes a new one, and the host
+  stamps it on the sessions, events and requests it writes so you can tell
+  which boot handled them. Clients never send it.
 - **Agent process** — a subprocess of the host (`mash agent serve`) that serves
   one agent's runtime behind an H2A HTTP server on a localhost port. It is the
   app's own code, so it inherits the host's environment, except
   `MASH_HOST_SECRET` and `MASH_API_KEY`. The host restarts one
-  that exits, and agents can be enabled and disabled on a running host.
+  that exits.
 - **App** — the application posting events, for example one Slack bot, named
   by the `app_id` every event carries. It scopes memory: Cortex is built per
   app, and conversation search reaches the session or the whole app.
@@ -56,8 +60,7 @@ agent's and each sandbox's token.
   wait.
 - **Session and event** — every input to a host is an event, posted to
   `POST /api/v1/sessions/{session_id}/events`. A session is one conversation,
-  for example a Slack thread; its first event binds it to a host and a
-  policy. Events in a session run one at a time, in arrival order, each
+  for example a Slack thread; its first event binds it to a policy. Events in a session run one at a time, in arrival order, each
   starting as a request on the host's companion, which routes it to one agent
   or workflow; the rest wait in the session's queue.
 - **Sandbox** — a container per policy, started on first use, where the code an
@@ -80,12 +83,6 @@ agent's and each sandbox's token.
   `browser_sites`. When a site needs a sign-in, the
   agent hands the browser to the user through a live-view link; Mash never
   sees the password. Code in the sandbox has no route to the browser.
-- **Host** — an immutable composition over the pool (`host_id`, `agents`,
-  `workflows`). Every request to a host starts on the built-in `companion`,
-  which routes it to one of the host's agents or workflows. The unit of composition: define hosts in code at
-  build time or dynamically over the API, and send events to one by naming
-  its `host_id`. Hosts are in-memory; redefine them after a restart. A host
-  with one agent is how an app talks to that agent.
 - **ToolRegistry / Tool** — register callable tools the agent can use.
   Tools implement `name`, `description`, `parameters` (JSON schema),
   `requires_approval`, `async execute(args) -> ToolResult`, and
@@ -101,7 +98,7 @@ agent's and each sandbox's token.
   pipelines. Code owns the control flow; nondeterminism is contained inside
   typed steps with schema-checked boundaries.
 - **Cortex** — opt-in per-app memory managed by the host and shared by every
-  agent in the pool. Requests see their app's profile and can call
+  agent on it. Requests see their app's profile and can call
   `search_cortex`; the on-demand `cortex-build` workflow builds it
   from the app's conversations, and apps inspect and edit it over the API.
 
@@ -109,7 +106,7 @@ The authoring surface imports from the package root:
 
 ```python
 from mash import (
-    AgentSpec, AgentMetadata, Host, HostBuilder, Pool,
+    AgentSpec, AgentMetadata, Host, HostBuilder,
     WorkflowSpec, CodeStep, AgentStep, StepContext,
 )
 ```
@@ -120,7 +117,7 @@ This is the starting template. Every Mash app follows this structure:
 
 ```python
 # my_agent/spec.py
-from mash import AgentMetadata, AgentSpec, Host, HostBuilder
+from mash import AgentMetadata, AgentSpec, HostBuilder
 from mash.core.config import AgentConfig
 from mash.core.llm import AnthropicProvider
 from mash.skills import SkillRegistry
@@ -147,7 +144,7 @@ class AssistantAgent(AgentSpec):
         )
 
 
-def build_pool():
+def build_host():
     return (
         HostBuilder()
         .agent(
@@ -159,7 +156,6 @@ def build_pool():
                 usage_guidance="Default agent for user requests.",
             ),
         )
-        .host(Host(host_id="assistant", agents=("assistant",)))
         .build()
     )
 ```
@@ -171,7 +167,7 @@ start (`MASH_SANDBOX_IMAGE` names another):
 
 ```bash
 export MASH_HOST_SECRET=$(openssl rand -hex 32)
-mash host serve --host-app my_agent.spec:build_pool --port 8000
+mash host serve --host-app my_agent.spec:build_host --port 8000
 ```
 
 Create a policy, connect and talk to it. Every event names an app and a
@@ -181,7 +177,7 @@ policy, so the connection saves both:
 echo '{"sandbox": true}' | mash policy put dev --file -
 mash connect --api-base-url http://127.0.0.1:8000 --api-key secret \
   --app-id my-app --policy-id dev
-mash repl          # the deployment's only host; --host <id> picks one
+mash repl
 ```
 
 For a script, `mash run` posts one event to a new session, prints its answer
@@ -194,7 +190,7 @@ mash run "summarize yesterday's errors"
 ## App Clients
 
 Ship a branded terminal client with `from mash.cli import App`. Construct
-`App(name="fudge", default_host="fudge", default_base_url="http://localhost:8001",
+`App(name="fudge", default_base_url="http://localhost:8001",
 env_prefix="FUDGE", default_app="fudge", default_policy="fudge")` and
 return `app.main()` from the project's console entrypoint. `default_app` and
 `default_policy` take a string or a function that returns one. It opens the
@@ -206,7 +202,7 @@ connection precedence and examples. The entrypoint is `mash.cli.app:main`;
 
 ## Minimal Workflow-Only Scaffold
 
-A pool needs no user agents. A workflow of pure `CodeStep`s deploys the same
+A host needs no user agents. A workflow of pure `CodeStep`s deploys the same
 way and serves only workflow runs:
 
 ```python
@@ -226,7 +222,7 @@ def export(inp: ExportIn, ctx: StepContext) -> ExportOut:
     ...
 
 
-def build_pool():
+def build_host():
     return (
         HostBuilder()
         .workflow(
@@ -618,18 +614,18 @@ adds tools later shows them after the agent restarts. A server that can't be
 reached then is logged as a warning, and the agent runs without its tools
 until it restarts. Web search providers behave the same way.
 
-## Multi-Agent Composition
+## Multi-Agent Hosts
 
-Register all agents into a flat pool, then compose hosts over it. A host is a
-set of agents and workflows; every agent in it is the same kind of member.
-Every pool has the built-in `companion` agent, and every event to a host
-starts on it. For each message the companion picks one of the host's agents
-or workflows with a classifier and hands the message to it.
+Register every agent and workflow on the builder. Each one you add is a
+member of the host: every agent in it is the same kind of member. Every host
+has the built-in `companion` agent, and every event starts on it. For each
+message the companion picks one of the host's agents or workflows with a
+classifier and hands the message to it.
 
 ```python
-from mash import AgentMetadata, Host, HostBuilder
+from mash import AgentMetadata, HostBuilder
 
-pool = (
+host = (
     HostBuilder()
     .agent(
         ResearchAgent(),
@@ -641,20 +637,20 @@ pool = (
         ),
     )
     .agent(CodeAgent(), metadata=AgentMetadata(...))
-    .host(Host(host_id="assistant", agents=("research", "code")))
     .build()
 )
 ```
 
-A host never lists `companion`; it routes for every host. Each agent's
-`AgentMetadata` is what the companion routes by.
+The companion is never a route itself. Each agent's `AgentMetadata` is what it
+routes by. The agents and workflows that `enable_evals()` and `enable_cortex()`
+add follow their own rules: the eval workflows are members, the eval agents,
+`cortex-agent` and `cortex-build` are not.
 
 ### Routing
 
 The companion runs no agent loop. Its request makes one structured output call
-whose only field, `route`, is an enum of the host's agent ids, the host's
-workflow ids (its own, not the pool defaults that `enable_evals()` adds),
-`about` and `unclear`. The call reads each agent's metadata, each workflow's
+whose only field, `route`, is an enum of the host's member agent ids, its
+member workflow ids, `about` and `unclear`. The call reads each agent's metadata, each workflow's
 `metadata["display_name"]` and `metadata["description"]`, the conversation's
 board as text, and the new message.
 
@@ -680,9 +676,11 @@ board as text, and the new message.
 Each step is recorded with a dedupe key, so a companion request recovered
 after a crash makes no model call twice and starts no second request or run.
 The companion's process starts the routed request and the workflow run
-through the host's `/h2a` relay, which takes the host composition, app and
-policy from the companion's request as stored, and accepts a `conversation`
-request only from the companion and only into its own session.
+through the host's `/h2a` relay, which takes the app and policy from the
+companion's request as stored, routes only to the host's members, and accepts
+a `conversation` request only from the companion and only into its own
+session. The companion's process builds the same host from your code, so its
+member list matches the host's.
 
 ### The board
 
@@ -717,39 +715,9 @@ as the request runs, with no model call in between.
 `COMPANION_AGENT_<PROVIDER>_MODEL` overrides the classifier's model. On Gemini
 it runs with `thinking_level` `low`; `COMPANION_AGENT_THINKING_LEVEL` sets
 another level, and an empty value leaves the model's default. Without any
-provider key it still starts, and an event fails with an error that names the
-keys to set.
-
-Hosts can also be defined dynamically on a running pool, in code or over the
-API:
-
-```python
-pool.define_host(Host(host_id="research-only", agents=("research",)))
-```
-
-```bash
-curl -X PUT http://127.0.0.1:8000/api/v1/hosts/research-only \
-  -H "Content-Type: application/json" \
-  -d '{"agents": ["research"], "workflows": []}'
-```
-
-A request snapshots the host composition when its event starts, so
-redefining a host never affects running requests. An event for a host that
-is not defined, such as an API-defined host after a restart, stays queued
-until `PUT /hosts` defines it again.
-
-From the CLI, `mash compose` defines the host on the deployment (idempotent
-PUT) and pins later commands to it:
-
-```bash
-mash connect --api-base-url http://127.0.0.1:8000 --app-id my-app --policy-id dev
-mash agents                                         # see what's in the pool
-mash compose --host assistant --agents email,calendar
-mash repl                                           # pinned to 'assistant'
-```
-
-The REPL's host is fixed for its lifetime; to change composition, exit and
-`mash compose` again.
+provider key it still starts, and an event fails on its first classifier
+call, with no retries, with `model_not_configured` and an error that names
+the keys to set.
 
 **Database connections:** each agent process holds its own Postgres
 connections; the host holds one set for its reads (traces, telemetry, sessions,
@@ -758,14 +726,9 @@ on the host cover agents that use the default `build_memory_store()`; an agent
 that overrides it keeps its store in its own process. Sandboxes have no
 database access unless a spec passes a URL with `sandbox_env()`.
 
-**Enabling and disabling agents:** every agent `build_pool()` registers starts
-enabled. `POST /api/v1/agent/{agent_id}/disable` stops its process and
-`.../enable` starts it again; `GET /api/v1/agent` reports each agent's `enabled`
-flag and `status` (`running`, `starting`, `unavailable`, `disabled`). Disable
-returns `409 AGENT_IN_USE` while a host or workflow names the agent, and a host
-cannot name a disabled agent. Requests in flight stay pending and continue
-when the agent is enabled. The enabled set is in memory and resets on
-restart. Adding an agent that is not in `build_pool()` takes a deploy.
+**Agent status:** `GET /api/v1/agent` reports each agent's `status`
+(`running`, `starting`, `unavailable`). The agents are the deploy's; adding
+or removing one takes a deploy.
 
 ## Policies
 
@@ -808,16 +771,18 @@ Every input to a host is an event, posted to its session:
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/sessions/slack:T1:1731864100.0001/events \
   -H "Content-Type: application/json" \
-  -d '{"event_id": "1731864100.0001", "host_id": "assistant", "app_id": "slack-bot",
+  -d '{"event_id": "1731864100.0001", "app_id": "slack-bot",
        "policy_id": "acme-ws", "message": "download my latest PG&E bill"}'
 ```
 
-- `event_id`, `host_id`, `app_id`, `policy_id` and `message` are required.
+- `event_id`, `app_id`, `policy_id` and `message` are required.
   `context` (prompt text), `metadata` and `structured_output` (a JSON schema)
   are optional.
-- The first event creates the session and binds it to its host and policy. An
-  event naming another host gets `409 SESSION_HOST_MISMATCH`, and one naming
-  another policy `409 SESSION_POLICY_MISMATCH`. `app_id` isn't bound: each
+- The first event creates the session and binds it to its policy. An event
+  naming another policy gets `409 SESSION_POLICY_MISMATCH`. The session also
+  records the host id of the boot that received its first event; later events
+  are not checked against it, so a session carries on across restarts and
+  deploys. `app_id` isn't bound: each
   event carries its own. Session ids are global, so an app that can't
   guarantee unique ids prefixes them. `session_id` and `event_id` take 1 to
   255 letters, digits, `.`, `_`, `:` or `-`; `app_id` also allows `@`.
@@ -841,7 +806,7 @@ keeps them after retention deletes the requests.
 | `GET /api/v1/sessions/{session_id}/events/{event_id}/stream?after=` | The SSE stream of the companion's request, then the routed request's: deltas, tool calls, interactions and one end frame, each with a `seq` as `id:` for reconnects; the routed request's are numbered on from the companion's. A queued event's stream holds with an `event.queued` frame and keepalives until it starts; one cancelled while queued gets `event.cancelled`. |
 | `GET /api/v1/sessions/{session_id}/events/{event_id}` | The event's state: `request_id`, `seq`, `status`, open `interactions`, `response`, `error` and timestamps. |
 | `GET /api/v1/sessions/{session_id}/events` | The session's ledger in `seq` order, filtered by `status` (comma-separated), `after_seq` and `limit`. |
-| `GET /api/v1/hosts/{host_id}/events` | The same across every session on the host; `status=running,waiting` finds what an app was following before it restarted. |
+| `GET /api/v1/events` | The same across every session; `status=running,waiting` finds what an app was following before it restarted. |
 | `POST /api/v1/sessions/{session_id}/events/{event_id}/cancel` | Cancels a queued event, or a running one's requests: the companion's and the one it routed to. `409 EVENT_TERMINAL` once it has ended. |
 
 An app answers an interaction by posting to the same endpoint with the
@@ -928,7 +893,7 @@ workflow = WorkflowSpec(
     ],
 )
 
-pool = (
+host = (
     HostBuilder()
     .agent(ConciergeAgent(), metadata=AgentMetadata(...))
     .workflow(workflow)
@@ -958,12 +923,12 @@ pool = (
 
 ## Cortex (App Memory)
 
-Cortex is opt-in per pool. It keeps one memory per app in Postgres
-(`cortex_app` and `cortex_entry`), shared by every agent in the pool and
+Cortex is opt-in per host. It keeps one memory per app in Postgres
+(`cortex_app` and `cortex_entry`), shared by every agent on the host and
 built from every session in the app:
 
 ```python
-pool = (
+host = (
     HostBuilder()
     .agent(ConciergeAgent(), metadata=AgentMetadata(...))
     .enable_cortex(profile_max_chars=4000)   # default 4000
@@ -996,15 +961,15 @@ pool = (
 
 ## Evals
 
-Masher's evals are opt-in per pool:
+Masher's evals are opt-in per host:
 
 ```python
-pool = HostBuilder().agent(...).enable_evals().build()
+host = HostBuilder().agent(...).enable_evals().build()
 ```
 
 `enable_evals()` registers `eval-agent`, `eval-judge-agent`, and the
-`gen-synthetic-evals` and `run-experiment` workflows, which attach to every
-host. Without it the pool has none of them.
+`gen-synthetic-evals` and `run-experiment` workflows, which the companion
+routes to. Without it the host has none of them.
 
 ## Structured Output
 
@@ -1015,7 +980,7 @@ gets `400 INVALID_STRUCTURED_OUTPUT` and no event is stored.
 
 ```json
 {
-  "event_id": "e-1", "host_id": "assistant", "app_id": "my-app", "policy_id": "dev",
+  "event_id": "e-1", "app_id": "my-app", "policy_id": "dev",
   "message": "Analyze this data",
   "structured_output": {
     "type": "object",
@@ -1076,7 +1041,7 @@ tool I/O and error messages are left out unless `MASH_OTEL_CAPTURE_CONTENT=1`.
 ```bash
 # Host on your machine, sandboxes in Docker
 export MASH_HOST_SECRET=...
-mash host serve --host-app my_agent.spec:build_pool --port 8000
+mash host serve --host-app my_agent.spec:build_host --port 8000
 
 # Host in a container: mount the Docker socket and add its group;
 # each sandbox then runs on a network of its own, which the host joins.
@@ -1088,18 +1053,20 @@ mash host serve --host-app my_agent.spec:build_pool --port 8000
 # Programmatic
 from mash.api import run_host, MashHostConfig
 run_host(
-    pool,
+    host,
     config=MashHostConfig(
         bind_host="0.0.0.0",
         bind_port=8000,
         api_key=os.environ["MASH_API_KEY"],
-        host_app="my_agent.spec:build_pool",
+        host_app="my_agent.spec:build_host",
     ),
 )
 ```
 
 A deployment runs one host replica, and its agent processes live and die with
-it. A policy's sandbox stops after `MASH_SANDBOX_IDLE_SECONDS` (default 900)
+it. Each deployment needs a database of its own: the session queues claim
+every queued event in the database, and nothing on the rows says which
+deployment wrote them. A policy's sandbox stops after `MASH_SANDBOX_IDLE_SECONDS` (default 900)
 without use and starts again on the next call or link, with the same volume;
 servers the code started do not survive the stop. At
 most `MASH_SANDBOX_MAX_RUNNING` (default 20) run at once. Manage them on the
@@ -1138,7 +1105,7 @@ environment reference, and external API access), see
 ```
 my_agent/
   __init__.py
-  spec.py          # AgentSpec subclasses + build_pool()
+  spec.py          # AgentSpec subclasses + build_host()
   tools.py         # Custom tool implementations
   prompt.py        # System prompt construction helpers
   skills/          # SKILL.md files for filesystem-backed skills

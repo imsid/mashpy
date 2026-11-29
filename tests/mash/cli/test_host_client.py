@@ -298,7 +298,7 @@ class MashHostClientRouteTests(unittest.TestCase):
     def test_a_message_is_posted_as_an_event_in_its_session(self) -> None:
         client, session = self._client({"data": {"event_id": "e-1", "request_id": "r"}})
         accepted = client.post_event(
-            "s 1", event_id="e-1", host_id="assistant", app_id="app-1", policy_id="p-1", message="hi"
+            "s 1", event_id="e-1", app_id="app-1", policy_id="p-1", message="hi"
         )
         self.assertEqual(accepted["request_id"], "r")
         [call] = session.calls
@@ -306,7 +306,7 @@ class MashHostClientRouteTests(unittest.TestCase):
         self.assertTrue(call["url"].endswith("/api/v1/sessions/s%201/events"))
         self.assertEqual(
             call["json"],
-            {"event_id": "e-1", "host_id": "assistant", "app_id": "app-1",
+            {"event_id": "e-1", "app_id": "app-1",
              "policy_id": "p-1", "message": "hi"},
         )
 
@@ -368,7 +368,6 @@ class MashHostClientRouteTests(unittest.TestCase):
         result = client.submit_feedback(
             "primary",
             message="trace output is hard to read",
-            host_id="assistant",
             session_id="s-1",
             request_id="r-9",
         )
@@ -380,7 +379,7 @@ class MashHostClientRouteTests(unittest.TestCase):
         self.assertEqual(body["agent_id"], "primary")
         self.assertEqual(body["message"], "trace output is hard to read")
         self.assertEqual(body["feedback_type"], "text")
-        self.assertEqual(body["host_id"], "assistant")
+        self.assertNotIn("host_id", body)
         self.assertEqual(body["session_id"], "s-1")
         self.assertEqual(body["request_id"], "r-9")
 

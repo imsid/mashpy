@@ -65,22 +65,14 @@ async def insert_eval(
 async def list_evals(
     pool: Any,
     *,
-    host_id: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> list[Eval]:
-    clauses: list[str] = []
-    params: list[Any] = []
-    if host_id is not None:
-        clauses.append("host_id = %s")
-        params.append(host_id)
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    params.extend([limit, offset])
     async with pool.connection() as conn:
         async with conn.cursor() as cursor:
             await cursor.execute(
-                f"SELECT * FROM eval {where} ORDER BY created_at DESC LIMIT %s OFFSET %s",
-                tuple(params),
+                "SELECT * FROM eval ORDER BY created_at DESC LIMIT %s OFFSET %s",
+                (limit, offset),
             )
             return [row_to_eval(r) for r in await cursor.fetchall()]
 

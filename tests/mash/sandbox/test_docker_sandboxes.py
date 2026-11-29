@@ -135,12 +135,12 @@ class _FakeDaemon:
             if configs:
                 subnet = ipaddress.ip_network(configs[0]["Subnet"])
             else:
-                # Docker picks from its own pools.
+                # Docker picks from its own hosts.
                 subnet = ipaddress.ip_network(f"172.{20 + len(self.networks)}.0.0/16")
             if any(subnet.overlaps(taken) for taken in self._subnets()):
                 return httpx.Response(
                     403,
-                    json={"message": "invalid pool request: Pool overlaps with other one on this address space"},
+                    json={"message": "invalid host request: Host overlaps with other one on this address space"},
                 )
             self.add_network(body["Name"], subnet=str(subnet), labels=body.get("Labels"))
             return httpx.Response(201, json={"Id": self.networks[body["Name"]]["Id"]})
@@ -393,10 +393,10 @@ class DockerSandboxProviderTests(unittest.IsolatedAsyncioTestCase):
             ipaddress.ip_network(self.daemon.networks[name]["IPAM"]["Config"][0]["Subnet"])
             for name in (one, two)
         ]
-        pool = ipaddress.ip_network("10.213.0.0/16")
+        host = ipaddress.ip_network("10.213.0.0/16")
         for subnet in subnets:
             self.assertEqual(subnet.prefixlen, 28)
-            self.assertTrue(subnet.subnet_of(pool))
+            self.assertTrue(subnet.subnet_of(host))
         self.assertFalse(subnets[0].overlaps(subnets[1]))
 
     async def test_in_a_container_the_host_joins_every_policys_network(self) -> None:

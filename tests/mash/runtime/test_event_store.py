@@ -772,14 +772,6 @@ class TraceHostFilterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_trace["t-a"]["host_id"], "assistant")
         self.assertEqual(by_trace["t-b"]["host_id"], "ops")
 
-    async def test_host_id_filter(self) -> None:
-        await self._append(trace_id="t-a", host_id="assistant", created_at=100.0)
-        await self._append(trace_id="t-b", host_id="ops", created_at=200.0)
-
-        only_ops = await self.store.list_recent_traces(self.agent_id, host_id="ops")
-        self.assertEqual([item["trace_id"] for item in only_ops], ["t-b"])
-        self.assertTrue(all(item["host_id"] == "ops" for item in only_ops))
-
 
 class TraceStatusTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -1044,7 +1036,7 @@ class AggregateUsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["output_tokens"], 12)
         self.assertEqual(second["tool_error_count"], 0)
 
-    async def test_time_window_and_host_filter(self) -> None:
+    async def test_time_window(self) -> None:
         day1 = self.DAY * 19600 + 100.0
         day2 = self.DAY * 19602 + 100.0
         for trace_id, created_at in (("t-1", day1), ("t-2", day2)):
@@ -1059,9 +1051,6 @@ class AggregateUsageTests(unittest.IsolatedAsyncioTestCase):
             self.agent_id, bucket="day", from_ts=day2 - 50.0
         )
         self.assertEqual([b["bucket_start"] for b in windowed], [self.DAY * 19602])
-
-        wrong_host = await self.store.aggregate_usage(self.agent_id, host_id="nope")
-        self.assertEqual(wrong_host, [])
 
 
 class ExportStoreTests(unittest.IsolatedAsyncioTestCase):

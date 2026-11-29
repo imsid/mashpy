@@ -46,28 +46,21 @@ def test_build_parser_rejects_removed_invoke_subcommand() -> None:
         parser.parse_args(["invoke", "hello"])
 
 
-def test_build_parser_accepts_compose_flags() -> None:
+def test_no_command_composes_or_targets_a_host(capsys) -> None:
     parser = build_parser()
-    args = parser.parse_args(
-        [
-            "compose",
-            "--host",
-            "assistant",
-            "--agents",
-            "email,calendar",
-        ]
-    )
-    assert args.command == "compose"
-    assert args.host_id == "assistant"
-    assert args.agents == "email,calendar"
+    for argv in (["compose", "--host", "assistant"], ["hosts"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args(argv)
+    capsys.readouterr()
 
 
-def test_repl_and_run_talk_to_a_host_and_take_no_agent(capsys) -> None:
+def test_repl_and_run_talk_to_the_host_and_take_no_agent_or_host(capsys) -> None:
     parser = build_parser()
     for command in (["repl"], ["run", "hi"]):
-        with pytest.raises(SystemExit):
-            parser.parse_args([*command, "--agent", "primary"])
-        assert parser.parse_args([*command, "--host", "assistant"]).host_id == "assistant"
+        for flag in (["--agent", "primary"], ["--host", "assistant"]):
+            with pytest.raises(SystemExit):
+                parser.parse_args([*command, *flag])
+        assert parser.parse_args(command).command == command[0]
     capsys.readouterr()
 
 
@@ -119,7 +112,6 @@ def test_connect_validates_connection_before_saving(tmp_path) -> None:
     fake_client.health.assert_called_once_with()
     assert saved["config"].api_base_url == "http://127.0.0.1:8000"
     assert saved["config"].api_key == "secret"
-    assert saved["config"].host_id is None
 
 
 def test_connect_fails_loudly_and_saves_nothing_when_unreachable(tmp_path) -> None:
@@ -180,94 +172,6 @@ def test_workflows_subcommand_lists_deployment_workflows(capsys) -> None:
     assert "1 agent, 1 code" in output
 
 
-def test_compose_defines_host_and_saves_config(tmp_path, monkeypatch) -> None:
-    from unittest.mock import MagicMock, patch
-
-    from mash.cli import app as cli_main
-
-    fake_client = MagicMock()
-    fake_client.define_host.return_value = {
-        "host_id": "assistant",
-        "agents": [{"agent_id": "email"}, {"agent_id": "calendar"}],
-        "workflows": [],
-    }
-    saved = {}
-
-    def fake_save_config(config):
-        saved["config"] = config
-        return tmp_path / "cli.json"
-
-    with patch.object(cli_main, "MashHostClient", return_value=fake_client), patch.object(
-        cli_main, "save_config", fake_save_config
-    ), patch.object(cli_main, "load_config", return_value=None):
-        code = cli_main.main(
-            [
-                "compose",
-                "--api-base-url",
-                "http://127.0.0.1:8000",
-                "--host",
-                "assistant",
-                "--agents",
-                "email,calendar",
-            ]
-        )
-
-    assert code == 0
-    fake_client.define_host.assert_called_once_with(
-        "assistant",
-        agents=["email", "calendar"],
-        workflows=[],
-    )
-    assert saved["config"].host_id == "assistant"
-    assert saved["config"].api_base_url == "http://127.0.0.1:8000"
-
-
-def test_compose_reuses_saved_connection(tmp_path) -> None:
-    from unittest.mock import MagicMock, patch
-
-    from mash.cli import app as cli_main
-    from mash.cli.config import CLIConfig
-
-    fake_client = MagicMock()
-    fake_client.define_host.return_value = {
-        "host_id": "assistant",
-        "agents": [{"agent_id": "concierge"}],
-        "workflows": [],
-    }
-    saved = {}
-
-    def fake_save_config(config):
-        saved["config"] = config
-        return tmp_path / "cli.json"
-
-    existing = CLIConfig(
-        api_base_url="http://127.0.0.1:8000",
-        api_key="k",
-        app_id="app-42",
-        policy_id="p-1",
-    )
-    with patch.object(cli_main, "MashHostClient", return_value=fake_client), patch.object(
-        cli_main, "save_config", fake_save_config
-    ), patch.object(cli_main, "load_config", return_value=existing):
-        code = cli_main.main(
-            ["compose", "--host", "assistant", "--agents", "concierge"]
-        )
-
-    assert code == 0
-    assert saved["config"].host_id == "assistant"
-    assert saved["config"].api_base_url == "http://127.0.0.1:8000"
-    assert saved["config"].api_key == "k"
-    assert (saved["config"].app_id, saved["config"].policy_id) == ("app-42", "p-1")
-
-
-def test_compose_no_longer_takes_a_primary() -> None:
-    parser = build_parser()
-    with pytest.raises(SystemExit):
-        parser.parse_args(["compose", "--host", "assistant", "--primary", "concierge"])
-    with pytest.raises(SystemExit):
-        parser.parse_args(["compose", "--host", "assistant", "--subagents", "a"])
-
-
 def test_connect_saves_the_app_and_policy(tmp_path) -> None:
     from unittest.mock import MagicMock, patch
 
@@ -312,13 +216,13 @@ def test_repl_requires_an_app_and_a_policy(capsys) -> None:
     with patch.object(cli_main, "MashHostClient", return_value=fake_client), patch.object(
         cli_main, "load_config", return_value=existing
     ), patch.object(cli_main, "Repl", shell):
-        assert cli_main.main(["repl", "--host", "assistant"]) == 1
-        assert cli_main.main(["repl", "--host", "assistant", "--app-id", "app-42"]) == 1
+        assert cli_main.main(["repl"]) == 1
+        assert cli_main.main(["repl", "--app-id", "app-42"]) == 1
         shell.assert_not_called()
         assert "an app id and a policy id are required" in capsys.readouterr().out
         assert (
             cli_main.main(
-                ["repl", "--host", "assistant", "--app-id", "app-42", "--policy-id", "p-1"]
+                ["repl", "--app-id", "app-42", "--policy-id", "p-1"]
             )
             == 0
         )
@@ -338,9 +242,9 @@ def test_repl_debug_is_off_by_default() -> None:
     with patch.object(cli_main, "MashHostClient", return_value=MagicMock()), patch.object(
         cli_main, "load_config", return_value=existing
     ), patch.object(cli_main, "Repl", shell):
-        assert cli_main.main(["repl", "--host", "assistant"]) == 0
+        assert cli_main.main(["repl"]) == 0
         assert shell.call_args.kwargs["debug"] is False
-        assert cli_main.main(["repl", "--host", "assistant", "--debug"]) == 0
+        assert cli_main.main(["repl", "--debug"]) == 0
         assert shell.call_args.kwargs["debug"] is True
 
 
@@ -363,7 +267,7 @@ def _repl_target(argv: list[str], sessions: list[dict], picked=None):
     with patch.object(cli_main, "MashHostClient", return_value=client), patch.object(
         cli_main, "load_config", return_value=existing
     ), patch.object(cli_main, "Repl", shell), patch.object(cli_main, "menu", picker):
-        code = cli_main.main(["repl", "--host", "assistant", *argv])
+        code = cli_main.main(["repl", *argv])
     target = shell.call_args.args[1] if shell.call_args else None
     return code, target, client, picker
 
@@ -486,7 +390,7 @@ def _one_shot(argv: list[str], *, sessions: list[dict] | None = None, identity: 
     for item in patches:
         item.start()
     try:
-        code = cli_main.main(["run", "--host", "assistant", *argv])
+        code = cli_main.main(["run", *argv])
     finally:
         for item in reversed(patches):
             item.stop()
@@ -500,7 +404,7 @@ def test_run_submits_the_message_in_a_new_session() -> None:
     assert once.call_args.args == (client,)
     assert kwargs["session_id"]
     assert {key: value for key, value in kwargs.items() if key != "session_id"} == {
-        "host_id": "assistant", "app_id": "app-42", "policy_id": "p-1",
+        "app_id": "app-42", "policy_id": "p-1",
         "message": "why was march high", "json_output": False,
         "theme": None, "tool_lines": None,
     }
@@ -517,7 +421,7 @@ def test_run_returns_the_requests_exit_status() -> None:
     with patch.object(cli_main, "MashHostClient", return_value=MagicMock()), patch.object(
         cli_main, "load_config", return_value=existing
     ), patch.object(cli_main, "run_once", MagicMock(return_value=2)):
-        assert cli_main.main(["run", "--host", "assistant", "deploy"]) == 2
+        assert cli_main.main(["run", "deploy"]) == 2
 
 
 def test_run_reads_the_message_from_stdin_and_takes_json() -> None:
@@ -570,7 +474,7 @@ class _WorkflowClient:
     def list_agents(self):
         return [{"agent_id": "primary"}]
 
-    def list_workflows(self, *, host=None):
+    def list_workflows(self):
         return [{"workflow_id": "export", "step_count": 1,
                  "step_preview": [{"step_id": "export", "kind": "code"}]}]
 
@@ -743,3 +647,14 @@ def test_policy_puts_reads_and_removes_a_policy(tmp_path, capsys) -> None:
     assert '"sandbox": false' in out
     assert "Policy p-9 deleted, with its sandbox and browser." in out
     assert "queued or active events" in out
+
+
+def test_policy_takes_the_connection_flags_before_or_after_the_subcommand() -> None:
+    parser = build_parser()
+    after = parser.parse_args(
+        ["policy", "put", "growth", "--file", "-", "--api-base-url", "http://a", "--api-key", "k"]
+    )
+    assert (after.policy_command, after.api_base_url, after.api_key) == ("put", "http://a", "k")
+    before = parser.parse_args(["policy", "--api-base-url", "http://b", "get", "growth"])
+    assert (before.api_base_url, before.api_key) == ("http://b", None)
+    assert parser.parse_args(["policy", "rm", "growth"]).api_base_url is None

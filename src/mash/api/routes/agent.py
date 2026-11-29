@@ -13,8 +13,6 @@ from mash.runtime.client import (
     AgentRequestRefusedError,
     AgentUnavailableError,
 )
-from mash.runtime.host.host import AgentInUseError
-from mash.runtime.host.processes import AgentStartError
 from mash.runtime.events import build_reasoning_trace
 from mash.memory.signals import build_default_signal_collector
 from mash.runtime import sessions
@@ -70,8 +68,8 @@ def build_agent_router() -> APIRouter:
                 "service": "mash-api",
                 "api_version": "v1",
                 "deployment": {
-                    "agents": state.pool.describe_agents(),
-                    "hosts": state.pool.describe_hosts(),
+                    "host": state.host.members(),
+                    "agents": state.host.describe_agents(),
                 },
             }
         )
@@ -80,55 +78,24 @@ def build_agent_router() -> APIRouter:
     async def list_agents(request: Request) -> dict[str, Any]:
         state = state_from_request(request)
         return success(
-            {
-                "agents": state.pool.describe_agents(),
-                "hosts": state.pool.describe_hosts(),
-            }
+            {"agents": state.host.describe_agents()}
         )
 
     def _described_agent(request: Request, agent_id: str) -> dict[str, Any]:
         state = state_from_request(request)
         try:
-            state.pool.require_agent(agent_id)
+            state.host.require_agent(agent_id)
         except ValueError as exc:
             raise APIError(code="AGENT_NOT_FOUND", message=str(exc), status_code=404) from exc
-        described = {item["agent_id"]: item for item in state.pool.describe_agents()}
+        described = {item["agent_id"]: item for item in state.host.describe_agents()}
         # Workflow-only agents are not listed; describe them by id and status.
         return described.get(
             agent_id,
             {
                 "agent_id": agent_id,
-                "enabled": state.pool.is_agent_enabled(agent_id),
-                "status": state.pool.agent_status(agent_id),
+                "status": state.host.agent_status(agent_id),
             },
         )
-
-    @router.post("/agent/{agent_id}/enable")
-    async def enable_agent(request: Request, agent_id: str) -> dict[str, Any]:
-        state = state_from_request(request)
-        _described_agent(request, agent_id)
-        try:
-            await state.pool.enable_agent(agent_id)
-        except AgentStartError as exc:
-            raise APIError(
-                code="AGENT_UNAVAILABLE", message=str(exc), status_code=503
-            ) from exc
-        return success({"agent": _described_agent(request, agent_id)})
-
-    @router.post("/agent/{agent_id}/disable")
-    async def disable_agent(request: Request, agent_id: str) -> dict[str, Any]:
-        state = state_from_request(request)
-        _described_agent(request, agent_id)
-        try:
-            await state.pool.disable_agent(agent_id)
-        except AgentInUseError as exc:
-            raise APIError(
-                code="AGENT_IN_USE",
-                message=str(exc),
-                status_code=409,
-                details={"references": exc.references},
-            ) from exc
-        return success({"agent": _described_agent(request, agent_id)})
 
     @router.get("/agent/{agent_id}")
     async def get_agent(request: Request, agent_id: str) -> dict[str, Any]:
@@ -214,17 +181,17 @@ def build_agent_router() -> APIRouter:
         """The shared memory store holding ``agent_id``'s sessions."""
         state = state_from_request(request)
         try:
-            resolved_agent_id = state.pool.require_agent(agent_id)
+            resolved_agent_id = state.host.require_agent(agent_id)
         except ValueError as exc:
             raise APIError(
                 code="AGENT_NOT_FOUND", message=str(exc), status_code=404
             ) from exc
-        store = state.pool.get_memory_store(resolved_agent_id)
+        store = state.host.get_memory_store(resolved_agent_id)
         if store is None:
             raise APIError(
                 code="SESSIONS_UNAVAILABLE",
                 message=(
-                    f"agent '{resolved_agent_id}' does not use the pool's shared "
+                    f"agent '{resolved_agent_id}' does not use the host's shared "
                     "memory store"
                 ),
                 status_code=503,
@@ -261,11 +228,11 @@ def build_agent_router() -> APIRouter:
         resolved_agent_id, store = _session_store(request, agent_id)
         resolved_session_id = require_session_id(session_id)
         state = state_from_request(request)
-        settings = state.pool.get_agent_model_settings(resolved_agent_id)
+        settings = state.host.get_agent_model_settings(resolved_agent_id)
         return success(
             await sessions.session_info(
                 store,
-                state.pool.get_runtime_store(),
+                state.host.get_runtime_store(),
                 agent_id=resolved_agent_id,
                 session_id=resolved_session_id,
                 model=settings["model"],

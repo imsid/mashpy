@@ -1,4 +1,4 @@
-"""A pool for ``mash agent serve`` children spawned by the process tests.
+"""A host for ``mash agent serve`` children spawned by the process tests.
 
 The agent ids (comma-separated) and the model's delay come from the
 environment, so each test gets agents of its own in the shared database.
@@ -12,7 +12,7 @@ from mash import HostBuilder
 from mash.testing.runtime_fixtures import build_spec, metadata
 
 
-def build_pool():
+def build_host():
     builder = HostBuilder()
     for agent_id in os.environ["TEST_PROCESS_AGENT_ID"].split(","):
         builder.agent(

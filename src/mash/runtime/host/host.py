@@ -1,14 +1,17 @@
-"""Deployed pool: agent registrations, their processes' clients, hosts, and workflows."""
+"""The deployed host: agent registrations, their processes' clients, and workflows."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-from dataclasses import asdict, replace
+import os
+import uuid
+from dataclasses import asdict
 from typing import TYPE_CHECKING, Any, Dict
 
 from mash.core.database import resolve_database_url
+from mash.logging import set_host_id
 from mash.memory.store import MemoryStore, PostgresStore
 from mash.policies import PolicyNotFoundError, PolicyStore
 from mash.sessions import EventService, EventStore
@@ -21,7 +24,7 @@ from ..events import PostgresRuntimeStore, RuntimeStore
 from ..spec import AgentSpec
 from .processes import STATUS_UNAVAILABLE, AgentProvider
 from .directory import AgentMetadata
-from .types import AgentRegistration, Host
+from .types import MASH_HOST_ID_ENV, AgentRegistration
 
 logger = logging.getLogger(__name__)
 
@@ -30,59 +33,39 @@ if TYPE_CHECKING:
     from mash.sandbox.manager import SandboxManager
 
 
-STATUS_DISABLED = "disabled"
+class Host:
+    """A deployed host: its agents, its workflows, and what they run on.
 
+    The host is the unit of deploy. ``HostBuilder.build()`` returns one and
+    ``mash host serve`` serves it; the companion routes every event among its
+    member agents and workflows.
 
-class AgentDisabledError(RuntimeError):
-    """A request named an agent that is disabled."""
-
-    def __init__(self, agent_id: str) -> None:
-        self.agent_id = agent_id
-        super().__init__(f"agent '{agent_id}' is disabled")
-
-
-class AgentInUseError(RuntimeError):
-    """An agent cannot be disabled while a host or workflow names it."""
-
-    def __init__(self, agent_id: str, references: list[str]) -> None:
-        self.agent_id = agent_id
-        self.references = references
-        super().__init__(
-            f"agent '{agent_id}' is in use by {', '.join(references)}; "
-            "remove it from them before disabling it"
-        )
-
-
-class Pool:
-    """Deployed pool of agents, workflows, and the hosts composed over them.
-
-    The pool is the unit of deploy; a :class:`Host` is the unit of
-    composition. Hosts are in-memory values: define them in code at build
-    time or over the control API, and re-define them after a restart.
-    Workflows are registered on the pool directly and served pool-wide; a
-    pool with no user agents is a valid, workflow-only deploy.
+    ``host_id`` is internal: a fresh id per build, stamped on the sessions,
+    events and requests this host writes so a reader can tell which boot
+    handled them. An agent process builds the same host again and takes the
+    serving host's id from ``MASH_HOST_ID``. Clients never send it, and
+    nothing looks a session up by it.
 
     Every agent runs in its own process. ``start()`` asks the agent provider
-    to start each agent and registers an ``AgentClient`` for it; the pool
+    to start each agent and registers an ``AgentClient`` for it; the host
     itself runs no agent runtimes.
     """
 
     def __init__(
         self,
         *,
+        host_id: str | None = None,
         runtime_database_url: str | None = None,
         runner_id: str | None = None,
     ) -> None:
+        self.host_id = resolve_host_id(host_id)
         self.runner_id = resolve_runner_id(runner_id)
         self.runtime_database_url = str(runtime_database_url or "").strip() or None
         self._registered: Dict[str, AgentRegistration] = {}
-        self._hosts: Dict[str, Host] = {}
         self._agent_provider: AgentProvider | None = None
         self._sandboxes: SandboxManager | None = None
         self._browsers: BrowserManager | None = None
         self._clients: Dict[str, AgentClientLike] = {}
-        # Every registered agent starts enabled; the set resets on restart.
-        self._disabled: set[str] = set()
         self._model_settings: Dict[str, dict[str, Any]] = {}
         self._shared_runtime_store: RuntimeStore | None = None
         self._shared_memory_store: MemoryStore | None = None
@@ -90,9 +73,9 @@ class Pool:
         self._policy_store: PolicyStore | None = None
         self._event_service: EventService | None = None
         self._workflow_registry = WorkflowRegistry()
-        self._default_workflow_ids: list[str] = []
+        self._member_workflow_ids: list[str] = []
         # CortexSettings when HostBuilder.enable_cortex() was called. Each
-        # agent process imports the same pool and reads it in build_agent_server.
+        # agent process imports the same host and reads it in build_agent_server.
         self.cortex: Any = None
         self._workflow_service = WorkflowService(
             self._workflow_registry,
@@ -105,9 +88,9 @@ class Pool:
         self.runtime_database_url = value or None
 
     def configure_agent_provider(self, provider: AgentProvider) -> None:
-        """Set the provider that runs this pool's agents.
+        """Set the provider that runs this host's agents.
 
-        The pool owns it from here and closes it in ``close()``.
+        The host owns it from here and closes it in ``close()``.
         """
         if self._clients:
             raise RuntimeError("agent provider must be configured before start()")
@@ -119,7 +102,7 @@ class Pool:
     def configure_sandboxes(self, sandboxes: "SandboxManager") -> None:
         """Set where agents' code runs: the sandbox of each request's policy.
 
-        Without sandboxes, agents get no sandbox tools. The pool owns the
+        Without sandboxes, agents get no sandbox tools. The host owns the
         manager from here and closes it in ``close()``.
         """
         if self._clients:
@@ -132,7 +115,7 @@ class Pool:
     def configure_browsers(self, browsers: "BrowserManager") -> None:
         """Set where agents browse: the browser of each request's policy.
 
-        Without browsers, agents get no browser tools. The pool owns the
+        Without browsers, agents get no browser tools. The host owns the
         manager from here and closes it in ``close()``.
         """
         if self._clients:
@@ -155,7 +138,9 @@ class Pool:
         *,
         metadata: AgentMetadata | None,
         agent_id: str | None = None,
+        member: bool = False,
     ) -> str:
+        """Register an agent; a ``member`` is one the companion routes to."""
         resolved_agent_id = (agent_id or definition.get_agent_id()).strip()
         if not resolved_agent_id:
             raise ValueError("agent_id is required")
@@ -168,6 +153,7 @@ class Pool:
             agent_id=resolved_agent_id,
             definition=definition,
             metadata=metadata,
+            member=member,
         )
         return resolved_agent_id
 
@@ -191,59 +177,28 @@ class Pool:
         )
         return resolved_agent_id
 
-    def define_host(self, host: Host) -> Host:
-        from mash.agents.companion import COMPANION_AGENT_ID
+    def member_agent_ids(self) -> list[str]:
+        """The agents the companion routes to, in registration order."""
+        return [
+            agent_id
+            for agent_id, registered in self._registered.items()
+            if registered.member
+        ]
 
-        if COMPANION_AGENT_ID not in self._registered:
-            raise ValueError(
-                f"host '{host.host_id}' needs the companion, which routes its "
-                "requests; build the pool with HostBuilder"
-            )
-        if COMPANION_AGENT_ID in host.agents:
-            raise ValueError(
-                f"host '{host.host_id}' lists '{COMPANION_AGENT_ID}', which routes "
-                "every host request; list only the agents it routes to"
-            )
-        merged_workflows = tuple(
-            dict.fromkeys((*host.workflows, *self._default_workflow_ids))
-        )
-        if merged_workflows != host.workflows:
-            host = replace(host, workflows=merged_workflows)
-        for agent_id in host.agents:
-            registered = self._registered.get(agent_id)
-            if registered is None or registered.is_workflow_agent:
-                raise ValueError(
-                    f"host '{host.host_id}' references unknown agent '{agent_id}'"
-                )
-            if agent_id in self._disabled:
-                raise ValueError(
-                    f"host '{host.host_id}' references disabled agent '{agent_id}'"
-                )
-        for workflow_id in host.workflows:
-            try:
-                self._workflow_registry.get(workflow_id)
-            except KeyError:
-                raise ValueError(
-                    f"host '{host.host_id}' references unknown workflow "
-                    f"'{workflow_id}'"
-                ) from None
-        self._hosts[host.host_id] = host
-        if self._event_service is not None:
-            # Events of the host's sessions may have waited for it.
-            self._event_service.host_defined(host.host_id)
-        return host
+    def member_workflow_ids(self) -> list[str]:
+        """The workflows the companion routes to, in registration order."""
+        return list(self._member_workflow_ids)
 
-    def get_host(self, host_id: str) -> Host:
-        host = self._hosts.get(str(host_id or "").strip())
-        if host is None:
-            raise ValueError(f"host '{host_id}' is not defined")
-        return host
+    def members(self) -> dict[str, Any]:
+        """What the companion routes among: the host's id, agents and workflows."""
+        return {
+            "host_id": self.host_id,
+            "agents": self.member_agent_ids(),
+            "workflows": self.member_workflow_ids(),
+        }
 
-    def list_hosts(self) -> list[Host]:
-        return list(self._hosts.values())
-
-    def describe_host(self, host_id: str) -> dict[str, Any]:
-        host = self.get_host(host_id)
+    def describe(self) -> dict[str, Any]:
+        """The host's id, its member agents with their metadata, and its workflows."""
 
         def _member(agent_id: str) -> dict[str, Any]:
             metadata = self.get_agent_metadata(agent_id)
@@ -253,35 +208,22 @@ class Pool:
             }
 
         return {
-            "host_id": host.host_id,
-            "agents": [_member(agent_id) for agent_id in host.agents],
-            "workflows": list(host.workflows),
+            "host_id": self.host_id,
+            "agents": [_member(agent_id) for agent_id in self.member_agent_ids()],
+            "workflows": self.member_workflow_ids(),
         }
 
-    def snapshot_for(self, host: Host) -> dict[str, Any]:
-        # The host's own workflows, without the pool defaults every host gets.
-        return {
-            "host_id": host.host_id,
-            "agents": list(host.agents),
-            "workflows": [
-                workflow_id
-                for workflow_id in host.workflows
-                if workflow_id not in self._default_workflow_ids
-            ],
-        }
-
-    def snapshot_host_agent_specs(self, host_id: str) -> dict[str, dict[str, Any]]:
-        """Capture the current AgentSpec of every agent in a host.
+    def snapshot_agent_specs(self) -> dict[str, dict[str, Any]]:
+        """Capture the current AgentSpec of the companion and every member agent.
 
         Used by eval scoring to record on the experiment what was actually
         evaluated. Best-effort: an agent whose spec can't be built (e.g. missing
         provider credentials) contributes an empty entry rather than failing the
         whole snapshot.
         """
-        host = self.get_host(host_id)
         from mash.agents.companion import COMPANION_AGENT_ID
 
-        agent_ids = [COMPANION_AGENT_ID, *host.agents]
+        agent_ids = [COMPANION_AGENT_ID, *self.member_agent_ids()]
         return {agent_id: self._snapshot_agent_spec(agent_id) for agent_id in agent_ids}
 
     def _snapshot_agent_spec(self, agent_id: str) -> dict[str, Any]:
@@ -316,9 +258,8 @@ class Pool:
             pass
         return snapshot
 
-    async def submit_host_request(
+    async def submit_request(
         self,
-        host_id: str,
         *,
         message: str,
         session_id: str,
@@ -336,22 +277,18 @@ class Pool:
 
         ``policy`` is the snapshot to run under; without it the policy is read
         now. A known ``request_id`` returns the existing request. Raises
-        ``ValueError`` for an unknown host and ``PolicyNotFoundError`` for an
-        unknown policy.
+        ``PolicyNotFoundError`` for an unknown policy.
         """
         from mash.agents.companion import COMPANION_AGENT_ID
 
-        host = self.get_host(host_id)
         if policy is None:
             policy = await self.read_policy(policy_id)
-        snapshot = self.snapshot_for(host)
         request_id = await self.get_client(COMPANION_AGENT_ID).post_request(
             message,
             session_id=session_id,
             structured_output=structured_output,
             metadata=metadata,
             context=context,
-            host=snapshot,
             app_id=app_id,
             policy_id=policy_id,
             policy=policy,
@@ -373,9 +310,8 @@ class Pool:
 
         A child is the request the companion's request routed the message to,
         cancelled through the client for its own agent. A routed request starts
-        no requests of its own, so there is no further level to walk. A child whose agent is
-        disabled is skipped, and so is one that fails to cancel: the parent is
-        already cancelled. The parent's errors propagate.
+        no requests of its own, so there is no further level to walk. A child that
+        fails to cancel is skipped: the parent is already cancelled. The parent's errors propagate.
         """
         result = await self.get_client(agent_id).cancel_request(request_id)
         store = self.get_runtime_store()
@@ -387,7 +323,7 @@ class Pool:
                 continue
             try:
                 await self.get_client(child_agent_id).cancel_request(child["request_id"])
-            except (AgentDisabledError, ValueError):
+            except ValueError:
                 continue
             except AgentClientError as exc:
                 logger.warning(
@@ -405,20 +341,18 @@ class Pool:
         """
         store = self._policy_store
         if store is None:
-            raise RuntimeError("the pool is not started")
+            raise RuntimeError("the host is not started")
         record = await store.get(policy_id)
         if record is None:
             raise PolicyNotFoundError(policy_id)
         return record.policy.model_dump()
 
-    def register_workflow(self, workflow: WorkflowSpec) -> None:
+    def register_workflow(self, workflow: WorkflowSpec, *, member: bool = False) -> None:
+        """Register a workflow; a ``member`` is one the companion routes to."""
         self._ensure_workflow_task_agents(workflow)
         self._workflow_registry.register(workflow)
-
-    def register_default_workflow(self, workflow: WorkflowSpec) -> None:
-        """Register a workflow that is attached to every host in this pool."""
-        self.register_workflow(workflow)
-        self._default_workflow_ids.append(workflow.workflow_id)
+        if member:
+            self._member_workflow_ids.append(workflow.workflow_id)
 
     def require_agent(self, agent_id: str) -> str:
         """Return the registered agent id, or raise ``ValueError`` if unknown."""
@@ -461,6 +395,8 @@ class Pool:
     async def start(self) -> None:
         if self._clients:
             return
+        # What this process writes is stamped with the host's id.
+        set_host_id(self.host_id)
         if not self.runtime_database_url:
             self.runtime_database_url = resolve_database_url()
         if not self.runtime_database_url:
@@ -481,7 +417,7 @@ class Pool:
             await shared_workflow_store.open()
             await policy_store.open()
             await event_store.open()
-            # The host's pool plus one per agent process.
+            # The host's connection pool plus one per agent process.
             await shared_runtime_store.check_connection_budget(
                 processes=len(self._registered) + 1
             )
@@ -493,7 +429,7 @@ class Pool:
             if self._registered:
                 if self._agent_provider is None:
                     raise RuntimeError(
-                        "an agent provider is required to start a pool with agents"
+                        "an agent provider is required to start a host with agents"
                     )
                 endpoints = await asyncio.gather(
                     *(self._agent_provider.ensure(agent_id) for agent_id in self._registered)
@@ -507,21 +443,14 @@ class Pool:
             raise
 
     def get_client(self, agent_id: str) -> AgentClientLike:
-        if agent_id in self._disabled:
-            raise AgentDisabledError(agent_id)
         client = self._clients.get(agent_id)
         if client is None:
             raise ValueError(f"agent client '{agent_id}' is not registered")
         return client
 
-    def is_agent_enabled(self, agent_id: str) -> bool:
-        return self.require_agent(agent_id) not in self._disabled
-
     def agent_status(self, agent_id: str) -> str:
-        """``running``, ``starting``, ``unavailable`` or ``disabled``."""
+        """``running``, ``starting`` or ``unavailable``."""
         resolved_agent_id = self.require_agent(agent_id)
-        if resolved_agent_id in self._disabled:
-            return STATUS_DISABLED
         status = (
             self._agent_provider.status(resolved_agent_id)
             if self._agent_provider is not None
@@ -529,71 +458,14 @@ class Pool:
         )
         return status or STATUS_UNAVAILABLE
 
-    def agent_references(self, agent_id: str) -> list[str]:
-        """The hosts and workflows that name ``agent_id``."""
-        from mash.agents.companion import COMPANION_AGENT_ID
-
-        # The companion routes every host's requests.
-        references = [
-            f"host '{host.host_id}'"
-            for host in self._hosts.values()
-            if agent_id == COMPANION_AGENT_ID or agent_id in host.agents
-        ]
-        for workflow in self._workflow_registry.list():
-            for step in workflow.steps:
-                named = (
-                    step.agent_id == agent_id
-                    if isinstance(step, AgentStep)
-                    else agent_id in getattr(step, "agent_ids", ())
-                )
-                if named:
-                    references.append(f"workflow '{workflow.workflow_id}'")
-                    break
-        return references
-
-    async def enable_agent(self, agent_id: str) -> None:
-        """Start the agent's process and accept requests for it again.
-
-        Requests left pending when it was disabled continue once it is up.
-        """
-        resolved_agent_id = self.require_agent(agent_id)
-        if resolved_agent_id not in self._disabled:
-            return
-        if self._agent_provider is None:
-            raise RuntimeError("the pool is not started")
-        endpoint = await self._agent_provider.ensure(resolved_agent_id)
-        self._clients[resolved_agent_id] = AgentClient(
-            endpoint.base_url, resolved_agent_id, token=endpoint.token
-        )
-        self._disabled.discard(resolved_agent_id)
-
-    async def disable_agent(self, agent_id: str) -> None:
-        """Stop accepting requests for the agent and stop its process.
-
-        Refused while a host or workflow names the agent. Requests in flight
-        are not cancelled; they stay pending until the agent is enabled again.
-        """
-        resolved_agent_id = self.require_agent(agent_id)
-        if resolved_agent_id in self._disabled:
-            return
-        references = self.agent_references(resolved_agent_id)
-        if references:
-            raise AgentInUseError(resolved_agent_id, references)
-        self._disabled.add(resolved_agent_id)
-        client = self._clients.pop(resolved_agent_id, None)
-        if client is not None:
-            await client.close()
-        if self._agent_provider is not None:
-            await self._agent_provider.stop(resolved_agent_id)
-
     def get_runtime_store(self) -> RuntimeStore | None:
-        """Shared runtime event store, or None before the pool is started."""
+        """Shared runtime event store, or None before the host is started."""
         return self._shared_runtime_store
 
     def get_memory_store(self, agent_id: str) -> MemoryStore | None:
-        """The pool's shared memory store if ``agent_id`` uses it.
+        """The host's shared memory store if ``agent_id`` uses it.
 
-        None before the pool is started, or for an agent that overrides
+        None before the host is started, or for an agent that overrides
         ``build_memory_store()``; that store lives only in the agent's runtime.
         """
         spec = self.get_registered_agent_spec(agent_id)
@@ -602,15 +474,15 @@ class Pool:
         return self._shared_memory_store
 
     def get_workflow_store(self) -> WorkflowStore | None:
-        """Shared workflow run/step store, or None before the pool is started."""
+        """Shared workflow run/step store, or None before the host is started."""
         return self._shared_workflow_store
 
     def get_policy_store(self) -> PolicyStore | None:
-        """The policies table, or None before the pool is started."""
+        """The policies table, or None before the host is started."""
         return self._policy_store
 
     def get_event_service(self) -> EventService | None:
-        """The session queues, or None before the pool is started."""
+        """The session queues, or None before the host is started."""
         return self._event_service
 
     async def start_events(self) -> None:
@@ -624,7 +496,7 @@ class Pool:
     async def recover_workflow_runs(self) -> None:
         """Continue the runs this deployment left unfinished.
 
-        Call it once the pool has started and whatever its code steps use is
+        Call it once the host has started and whatever its code steps use is
         bound; the API server does so at the end of startup.
         """
         await self._workflow_service.recover()
@@ -656,27 +528,15 @@ class Pool:
                         if registered.metadata is not None
                         else None
                     ),
-                    "enabled": registered.agent_id not in self._disabled,
                     "status": self.agent_status(registered.agent_id),
                 }
             )
         return described
 
-    def describe_hosts(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "host_id": host.host_id,
-                "agents": list(host.agents),
-                "workflows": list(host.workflows),
-            }
-            for host in self._hosts.values()
-        ]
-
     async def _describe_all(self) -> dict[str, dict[str, Any]]:
         return {
             agent_id: await self.get_client(agent_id).describe()
             for agent_id in self.list_agents()
-            if agent_id not in self._disabled
         }
 
     async def describe_tools(self) -> list[dict[str, Any]]:
@@ -812,7 +672,7 @@ class Pool:
                         f"'{step.step_id}' is not registered"
                     )
 
-    async def __aenter__(self) -> "Pool":
+    async def __aenter__(self) -> "Host":
         await self.start()
         return self
 
@@ -825,4 +685,10 @@ def _uses_default_memory_store(spec: AgentSpec) -> bool:
     return type(spec).build_memory_store is AgentSpec.build_memory_store
 
 
-__all__ = ["AgentDisabledError", "AgentInUseError", "Pool"]
+def resolve_host_id(explicit_value: str | None = None) -> str:
+    """The host's id: the one given, the serving host's (``MASH_HOST_ID``), or new."""
+    value = str(explicit_value or os.environ.get(MASH_HOST_ID_ENV) or "").strip()
+    return value or uuid.uuid4().hex
+
+
+__all__ = ["Host", "MASH_HOST_ID_ENV", "resolve_host_id"]

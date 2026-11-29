@@ -1,14 +1,14 @@
-"""Public types for Mash host composition."""
+"""Public types for loading a Mash host."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable, Union
 
-from mash.runtime import Pool, HostBuilder
+from mash.runtime import Host, HostBuilder
 
 
-HostFactory = Callable[[], Union[Pool, HostBuilder]]
+HostFactory = Callable[[], Union[Host, HostBuilder]]
 
 
 @dataclass(frozen=True)

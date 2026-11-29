@@ -33,14 +33,12 @@ def build_evals_router() -> APIRouter:
     @router.get("/evals")
     async def list_evals(
         request: Request,
-        host_id: Optional[str] = Query(default=None),
         limit: Optional[int] = Query(default=None),
         offset: int = Query(default=0),
     ) -> dict[str, Any]:
         svc = get_eval_service(request)
         resolved_limit = parse_limit(limit, default=50, max_value=200)
         evals = await svc.list_evals(
-            host_id=host_id or None,
             limit=resolved_limit,
             offset=max(0, offset),
         )

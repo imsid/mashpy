@@ -176,7 +176,7 @@ class MemoryStore(Protocol):
         """The app's turns after ``after``, oldest first, across agents and sessions.
 
         Leaves out workflow turns and turns of failed requests:
-        these are the turns where the app spoke to the pool and got a reply. Each row has ``trace_id``, ``session_id``,
+        these are the turns where the app spoke to the host and got a reply. Each row has ``trace_id``, ``session_id``,
         ``agent_id``, ``user_message``, ``agent_response`` and ``created_at``.
         """
         ...

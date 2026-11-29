@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any
 from ...core.context import ToolCall
 from ...logging import (
     bound_event_session_id,
-    bound_host_id,
     bound_request_id,
     bound_request_metadata,
     bound_session_id,
@@ -37,7 +36,6 @@ from ..errors import classify_error, retry_transient
 from ..events import RuntimeEventType
 from ..requests import (
     caller_metadata_from_request_metadata,
-    host_id_from_request_metadata,
     is_conversation_request,
 )
 from ..factory import is_companion
@@ -590,7 +588,7 @@ class RequestRun:
         metadata = self.request_metadata
         with bound_request_id(self.request_id), bound_session_id(
             self.session_id
-        ), bound_host_id(host_id_from_request_metadata(metadata)), bound_workflow_ids(
+        ), bound_workflow_ids(
             metadata.get("workflow_id"), metadata.get("workflow_run_id")
         ), bound_request_metadata(
             caller_metadata_from_request_metadata(metadata)

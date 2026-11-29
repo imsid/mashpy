@@ -28,14 +28,17 @@ function localDayKey(unixSeconds) {
   return Math.floor(d.getTime() / 1000);
 }
 
-// Fetch agents, then per-agent hourly usage + sessions, and aggregate into pool
+// Fetch agents, then per-agent hourly usage + sessions, and aggregate into host
 // totals and a merged daily series. Hourly buckets (not daily) so re-bucketing
 // to the viewer's local day is accurate: each bucket's instant maps to the
 // right local day, and traces (request_count) and tokens come from the same
 // source, keeping the two bars on the same day. Per-agent calls because the
 // telemetry endpoints are agent-scoped by design.
 async function loadOverview() {
-  const { agents = [], hosts = [] } = await api.listAgents();
+  const [{ agents = [] }, { workflows = [] }] = await Promise.all([
+    api.listAgents(),
+    api.listWorkflows(),
+  ]);
   const fromTs = Math.floor(Date.now() / 1000) - WINDOW_DAYS * DAY;
 
   const perAgent = await Promise.all(
@@ -80,7 +83,7 @@ async function loadOverview() {
   }
 
   return {
-    counts: { agents: agents.length, hosts: hosts.length, sessions, tokens, traces: traceTotal },
+    counts: { agents: agents.length, workflows: workflows.length, sessions, tokens, traces: traceTotal },
     series,
   };
 }
@@ -94,7 +97,7 @@ export default function Overview() {
     <div className="space-y-6">
       <PageHeader
         title="Overview"
-        description="Deployment health and recent activity across the pool."
+        description="Deployment health and recent activity across the host."
         actions={
           <Button variant="ghost" onClick={state.reload}>
             Refresh
@@ -107,7 +110,7 @@ export default function Overview() {
           <>
             <StatGrid columns={3}>
               <Stat label="Agents" value={data.counts.agents} to="/agents" />
-              <Stat label="Hosts" value={data.counts.hosts} to="/hosts" />
+              <Stat label="Workflows" value={data.counts.workflows} to="/workflows" />
               <Stat
                 label="Sessions"
                 value={data.counts.sessions}

@@ -79,10 +79,10 @@ Search finds what one agent said. Cortex is memory the app keeps: a profile
 every request sees and a set of entries every agent can search, built from
 every agent's turns in every session of the app.
 
-It is off until the pool asks for it:
+It is off until the host asks for it:
 
 ```python
-pool = (
+host = (
     HostBuilder()
     .agent(AnalystAgent(), metadata=analyst_metadata)
     .agent(ResearchAgent(), metadata=research_metadata)
@@ -92,9 +92,10 @@ pool = (
 )
 ```
 
-`enable_cortex()` records `CortexSettings` on the pool, registers the built-in
-`cortex-agent`, and registers the `cortex-build` workflow. Every agent process
-imports the same `build_pool()`, so each one sees the setting when it builds
+`enable_cortex()` records `CortexSettings` on the host, registers the built-in
+`cortex-agent`, and registers the `cortex-build` workflow. The companion
+routes to neither; a build runs when the app starts one. Every agent process
+imports the same `build_host()`, so each one sees the setting when it builds
 its runtime.
 
 Cortex lives in two tables:
@@ -108,7 +109,7 @@ Cortex lives in two tables:
 
 ## What an agent sees
 
-In a pool with Cortex, the context load appends the app's profile to the
+On a host with Cortex, the context load appends the app's profile to the
 system prompt:
 
 ```python

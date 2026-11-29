@@ -439,7 +439,6 @@ async def list_events(
     *,
     session_id: str | None = None,
     trace_id: str | None = None,
-    host_id: str | None = None,
     workflow_run_id: str | None = None,
     event_type_prefix: str | None = None,
     after_event_id: int = 0,
@@ -453,9 +452,6 @@ async def list_events(
     if trace_id is not None:
         clauses.append("trace_id = %s")
         params.append(trace_id)
-    if host_id is not None:
-        clauses.append("host_id = %s")
-        params.append(host_id)
     if workflow_run_id is not None:
         clauses.append("workflow_run_id = %s")
         params.append(workflow_run_id)
@@ -934,7 +930,6 @@ async def list_recent_traces(
     agent_id: str | None = None,
     *,
     session_id: str | None = None,
-    host_id: str | None = None,
     status: str | None = None,
     limit: int = 5,
 ) -> list[dict[str, Any]]:
@@ -952,9 +947,6 @@ async def list_recent_traces(
     if session_id is not None:
         filters.append("session_id = %s")
         params.append(session_id)
-    if host_id is not None:
-        filters.append("host_id = %s")
-        params.append(host_id)
     if status is not None:
         request_status = _REQUEST_STATUS_BY_TRACE_STATUS.get(status)
         if request_status is None:
@@ -1198,7 +1190,6 @@ async def aggregate_usage(
     pool: Any,
     agent_id: str,
     *,
-    host_id: str | None = None,
     session_id: str | None = None,
     bucket: str = "day",
     from_ts: float | None = None,
@@ -1215,9 +1206,6 @@ async def aggregate_usage(
         RuntimeEventType.EXECUTE_TOOL_END.value,
         agent_id,
     ]
-    if host_id is not None:
-        filters.append("host_id = %s")
-        params.append(host_id)
     if session_id is not None:
         filters.append("session_id = %s")
         params.append(session_id)

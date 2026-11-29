@@ -260,33 +260,11 @@ class MashHostClient:
         response = self._request("GET", f"/api/v1/agent/{quote(agent_id, safe='')}")
         return response.json()["data"]
 
-    def list_hosts(self) -> list[dict[str, Any]]:
-        response = self._request("GET", "/api/v1/hosts")
-        hosts = response.json()["data"].get("hosts")
-        if not isinstance(hosts, list):
-            return []
-        return [host for host in hosts if isinstance(host, dict)]
-
-    def get_host(self, host_id: str) -> dict[str, Any]:
-        response = self._request("GET", f"/api/v1/hosts/{quote(host_id, safe='')}")
-        return response.json()["data"]
-
-    def define_host(
-        self,
-        host_id: str,
-        *,
-        agents: list[str] | None = None,
-        workflows: list[str] | None = None,
-    ) -> dict[str, Any]:
-        response = self._request(
-            "PUT",
-            f"/api/v1/hosts/{quote(host_id, safe='')}",
-            json_body={
-                "agents": list(agents or []),
-                "workflows": list(workflows or []),
-            },
-        )
-        return response.json()["data"]
+    def get_host(self) -> dict[str, Any]:
+        """The host's member agents, with their metadata, and its workflows."""
+        response = self._request("GET", "/api/v1/host")
+        data = response.json()["data"]
+        return data if isinstance(data, dict) else {}
 
     def put_policy(self, policy_id: str, policy: dict[str, Any]) -> dict[str, Any]:
         """Create the policy, or replace the whole of an existing one."""
@@ -321,7 +299,6 @@ class MashHostClient:
         session_id: str,
         *,
         event_id: str,
-        host_id: str,
         app_id: str,
         policy_id: str,
         message: str,
@@ -330,7 +307,6 @@ class MashHostClient:
         """Post a new event; its state, with the ``request_id`` it runs as."""
         json_body: dict[str, Any] = {
             "event_id": event_id,
-            "host_id": host_id,
             "app_id": app_id,
             "policy_id": policy_id,
             "message": message,
@@ -402,12 +378,12 @@ class MashHostClient:
         return data if isinstance(data, dict) else {}
 
     def list_tools(self) -> list[dict[str, Any]]:
-        """The pool's tools, each as ``{"tool", "agents"}``."""
+        """The host's tools, each as ``{"tool", "agents"}``."""
         tools = self._request("GET", "/api/v1/tools").json()["data"].get("tools")
         return tools if isinstance(tools, list) else []
 
     def list_skills(self) -> list[dict[str, Any]]:
-        """The pool's skills, each as ``{"skill", "agents"}``."""
+        """The host's skills, each as ``{"skill", "agents"}``."""
         skills = self._request("GET", "/api/v1/skills").json()["data"].get("skills")
         return skills if isinstance(skills, list) else []
 
@@ -673,7 +649,6 @@ class MashHostClient:
         *,
         message: str,
         feedback_type: str = "text",
-        host_id: str | None = None,
         session_id: str | None = None,
         request_id: str | None = None,
         trace_id: str | None = None,
@@ -684,8 +659,6 @@ class MashHostClient:
             "message": message,
             "feedback_type": feedback_type,
         }
-        if host_id is not None:
-            body["host_id"] = host_id
         if session_id is not None:
             body["session_id"] = session_id
         if request_id is not None:
@@ -736,9 +709,8 @@ class MashHostClient:
             return []
         return [item for item in feedback if isinstance(item, dict)]
 
-    def list_workflows(self, *, host: str | None = None) -> list[dict[str, Any]]:
-        query = {"host": host} if host else None
-        response = self._request("GET", "/api/v1/workflow", query=query)
+    def list_workflows(self) -> list[dict[str, Any]]:
+        response = self._request("GET", "/api/v1/workflow")
         workflows = response.json()["data"].get("workflows")
         if not isinstance(workflows, list):
             return []

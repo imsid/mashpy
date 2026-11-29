@@ -6,7 +6,6 @@ import { Chip, Mono } from '../components/Chip.jsx';
 import { Drawer } from '../components/Drawer.jsx';
 import { Button, Field, Select, TextArea, TextInput } from '../components/Form.jsx';
 import { Table } from '../components/Table.jsx';
-import { FilterBar, FilterField } from '../components/Filters.jsx';
 import { api } from '../lib/api.js';
 import { useApi } from '../lib/useApi.js';
 import { formatIso } from '../lib/format.js';
@@ -19,16 +18,13 @@ function statusTone(status) {
   return 'amber';
 }
 
-function GenerateDrawer({ open, onClose, hosts, onDone }) {
-  const [hostId, setHostId] = useState('');
+function GenerateDrawer({ open, onClose, onDone }) {
   const [guidance, setGuidance] = useState('');
   const [rowCount, setRowCount] = useState('20');
   const [appId, setAppId] = useState('');
   const [policyId, setPolicyId] = useState('');
   const [job, setJob] = useState(null);
   const [error, setError] = useState(null);
-
-  const resolvedHost = hostId || hosts[0]?.host_id || '';
 
   useEffect(() => {
     if (!job || DONE_STATUSES.has(job.status)) return;
@@ -60,7 +56,6 @@ function GenerateDrawer({ open, onClose, hosts, onDone }) {
     try {
       const run = await api.runWorkflow('gen-synthetic-evals', {
         input: {
-          host_id: resolvedHost,
           user_guidance: guidance.trim(),
           row_count: parsedRowCount,
         },
@@ -110,15 +105,6 @@ function GenerateDrawer({ open, onClose, hosts, onDone }) {
     >
       {!job ? (
         <form id="gen-form" onSubmit={handleSubmit} className="space-y-4">
-          <Field label="Host">
-            <Select value={resolvedHost} onChange={(e) => setHostId(e.target.value)}>
-              {hosts.map((h) => (
-                <option key={h.host_id} value={h.host_id}>
-                  {h.host_id}
-                </option>
-              ))}
-            </Select>
-          </Field>
           <Field label="App ID" hint="The app the generation run acts for.">
             <TextInput value={appId} onChange={(e) => setAppId(e.target.value)} />
           </Field>
@@ -202,17 +188,10 @@ const COLUMNS = [
 ];
 
 export default function Evals() {
-  const hostsState = useApi(() => api.listHosts(), []);
-  const hosts = hostsState.data?.hosts || [];
-
-  const [hostFilter, setHostFilter] = useState('');
   const [genOpen, setGenOpen] = useState(false);
   const [deleting, setDeleting] = useState(null);
 
-  const state = useApi(
-    () => api.listEvals(hostFilter ? { host_id: hostFilter } : undefined),
-    [hostFilter],
-  );
+  const state = useApi(() => api.listEvals(), []);
   const evals = state.data?.evals || [];
 
   async function handleDelete(e, evalId) {
@@ -258,19 +237,6 @@ export default function Evals() {
         }
       />
 
-      <FilterBar className="mb-4">
-        <FilterField label="Host" width="sm:w-48">
-          <Select value={hostFilter} onChange={(e) => setHostFilter(e.target.value)}>
-            <option value="">All hosts</option>
-            {hosts.map((h) => (
-              <option key={h.host_id} value={h.host_id}>
-                {h.host_id}
-              </option>
-            ))}
-          </Select>
-        </FilterField>
-      </FilterBar>
-
       <Async state={state} empty={(d) => !d?.evals?.length}>
         {() =>
           evals.length ? (
@@ -288,7 +254,6 @@ export default function Evals() {
       <GenerateDrawer
         open={genOpen}
         onClose={() => setGenOpen(false)}
-        hosts={hosts}
         onDone={() => {
           state.reload();
         }}

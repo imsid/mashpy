@@ -2,7 +2,7 @@
 
 A run id is ``mw:<runner_id>:<workflow_id>:<token>``. The runner id names the
 deployment: the host recovers the unfinished runs under its own runner id, so
-deployments that share one database give each pool its own.
+it must be stable across restarts.
 """
 
 from __future__ import annotations

@@ -6,7 +6,7 @@
 - Skill-to-tool adaptation remains in this package.
 
 ## Change Rules
-- Keep skill discovery/registration separate from runtime host composition.
+- Keep skill discovery/registration separate from building the host.
 - Preserve the basic skill interface expected by agents.
 - If skill loading behavior changes, update package docs and tests that rely on it.
 

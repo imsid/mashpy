@@ -13,7 +13,7 @@ audit trail in the workflow store).
 
 This skill covers defining, registering, and running workflows. For scaffolding
 the agents that `AgentStep`s run, load `build-mash-agent`; for attaching
-workflows to a host composition, load `build-mash-host`.
+workflows next to agents on a host, load `build-mash-host`.
 
 ## Step 1: Define the Pipeline
 
@@ -66,10 +66,10 @@ item, so a rerun of the step reattaches to the requests already started.
 
 ### AgentStep
 
-An `AgentStep` targets an agent already in the pool by `agent_id`, or carries
+An `AgentStep` targets an agent already on the host by `agent_id`, or carries
 its own `agent_spec`, which the builder registers as a **workflow-only agent**:
 a full runtime that executes workflow steps but is hidden from public agent
-listings and can't be named in a host.
+listings and never routed to.
 
 - `output` may be a pydantic model or a JSON-schema dict; either becomes the
   request's structured-output schema, and the validated payload is the next
@@ -100,7 +100,7 @@ resumable.
 ## Step 2: Register the Workflow
 
 ```python
-pool = (
+host = (
     HostBuilder()
     .agent(WriterAgent(), metadata=AgentMetadata(...))
     .workflow(workflow)
@@ -108,11 +108,12 @@ pool = (
 )
 ```
 
-Registration validates that every `agent_id` a step names exists in the pool.
-No other wiring is needed; the API routes and REPL commands below work as soon
-as the pool serves.
+Registration validates that every `agent_id` a step names exists on the host.
+The workflow is a member, so the companion can route a message to it. No
+other wiring is needed; the API routes and REPL commands below work as soon
+as the host serves.
 
-A pool needs no agents. A workflow of pure `CodeStep`s references none, and
+A host needs no agents. A workflow of pure `CodeStep`s references none, and
 `HostBuilder().workflow(workflow).build()` with zero `.agent()` calls is a
 supported deploy that serves only workflow runs.
 

@@ -17,14 +17,11 @@ def _config_path() -> Path:
 class CLIConfig:
     """Persisted Mash CLI connection settings.
 
-    ``host_id`` is not part of the connection; ``mash compose`` pins the host
-    composition it defines here. Requests and workflow runs act for ``app_id``
-    under ``policy_id``.
+    Requests and workflow runs act for ``app_id`` under ``policy_id``.
     """
 
     api_base_url: str
     api_key: Optional[str] = None
-    host_id: Optional[str] = None
     app_id: Optional[str] = None
     policy_id: Optional[str] = None
 
@@ -46,7 +43,6 @@ def load_config() -> Optional[CLIConfig]:
     return CLIConfig(
         api_base_url=api_base_url,
         api_key=_text(payload.get("api_key")),
-        host_id=_text(payload.get("host_id")),
         app_id=_text(payload.get("app_id")),
         policy_id=_text(payload.get("policy_id")),
     )
@@ -63,7 +59,6 @@ def save_config(config: CLIConfig) -> Path:
     payload = {
         "api_base_url": config.api_base_url,
         "api_key": config.api_key,
-        "host_id": config.host_id,
         "app_id": config.app_id,
         "policy_id": config.policy_id,
     }

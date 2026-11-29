@@ -90,7 +90,6 @@ class Target:
     session_id: str
     app_id: str
     policy_id: str
-    host_id: str
     agent_id: str = COMPANION_AGENT_ID
     # The session has earlier turns: the REPL starts by showing the last two.
     resumed: bool = False
@@ -189,7 +188,7 @@ class Repl:
         self.command_registry = CommandRegistry(
             agent_id=target.agent_id,
             event_logger=RemoteCommandEventLogger(
-                client, agent_id=target.agent_id, host_id=target.host_id
+                client, agent_id=target.agent_id
             ),
             session_id=target.session_id,
         )
@@ -202,7 +201,7 @@ class Repl:
             client=client,
             renderer=self.renderer,
             session_ids={target.agent_id: target.session_id},
-            host_id=target.host_id,
+            on_host=target.agent_id == COMPANION_AGENT_ID,
         )
         self._workflow_result_renderers: dict[str, Callable[[dict[str, Any]], None]] = {}
         # The request whose rows are in the live area, and the task reading it.
@@ -384,7 +383,7 @@ class Repl:
 
     def _toolbar(self) -> Fragments:
         ctx = self.context
-        parts = [ctx.host_id]
+        parts = [ctx.app_id]
         if self._flash is not None and self._flash[1] > self.now():
             parts.append(self._flash[0])
         else:
@@ -469,7 +468,6 @@ class Repl:
         accepted = self.client.post_event(
             ctx.session_id,
             event_id=event_id,
-            host_id=str(ctx.host_id),
             app_id=ctx.app_id,
             policy_id=ctx.policy_id,
             message=message,
@@ -916,10 +914,9 @@ class Repl:
 
     def _banner(self) -> None:
         ctx = self.context
-        target = f"host {ctx.host_id}"
         title = f" · {escape(clip(self._title, 40))}" if self._title else ""
         self.renderer.muted(
-            f"{self.app_name} · {ctx.app_id} · {target}{title} · /help for commands"
+            f"{self.app_name} · {ctx.app_id} · {ctx.policy_id}{title} · /help for commands"
         )
 
     # --- sessions -------------------------------------------------------------

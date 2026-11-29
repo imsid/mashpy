@@ -848,7 +848,8 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
                 )
             }
         self.assertIn("idx_memory_turns_session_seq", names)
-        self.assertIn("sessions_host_policy", names)
+        # No query looks sessions up by host_id, so no index leads with it.
+        self.assertNotIn("sessions_host_policy", names)
         self.assertNotIn("sessions_host", names)
 
     async def test_semantic_search_is_not_implemented(self) -> None:

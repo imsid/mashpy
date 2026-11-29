@@ -27,13 +27,11 @@ class _FakeClient:
         return {
             "deployment": {
                 "agents": [{"agent_id": "primary", "metadata": {"display_name": "Primary"}}],
-                "hosts": [
-                    {
-                        "host_id": "assistant",
-                        "agents": ["primary", "research"],
-                        "workflows": [],
-                    }
-                ],
+                "host": {
+                    "host_id": "boot-1",
+                    "agents": ["primary", "research"],
+                    "workflows": [],
+                },
             }
         }
 
@@ -43,18 +41,9 @@ class _FakeClient:
             {"agent_id": "research", "metadata": {"display_name": "Research"}},
         ]
 
-    def list_hosts(self):
-        return [
-            {
-                "host_id": "assistant",
-                "agents": ["primary", "research"],
-                "workflows": [],
-            }
-        ]
-
-    def get_host(self, host_id: str):
+    def get_host(self):
         return {
-            "host_id": host_id,
+            "host_id": "boot-1",
             "agents": [
                 {"agent_id": "primary", "metadata": {"display_name": "Primary"}},
                 {"agent_id": "research", "metadata": {"display_name": "Research"}},
@@ -247,7 +236,7 @@ class DefaultCommandTests(unittest.TestCase):
     def _build_shell(self) -> Repl:
         return Repl(
             cast("MashHostClient", _FakeClient()),
-            Target(api_base_url="http://localhost:8000", session_id="s-1", host_id="assistant", app_id="app-1", policy_id="p-1"),
+            Target(api_base_url="http://localhost:8000", session_id="s-1", app_id="app-1", policy_id="p-1"),
         )
 
     def _build_host_shell(self, *, host_workflows: list[str] | None = None) -> Repl:
@@ -258,7 +247,6 @@ class DefaultCommandTests(unittest.TestCase):
             Target(
                 api_base_url="http://localhost:8000",
                 session_id="s-1",
-                host_id="assistant",
                 app_id="app-1", policy_id="p-1",
             ),
         )
@@ -286,7 +274,7 @@ class DefaultCommandTests(unittest.TestCase):
         recorded = _fake(shell).feedback[0]
         self.assertEqual(recorded["agent_id"], "companion")
         self.assertEqual(recorded["message"], "the trace output is hard to read")
-        self.assertEqual(recorded["host_id"], "assistant")
+        self.assertNotIn("host_id", recorded)
         self.assertEqual(recorded["session_id"], "s-1")
         self.assertEqual(recorded["request_id"], "req-1")
         self.assertIn("Feedback recorded", info.call_args.args[0])
@@ -311,14 +299,14 @@ class DefaultCommandTests(unittest.TestCase):
         shell = self._build_host_shell()
         with patch.object(shell.context.renderer, "warn") as warn:
             _run(shell, "/workflow list")
-        warn.assert_called_once_with("No workflows attached to host 'assistant'.")
+        warn.assert_called_once_with("The host has no workflows.")
 
     def test_workflow_run_host_scoped_refuses_unattached(self) -> None:
         shell = self._build_host_shell()
         with patch.object(shell.context.renderer, "error") as error:
             _run(shell, "/workflow run changelog manual")
         self.assertEqual(_fake(shell).workflow_runs, [])
-        self.assertIn("not attached to host 'assistant'", error.call_args.args[0])
+        self.assertIn("is not one of the host's workflows", error.call_args.args[0])
         self.assertIn("'changelog'", error.call_args.args[0])
 
     def test_workflow_run_host_scoped_allows_attached(self) -> None:
@@ -338,7 +326,7 @@ class DefaultCommandTests(unittest.TestCase):
             _run(shell, "/workflow status changelog mw:host:changelog:abc"
             )
         self.assertEqual(_fake(shell).workflow_status_requests, [])
-        self.assertIn("not attached to host 'assistant'", error.call_args.args[0])
+        self.assertIn("is not one of the host's workflows", error.call_args.args[0])
 
     def test_workflow_status_host_scoped_allows_attached(self) -> None:
         shell = self._build_host_shell(host_workflows=["changelog"])
@@ -479,7 +467,7 @@ class WorkflowResultRenderingTests(unittest.TestCase):
     def _build_shell(self) -> Repl:
         return Repl(
             cast("MashHostClient", _FakeClient()),
-            Target(api_base_url="http://localhost:8000", session_id="s-1", host_id="assistant", app_id="app-1", policy_id="p-1"),
+            Target(api_base_url="http://localhost:8000", session_id="s-1", app_id="app-1", policy_id="p-1"),
         )
 
     def test_result_renders_as_json_code_block_by_default(self) -> None:

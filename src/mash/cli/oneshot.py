@@ -1,4 +1,4 @@
-"""``mash run``: post one event to a host, print its answer, exit.
+"""``mash run``: post one event to the host, print its answer, exit.
 
 The answer goes to stdout as plain Markdown text and nothing else does, so the
 command can be piped. Progress (one line per tool call) goes to stderr when
@@ -57,7 +57,6 @@ def read_message(argument: str | None, stdin: TextIO) -> str:
 def _submit(
     client: MashHostClient,
     *,
-    host_id: str,
     session_id: str,
     app_id: str,
     policy_id: str,
@@ -68,7 +67,6 @@ def _submit(
     accepted = client.post_event(
         session_id,
         event_id=event_id,
-        host_id=host_id,
         app_id=app_id,
         policy_id=policy_id,
         message=message,
@@ -79,7 +77,6 @@ def _submit(
 async def _run(
     client: MashHostClient,
     *,
-    host_id: str,
     session_id: str,
     app_id: str,
     policy_id: str,
@@ -93,7 +90,6 @@ async def _run(
     event_id, request_id = await asyncio.to_thread(
         lambda: _submit(
             client,
-            host_id=host_id,
             session_id=session_id,
             app_id=app_id,
             policy_id=policy_id,
@@ -151,7 +147,6 @@ async def _run(
 def run_once(
     client: MashHostClient,
     *,
-    host_id: str,
     session_id: str,
     app_id: str,
     policy_id: str,
@@ -170,7 +165,6 @@ def run_once(
         task: asyncio.Task[int] = asyncio.ensure_future(
             _run(
                 client,
-                host_id=host_id,
                 session_id=session_id,
                 app_id=app_id,
                 policy_id=policy_id,

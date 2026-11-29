@@ -4,7 +4,7 @@ An app that runs on Mash ships its own command with a few lines::
 
     from mash.cli import App
 
-    app = App(name="fudge", default_host="fudge", env_prefix="FUDGE")
+    app = App(name="fudge", env_prefix="FUDGE")
 
     def main() -> int:
         return app.main()
@@ -47,8 +47,6 @@ class App:
     # The program name, the REPL's header line and the input history file.
     name: str
     description: str = ""
-    # The host when no --host is given.
-    default_host: str | None = None
     # The deployment when no flag or environment variable names one.
     default_base_url: str | None = None
     # "FUDGE" reads FUDGE_API_BASE_URL, FUDGE_API_KEY, FUDGE_APP_ID and
@@ -66,7 +64,7 @@ class App:
     tool_lines: Mapping[str, ToolLine] | None = None
     # Workflow id -> (result) -> None, which prints that workflow's result.
     workflow_renderers: Mapping[str, Callable[[dict[str, Any]], None]] | None = None
-    # host serve, agent serve, sandbox, browser and compose: for whoever runs
+    # host serve, agent serve, policy, sandbox and browser: for whoever runs
     # the deployment, not for its users.
     operator_commands: bool = False
 
@@ -170,19 +168,15 @@ def _require_identity(app: App, app_id: str | None, policy_id: str | None) -> tu
 
 def _resolve_connection(
     args: argparse.Namespace, app: App
-) -> tuple[str, str | None, str | None, str | None, str | None, str | None]:
+) -> tuple[str, str | None, str | None, str | None, str | None]:
     base_url, api_key, saved = _connection(args, app)
     agent_id = getattr(args, "agent", None)
-    host_id = getattr(args, "host_id", None)
-    if not host_id:
-        # The app's own host, else the host `compose` pinned.
-        host_id = app.default_host or (saved.host_id if saved else None)
     app_id, policy_id = _identity(args, app, saved)
     if not base_url:
         raise ValueError(
             f"API base URL is required. Use --api-base-url or `{app.name} connect`."
         )
-    return base_url, api_key, agent_id, host_id, app_id, policy_id
+    return base_url, api_key, agent_id, app_id, policy_id
 
 
 def _build_repl(
@@ -242,57 +236,6 @@ def _run_workflow_command(
     return 1 if failed else 0
 
 
-def _resolve_host(client: MashHostClient, host_id: str | None) -> str:
-    """The host to post events to: the one given, or the deployment's only one."""
-    if host_id:
-        client.get_host(host_id)
-        return host_id
-    hosts = (client.health().get("deployment") or {}).get("hosts") or []
-    if len(hosts) == 1 and isinstance(hosts[0], dict) and hosts[0].get("host_id"):
-        return str(hosts[0]["host_id"])
-    raise ValueError(
-        "a host is required: use --host, or `mash compose` to define one and target it"
-    )
-
-
-def _resolve_target(
-    client: MashHostClient,
-    explicit_agent: str | None,
-    host_id: str | None,
-) -> tuple[str, str | None]:
-    """Resolve (agent_id, host_id) for a command.
-
-    An explicit agent targets the bare agent; a host targets the companion,
-    which routes every host request, with the host composition wired in.
-    """
-    if explicit_agent:
-        return explicit_agent, None
-    if host_id:
-        client.get_host(host_id)
-        return COMPANION_AGENT_ID, host_id
-    health = client.health()
-    deployment = health.get("deployment") or {}
-    hosts = deployment.get("hosts") or []
-    if len(hosts) == 1 and isinstance(hosts[0], dict):
-        resolved_host_id = str(hosts[0].get("host_id") or "").strip()
-        if resolved_host_id:
-            return COMPANION_AGENT_ID, resolved_host_id
-    agents = deployment.get("agents") or []
-    if len(agents) == 1 and isinstance(agents[0], dict):
-        agent_id = str(agents[0].get("agent_id") or "").strip()
-        if agent_id:
-            return agent_id, None
-    raise ValueError(
-        "could not resolve a target; specify --agent or --host"
-    )
-
-
-def _split_ids(value: str | None) -> list[str]:
-    if not value:
-        return []
-    return [item.strip() for item in value.split(",") if item.strip()]
-
-
 def _resolve_saved_connection(
     args: argparse.Namespace,
     renderer: RichRenderer,
@@ -336,49 +279,23 @@ def _workflow_rows(workflows: list[dict]) -> list[list[str]]:
     return rows
 
 
-def _host_rows(hosts: list[dict]) -> list[list[str]]:
-    return [
-        [
-            str(host.get("host_id") or ""),
-            ", ".join(host.get("agents") or []),
-            ", ".join(host.get("workflows") or []),
-        ]
-        for host in hosts
-    ]
-
-
 def _run_browse(client: MashHostClient, renderer: RichRenderer) -> int:
-    renderer.info("Agent pool")
-    renderer.table(["Agent", "Name", "Description"], _agent_rows(client.list_agents()))
+    host = client.get_host()
+    renderer.info("Agents the companion routes to")
+    renderer.table(["Agent", "Name", "Description"], _agent_rows(host.get("agents") or []))
 
-    renderer.info("Workflows (attach to a host with `mash compose ... --workflows <id>`)")
-    workflow_rows = _workflow_rows(client.list_workflows())
+    renderer.info("Workflows the companion routes to")
+    members = set(host.get("workflows") or [])
+    workflow_rows = _workflow_rows(
+        [w for w in client.list_workflows() if w.get("workflow_id") in members]
+    )
     if workflow_rows:
         renderer.table(["Workflow", "Steps"], workflow_rows)
     else:
-        renderer.info("(none registered)")
+        renderer.info("(none)")
 
-    renderer.info("Hosts")
-    host_rows = _host_rows(client.list_hosts())
-    if host_rows:
-        renderer.table(["Host", "Agents", "Workflows"], host_rows)
-    else:
-        renderer.info("(no hosts defined)")
-
-    renderer.info(
-        "Compose a host with `mash compose --host <id> --agents a,b`, then "
-        "enter it with `mash repl`."
-    )
+    renderer.info("Talk to the host with `mash repl`.")
     return 0
-
-
-def _render_host_view(renderer: RichRenderer, described: dict) -> None:
-    members = ", ".join(item.get("agent_id", "") for item in described.get("agents") or [])
-    workflows = ", ".join(described.get("workflows") or [])
-    renderer.info(
-        f"Host '{described.get('host_id')}': agents [{members}]"
-        + (f", workflows [{workflows}]" if workflows else "")
-    )
 
 
 def _run_connect(args: argparse.Namespace, app: App) -> int:
@@ -404,42 +321,6 @@ def _run_connect(args: argparse.Namespace, app: App) -> int:
     path = save_config(
         CLIConfig(
             api_base_url=base_url, api_key=api_key, app_id=app_id, policy_id=policy_id
-        )
-    )
-    print(f"Saved connection to {path}")
-    return 0
-
-
-def _run_compose(args: argparse.Namespace, app: App) -> int:
-    renderer = RichRenderer(theme=app.theme)
-    connection = _resolve_saved_connection(args, renderer, app)
-    if connection is None:
-        return 1
-    base_url, api_key = connection
-
-    client = MashHostClient(base_url, api_key=api_key)
-    try:
-        described = client.define_host(
-            args.host_id,
-            agents=_split_ids(args.agents),
-            workflows=_split_ids(args.workflows),
-        )
-    except Exception as exc:
-        renderer.error(str(exc))
-        return 1
-    finally:
-        client.close()
-    _render_host_view(renderer, described)
-
-    # Pin the composition as the current target.
-    _, _, saved = _connection(args, app)
-    path = save_config(
-        CLIConfig(
-            api_base_url=base_url,
-            api_key=api_key,
-            host_id=args.host_id,
-            app_id=saved.app_id if saved else None,
-            policy_id=saved.policy_id if saved else None,
         )
     )
     print(f"Saved connection to {path}")
@@ -512,36 +393,11 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
         help="Policy that requests and workflow runs run under (falls back to saved config)",
     )
 
-    compose = (
-        subparsers if app.operator_commands else argparse.ArgumentParser().add_subparsers()
-    ).add_parser(
-        "compose",
-        help="Define a host composition on the deployment and target it",
-    )
-    compose.add_argument(
-        "--api-base-url",
-        default=None,
-        help="Mash host base URL (falls back to saved config)",
-    )
-    compose.add_argument("--api-key", default=None, help="Optional bearer API key")
-    compose.add_argument("--host", dest="host_id", required=True, help="Host id to define or replace")
-    compose.add_argument(
-        "--agents",
-        default=None,
-        help="Comma-separated agent ids the companion routes to",
-    )
-    compose.add_argument(
-        "--workflows",
-        default=None,
-        help="Comma-separated workflow ids",
-    )
-
     # Every command's connection and identity; `on_host` (repl, run) talks
-    # to a host, the others may also name an agent to read.
+    # to the host, the others may also name an agent to read.
     on_host = argparse.ArgumentParser(add_help=False)
     on_host.add_argument("--api-base-url", default=None, help="Mash host base URL")
     on_host.add_argument("--api-key", default=None, help="Bearer API key")
-    on_host.add_argument("--host", dest="host_id", default=None, help="Target host id")
     on_host.add_argument(
         "--app-id", default=None, help="App to act for (overrides the saved connection's)"
     )
@@ -557,11 +413,10 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     subparsers.add_parser(
         "browse",
         parents=[common],
-        help="Browse the pool: agents, workflows, and hosts",
+        help="Browse the host: the agents and workflows the companion routes to",
     )
     subparsers.add_parser("agents", parents=[common], help="List deployment agents")
     subparsers.add_parser("workflows", parents=[common], help="List deployment workflows")
-    subparsers.add_parser("hosts", parents=[common], help="List defined hosts")
 
     subparsers.add_parser("sessions", parents=[common], help="List sessions for an agent")
 
@@ -656,18 +511,31 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     policy.add_argument("--api-base-url", default=None, help="Mash host base URL")
     policy.add_argument("--api-key", default=None, help="Bearer API key")
     policy.set_defaults(handler=lambda args: _run_policy(args, app))
+    # The connection flags also go after the subcommand. SUPPRESS keeps a
+    # flag given before it from being reset by the subcommand's default.
+    policy_connection = argparse.ArgumentParser(add_help=False)
+    policy_connection.add_argument(
+        "--api-base-url", default=argparse.SUPPRESS, help="Mash host base URL"
+    )
+    policy_connection.add_argument("--api-key", default=argparse.SUPPRESS, help="Bearer API key")
     policy_subparsers = policy.add_subparsers(dest="policy_command", required=True)
     policy_put = policy_subparsers.add_parser(
-        "put", help="Create a policy, or replace the whole of an existing one"
+        "put",
+        parents=[policy_connection],
+        help="Create a policy, or replace the whole of an existing one",
     )
     policy_put.add_argument("policy_id")
     policy_put.add_argument(
         "--file", required=True, help="The policy as a JSON object, or - to read stdin"
     )
-    policy_get = policy_subparsers.add_parser("get", help="Print a policy")
+    policy_get = policy_subparsers.add_parser(
+        "get", parents=[policy_connection], help="Print a policy"
+    )
     policy_get.add_argument("policy_id")
     policy_rm = policy_subparsers.add_parser(
-        "rm", help="Delete a policy with its sandbox and browser profile"
+        "rm",
+        parents=[policy_connection],
+        help="Delete a policy with its sandbox and browser profile",
     )
     policy_rm.add_argument("policy_id")
 
@@ -711,9 +579,6 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
     if args.command == "connect":
         return _run_connect(args, app)
 
-    if args.command == "compose":
-        return _run_compose(args, app)
-
     handler: Callable[[argparse.Namespace], int] | None = getattr(args, "handler", None)
     if handler is not None:
         return int(handler(args))
@@ -728,7 +593,6 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
             base_url,
             api_key,
             configured_agent,
-            configured_host,
             app_id,
             policy_id,
         ) = _resolve_connection(args, app)
@@ -744,15 +608,13 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
         if args.command == "status":
             health = client.health()
             deployment = health.get("deployment") or {}
-            hosts = deployment.get("hosts") or []
+            host = deployment.get("host") or {}
             renderer.info(f"Deployment: {base_url}")
             renderer.info(f"Agents: {len(deployment.get('agents') or [])}")
-            renderer.info(f"Hosts: {len(hosts)}")
-            for host in hosts:
-                if not isinstance(host, dict):
-                    continue
-                agents = ", ".join(host.get("agents") or [])
-                renderer.info(f"  {host.get('host_id')} [{agents}]")
+            renderer.info(f"Routes to: {', '.join(host.get('agents') or []) or '(none)'}")
+            workflows = host.get("workflows") or []
+            if workflows:
+                renderer.info(f"Workflows: {', '.join(workflows)}")
             return 0
 
         if args.command == "agents":
@@ -791,28 +653,13 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
             renderer.table(["Workflow", "Steps", "Kinds"], rows)
             return 0
 
-        if args.command == "hosts":
-            hosts = client.list_hosts()
-            rows = [
-                [
-                    str(host.get("host_id") or ""),
-                    ", ".join(host.get("agents") or []),
-                    ", ".join(host.get("workflows") or []),
-                ]
-                for host in hosts
-            ]
-            renderer.table(["Host", "Agents", "Workflows"], rows)
-            return 0
-
-        if args.command in ("repl", "run"):
-            # Both talk to a host; each resolves its own below.
-            agent_id, target_host_id = COMPANION_AGENT_ID, None
-        else:
-            agent_id, target_host_id = _resolve_target(
-                client,
-                getattr(args, "agent", None) or configured_agent,
-                getattr(args, "host_id", None) or configured_host,
-            )
+        # An explicit agent reads that agent; otherwise commands go to the
+        # host, through its companion.
+        agent_id = (
+            COMPANION_AGENT_ID
+            if args.command in ("repl", "run")
+            else configured_agent or COMPANION_AGENT_ID
+        )
 
         if args.command == "sessions":
             sessions_payload = client.list_sessions(agent_id)
@@ -840,7 +687,6 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
 
         if args.command == "run":
             app_id, policy_id = _require_identity(app, app_id, policy_id)
-            host_id = _resolve_host(client, configured_host)
             message = read_message(args.message, sys.stdin)
             session_id = args.session_id
             if args.continue_session:
@@ -848,7 +694,6 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
                 session_id = str(earlier[0]["session_id"]) if earlier else None
             return run_once(
                 client,
-                host_id=host_id,
                 session_id=session_id or Repl.new_session_id(),
                 app_id=app_id,
                 policy_id=policy_id,
@@ -868,14 +713,12 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
                     session_id=Repl.new_session_id(),
                     app_id=app_id or "",
                     policy_id=policy_id or "",
-                    host_id=target_host_id or "",
                 ),
                 app,
             )
 
         if args.command == "repl":
             app_id, policy_id = _require_identity(app, app_id, policy_id)
-            host_id = _resolve_host(client, configured_host)
             session_id, title = args.session_id, ""
             if args.continue_session or args.resume:
                 earlier = client.list_sessions(
@@ -900,7 +743,6 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
                 session_id=session_id or Repl.new_session_id(),
                 app_id=app_id,
                 policy_id=policy_id,
-                host_id=host_id,
                 resumed=bool(session_id),
                 title=title,
             )

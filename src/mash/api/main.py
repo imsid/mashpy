@@ -9,7 +9,8 @@ from typing import Any, Sequence
 import uvicorn
 
 from mash.core.database import resolve_database_url
-from mash.runtime import Pool, HostBuilder
+from mash.logging import set_host_id
+from mash.runtime import Host, HostBuilder
 from mash.runtime.agent_process import (
     build_agent_server,
     resolve_agent_token,
@@ -35,7 +36,7 @@ def _load_target(app_ref: str) -> Any:
     return getattr(module, attr_name)
 
 
-def _resolve_host(app_ref: str) -> Pool:
+def _resolve_host(app_ref: str) -> Host:
     target = _load_target(app_ref)
     resolved = target() if callable(target) else target
 
@@ -43,9 +44,9 @@ def _resolve_host(app_ref: str) -> Pool:
         resolved = resolved.factory()
     if isinstance(resolved, HostBuilder):
         return resolved.build()
-    if isinstance(resolved, Pool):
+    if isinstance(resolved, Host):
         return resolved
-    raise ValueError("host target must resolve to Pool, HostBuilder, or MashHostApp")
+    raise ValueError("host target must resolve to Host, HostBuilder, or MashHostApp")
 
 
 def add_serve_parser(subparsers) -> None:
@@ -110,14 +111,14 @@ def _run_serve_command(args) -> int:
         config.check_bind()
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    pool = _resolve_host(args.host_app)
-    run_host(pool, config=config)
+    host = _resolve_host(args.host_app)
+    run_host(host, config=config)
     return 0
 
 
 def add_agent_serve_parser(subparsers) -> None:
     parser = subparsers.add_parser(
-        "serve", help="Serve one agent of a pool (the host runs one per agent)"
+        "serve", help="Serve one agent of a host (the host runs one per agent)"
     )
     parser.set_defaults(handler=_run_agent_serve_command)
     parser.add_argument(
@@ -155,10 +156,12 @@ def _run_agent_serve_command(args) -> int:
     if host_api_url is None:
         raise SystemExit("host API URL is required. Set MASH_HOST_API_URL.")
 
-    pool = _resolve_host(args.host_app)
+    # Built under the serving host's id, which MASH_HOST_ID carries.
+    host = _resolve_host(args.host_app)
+    set_host_id(host.host_id)
     try:
         server = build_agent_server(
-            pool,
+            host,
             args.agent,
             token=token,
             host_api_url=host_api_url,

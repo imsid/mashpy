@@ -3,6 +3,7 @@ import AuthGate from './components/AuthGate.jsx';
 import Shell from './components/Shell.jsx';
 import Overview from './routes/Overview.jsx';
 import Agents from './routes/Agents.jsx';
+import Host from './routes/Host.jsx';
 import Tools from './routes/Tools.jsx';
 import ToolDetail from './routes/ToolDetail.jsx';
 import Skills from './routes/Skills.jsx';
@@ -11,7 +12,6 @@ import Workflows from './routes/Workflows.jsx';
 import WorkflowDetail from './routes/WorkflowDetail.jsx';
 import WorkflowRuns from './routes/WorkflowRuns.jsx';
 import WorkflowRunDetail from './routes/WorkflowRunDetail.jsx';
-import Hosts from './routes/Hosts.jsx';
 import Logs from './routes/Logs.jsx';
 import Thoughts from './routes/Thoughts.jsx';
 import Feedback from './routes/Feedback.jsx';
@@ -27,6 +27,7 @@ export default function App() {
       <Routes>
         <Route element={<Shell />}>
           <Route index element={<Overview />} />
+          <Route path="host" element={<Host />} />
           <Route path="agents" element={<Agents />} />
           <Route path="tools" element={<Tools />} />
           <Route path="tools/:toolName" element={<ToolDetail />} />
@@ -36,7 +37,6 @@ export default function App() {
           <Route path="workflows/:workflowId" element={<WorkflowDetail />} />
           <Route path="workflows/:workflowId/runs" element={<WorkflowRuns />} />
           <Route path="workflows/:workflowId/runs/:runId" element={<WorkflowRunDetail />} />
-          <Route path="hosts" element={<Hosts />} />
           <Route path="logs" element={<Logs />} />
           <Route path="thoughts" element={<Thoughts />} />
           <Route path="feedback" element={<Feedback />} />

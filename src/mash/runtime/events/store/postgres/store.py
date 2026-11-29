@@ -90,7 +90,6 @@ class PostgresRuntimeStore(RuntimeStore):
         *,
         session_id: str | None = None,
         trace_id: str | None = None,
-        host_id: str | None = None,
         workflow_run_id: str | None = None,
         event_type_prefix: str | None = None,
         after_event_id: int = 0,
@@ -102,7 +101,6 @@ class PostgresRuntimeStore(RuntimeStore):
             agent_id,
             session_id=session_id,
             trace_id=trace_id,
-            host_id=host_id,
             workflow_run_id=workflow_run_id,
             event_type_prefix=event_type_prefix,
             after_event_id=after_event_id,
@@ -237,7 +235,6 @@ class PostgresRuntimeStore(RuntimeStore):
         agent_id: str | None = None,
         *,
         session_id: str | None = None,
-        host_id: str | None = None,
         status: str | None = None,
         limit: int = 5,
     ) -> list[dict[str, Any]]:
@@ -246,7 +243,6 @@ class PostgresRuntimeStore(RuntimeStore):
             self._pool,
             agent_id,
             session_id=session_id,
-            host_id=host_id,
             status=status,
             limit=limit,
         )
@@ -277,7 +273,6 @@ class PostgresRuntimeStore(RuntimeStore):
         self,
         agent_id: str,
         *,
-        host_id: str | None = None,
         session_id: str | None = None,
         bucket: str = "day",
         from_ts: float | None = None,
@@ -287,7 +282,6 @@ class PostgresRuntimeStore(RuntimeStore):
         return await loaders.aggregate_usage(
             self._pool,
             agent_id,
-            host_id=host_id,
             session_id=session_id,
             bucket=bucket,
             from_ts=from_ts,

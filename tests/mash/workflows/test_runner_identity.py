@@ -54,7 +54,7 @@ class _Out(BaseModel):
     n: int
 
 
-class _Pool:
+class _Host:
     def __init__(self) -> None:
         self.registry = WorkflowRegistry()
         self.store = _TestWorkflowStore("postgresql://test/runtime")
@@ -80,9 +80,9 @@ class _Pool:
 
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
-    async def _queue(self, pool: _Pool, runner_id: str, *, status: str = RUN_QUEUED) -> str:
+    async def _queue(self, host: _Host, runner_id: str, *, status: str = RUN_QUEUED) -> str:
         run_id = make_run_id(runner_id, "wf")
-        await pool.store.create_run(
+        await host.store.create_run(
             WorkflowRunRecord(
                 run_id=run_id,
                 workflow_id="wf",
@@ -93,8 +93,8 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         )
         return run_id
 
-    async def _recover(self, pool: _Pool, runner_id: str) -> None:
-        runner = WorkflowRunner(pool, runner_id=runner_id)  # type: ignore[arg-type]
+    async def _recover(self, host: _Host, runner_id: str) -> None:
+        runner = WorkflowRunner(host, runner_id=runner_id)  # type: ignore[arg-type]
         await runner.recover()
         for _ in range(50):
             if not runner._tasks:
@@ -103,49 +103,49 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         await runner.close()
 
     async def test_a_restarted_host_finishes_its_unfinished_runs(self) -> None:
-        pool = _Pool()
-        queued = await self._queue(pool, "deploy-a")
-        running = await self._queue(pool, "deploy-a", status="running")
+        host = _Host()
+        queued = await self._queue(host, "deploy-a")
+        running = await self._queue(host, "deploy-a", status="running")
 
-        await self._recover(pool, "deploy-a")
+        await self._recover(host, "deploy-a")
 
-        self.assertCountEqual(pool.ran, [queued, running])
+        self.assertCountEqual(host.ran, [queued, running])
         for run_id in (queued, running):
-            run = await pool.store.get_run(run_id)
+            run = await host.store.get_run(run_id)
             self.assertEqual(run.status, RUN_COMPLETED)
 
     async def test_separate_deployments_stay_isolated(self) -> None:
-        pool = _Pool()
-        blue = await self._queue(pool, "blue")
-        green = await self._queue(pool, "green")
+        host = _Host()
+        blue = await self._queue(host, "blue")
+        green = await self._queue(host, "green")
 
-        await self._recover(pool, "blue")
+        await self._recover(host, "blue")
 
-        self.assertEqual(pool.ran, [blue])
-        self.assertEqual((await pool.store.get_run(green)).status, RUN_QUEUED)
+        self.assertEqual(host.ran, [blue])
+        self.assertEqual((await host.store.get_run(green)).status, RUN_QUEUED)
 
     async def test_a_run_past_the_recovery_limit_fails(self) -> None:
-        pool = _Pool()
-        run_id = await self._queue(pool, "blue")
-        pool.store._recoveries[run_id] = MAX_RECOVERIES
+        host = _Host()
+        run_id = await self._queue(host, "blue")
+        host.store._recoveries[run_id] = MAX_RECOVERIES
 
-        await self._recover(pool, "blue")
+        await self._recover(host, "blue")
 
-        run = await pool.store.get_run(run_id)
-        self.assertEqual(pool.ran, [])
+        run = await host.store.get_run(run_id)
+        self.assertEqual(host.ran, [])
         self.assertEqual(run.status, RUN_FAILED)
         self.assertIn("recoveries", run.error)
 
     async def test_a_run_of_an_unregistered_workflow_fails(self) -> None:
-        pool = _Pool()
+        host = _Host()
         run_id = make_run_id("blue", "gone")
-        await pool.store.create_run(
+        await host.store.create_run(
             WorkflowRunRecord(run_id=run_id, workflow_id="gone", status=RUN_QUEUED, created_at=1.0)
         )
 
-        await self._recover(pool, "blue")
+        await self._recover(host, "blue")
 
-        run = await pool.store.get_run(run_id)
+        run = await host.store.get_run(run_id)
         self.assertEqual(run.status, RUN_FAILED)
         self.assertIn("no longer registered", run.error)
 

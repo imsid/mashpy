@@ -11,7 +11,6 @@ from mash.cli import App
 
 app = App(
     name="fudge",
-    default_host="fudge",
     default_base_url="http://127.0.0.1:8001",
     env_prefix="FUDGE",
     default_app="fudge",
@@ -25,8 +24,8 @@ def main() -> int:
 Register `fudge = "fudge.cli:main"` in `[project.scripts]`. Running `fudge`
 opens the REPL; `fudge run "hello"`, `fudge repl --continue`, `fudge workflow
 run export`, `fudge sessions` and `fudge status` use the same connection.
-The host and the policy must already exist on the deployment. Without
-`default_host` the client uses the deployment's only host, or asks for one.
+The policy must already exist on the deployment. Messages go to whatever host
+the URL points at.
 
 Flags override environment variables. `env_prefix="FUDGE"` reads
 `FUDGE_API_BASE_URL`, `FUDGE_API_KEY`, `FUDGE_APP_ID` and `FUDGE_POLICY_ID`
@@ -44,7 +43,7 @@ line. `workflow_renderers` maps workflow ids to result callbacks.
 `warn`, `muted`, `info`) in Rich output and the live input area. `name` also
 sets the header and history file under `~/.mash/history/`.
 
-Apps omit `compose`, `host`, `agent`, `policy`, `sandbox` and `browser` operator
+Apps omit `host`, `agent`, `policy`, `sandbox` and `browser` operator
 commands unless `operator_commands=True`. The built-in `mash` command is
 `App(name="mash", operator_commands=True)` and prints help when invoked
 without a command.
@@ -58,28 +57,25 @@ Global
 
 Connection bootstrap
 
-- `connect --api-base-url URL [--api-key KEY] [--app-id ID] [--policy-id ID]`: validate and persist the deployment connection used by the other commands. `connect` checks `GET /health` before saving, so a wrong URL or key fails here. `--app-id` and `--policy-id` save the app that REPL messages and `/workflow run` act for and the policy they run under; every event needs both. It saves the connection only; targeting lives in the `--host` flag and `mash compose`, which keeps the saved app and policy.
-- `compose --host ID [--agents a,b] [--workflows w1,w2]`: define (or replace) the host composition on the deployment, then pin it as the target. The `PUT` is idempotent; re-run `compose` to recompose. `--api-base-url` falls back to env or the saved config.
+- `connect --api-base-url URL [--api-key KEY] [--app-id ID] [--policy-id ID]`: validate and persist the deployment connection used by the other commands. `connect` checks `GET /health` before saving, so a wrong URL or key fails here. `--app-id` and `--policy-id` save the app that REPL messages and `/workflow run` act for and the policy they run under; every event needs both. The deployment is one host, so there is nothing else to target.
 
 Common options shared by most host-facing commands
 
 - `--api-base-url URL`
 - `--api-key KEY`
-- `--host ID`: the host to talk to, over the saved one; without either, the deployment's only host
 - `--app-id ID`, `--policy-id ID`: the app to act for and the policy to run under, over the saved connection's
 - `--agent ID` on `sessions` and `history`: the agent whose sessions to read (the companion on a host)
 - If these are omitted, the CLI resolves them from env (`MASH_API_BASE_URL`, `MASH_API_KEY`) or saved config from `mash connect`.
 
 Host-facing commands
 
-- `status [common]`: show deployment base URL, agent count, and defined hosts.
-- `browse [common]`: browse the pool in one view — agents, pool-wide workflows (unfiltered by host), and defined host compositions.
-- `agents [common]`: list pooled agents and their display names.
+- `status [common]`: show the deployment base URL, the agent count, and the agents and workflows the companion routes to.
+- `browse [common]`: the agents the companion routes to, with their descriptions, and its workflows with their steps.
+- `agents [common]`: list every agent on the host, built-in ones included, and their display names.
 - `workflows [common]`: list the deployment's workflows with step count and step kinds.
-- `hosts [common]`: list defined host compositions.
 - `sessions [common]`: list sessions for the target agent.
 - `history [common] --session-id ID [--limit N]`: show turns for a specific remote session.
-- `repl [common] [--session-id ID | --continue | --resume] [--debug]`: start the REPL on the resolved host, app and policy. Each message is an event in the REPL's session. Without a session flag it starts a new session. `--continue` goes on in the app's most recent session, `--resume` opens a picker of the app's sessions (first message, turns, time since last activity), and `--session-id` names one. A resumed session starts with its last two turns, dimmed. `--debug` starts it at the detail level, which Ctrl-O also switches. It needs an app and a policy from the flags or `mash connect`. To change the composition, exit and run `mash compose` again. `repl` and `run` take no `--agent`: to talk to one agent, define a host with that agent.
+- `repl [common] [--session-id ID | --continue | --resume] [--debug]`: start the REPL on the host, for the resolved app and policy. Each message is an event in the REPL's session. Without a session flag it starts a new session. `--continue` goes on in the app's most recent session, `--resume` opens a picker of the app's sessions (first message, turns, time since last activity), and `--session-id` names one. A resumed session starts with its last two turns, dimmed. `--debug` starts it at the detail level, which Ctrl-O also switches. It needs an app and a policy from the flags or `mash connect`. `repl` and `run` take no `--agent`: to talk to one agent, deploy a host with that agent.
 - `run [common] [MESSAGE] [--session-id ID | --continue] [--json]`: post one event, print its answer and exit. The message is the argument, or stdin when there is none (`git diff | mash run`). The answer goes to stdout as the agent wrote it. Tool and subagent lines go to stderr when stderr is a terminal, so a pipe gets the answer alone. `--json` prints each stream event as one JSON object per line. Without a session flag the event starts a new session. The exit status is 0 when the request completed, 1 when it failed, 2 when it asked for input (an approval, a question, a browser handoff), in which case it is cancelled, and 130 on Ctrl-C, which also cancels it.
 - `workflow list [common]`: list the workflows the target can run.
 - `workflow run [common] WORKFLOW_ID [--input JSON | --input @FILE] [--dedup-key KEY] [--no-follow]`: start a run for the connection's app and policy and follow its steps to the result. `--no-follow` prints the run id and exits. A workflow of code steps runs without them.
@@ -107,12 +103,13 @@ Host management
 
 Agent processes
 
-- `agent serve --agent ID [options]`: serve one agent of the pool behind its own `AgentServer`. The host runs this for every agent; you rarely run it by hand. The pool is imported but not started; the companion's routed requests and workflow runs go to the host's `/h2a` relay.
+- `agent serve --agent ID [options]`: serve one agent of the host behind its own `AgentServer`. The host runs this for every agent; you rarely run it by hand. The host is built, under `MASH_HOST_ID`, but not started; the companion's routed requests and workflow runs go to the host's `/h2a` relay.
 - `--host-app module:attribute` or `MASH_HOST_APP`: the same host target the host runs.
 - `--host`: bind host. Defaults to `127.0.0.1` or `MASH_AGENT_BIND_HOST`.
 - `--port`: bind port. Defaults to `9000` or `MASH_AGENT_PORT`.
 - `MASH_AGENT_TOKEN` (required): the agent's token. Every route but `/health` requires it.
 - `MASH_HOST_API_URL` (required): the host's base URL, for the companion's calls and the sandbox tools.
+- `MASH_HOST_ID`: the serving host's id, so this process builds the host under it and stamps it on what it writes.
 - `MASH_SANDBOX_ENABLED=1`: the host has sandboxes, so the agent gets `run_code` and `edit_file`, and `sandbox_put` and `sandbox_get` when its spec declares file roots.
 - `MASH_BROWSER_ENABLED=1`: the host has browsers, so the agent gets the browser tools when its spec lists sites.
 - `MASH_PARENT_PID`: the process shuts down when this pid's process exits.

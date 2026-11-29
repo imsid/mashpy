@@ -23,7 +23,7 @@ import pytest
 from mash.api import MashHostConfig, create_app
 from mash.api.admin_ui import get_admin_static_dir
 from mash.api.routes.common import API_KEY_COOKIE
-from mash.runtime import Host, HostBuilder
+from mash.runtime import HostBuilder
 from mash.runtime.events import RuntimeEvent, RuntimeEventType
 from mash.testing.runtime_fixtures import (
     DEFAULT_POLICY,
@@ -120,9 +120,6 @@ def _build_test_client(
                 ),
                 metadata=metadata(),
             )
-            .host(
-                Host(host_id="assistant", agents=("primary", "research"))
-            )
         )
         if workflow_enabled:
             changelog_spec = build_spec(
@@ -165,7 +162,7 @@ def _save_workflow_turn(
     user_message: str = "workflow input",
     agent_response: str = '{"status":"ok"}',
 ) -> str:
-    memory_store = _runtime_state(client).pool.get_memory_store("changelog-agent")
+    memory_store = _runtime_state(client).host.get_memory_store("changelog-agent")
     turn_id = f"trace-{run_id.replace(':', '-')}"
     asyncio.run(
         memory_store.append_entry(
@@ -197,13 +194,11 @@ def test_health_and_agent_contract() -> None:
             payload = health.json()["data"]
             assert payload["service"] == "mash-api"
             assert len(payload["deployment"]["agents"]) == 5
-            assert payload["deployment"]["hosts"] == [
-                {
-                    "host_id": "assistant",
-                    "agents": ["primary", "research"],
-                    "workflows": MASHER_WORKFLOW_IDS,
-                }
-            ]
+            host = payload["deployment"]["host"]
+            # The id is this boot's, internal and generated.
+            assert host["host_id"]
+            assert host["agents"] == ["primary", "research"]
+            assert host["workflows"] == MASHER_WORKFLOW_IDS
 
             agents = client.get("/api/v1/agent")
             assert agents.status_code == 200
@@ -227,109 +222,49 @@ def test_health_and_agent_contract() -> None:
             assert "text/html" in spa.headers["content-type"]
 
 
-def test_host_routes_define_inspect_and_list() -> None:
+def test_host_route_describes_the_members() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with _build_test_client(root) as client:
-            listed = client.get("/api/v1/hosts")
-            assert listed.status_code == 200
-            assert [host["host_id"] for host in listed.json()["data"]["hosts"]] == [
-                "assistant"
-            ]
-
-            described = client.get("/api/v1/hosts/assistant")
+            described = client.get("/api/v1/host")
             assert described.status_code == 200
             payload = described.json()["data"]
+            assert payload["host_id"]
             assert [item["agent_id"] for item in payload["agents"]] == ["primary", "research"]
             assert payload["agents"][1]["metadata"]["display_name"] == "Research"
+            assert payload["workflows"] == []
 
-            missing = client.get("/api/v1/hosts/unknown")
-            assert missing.status_code == 404
-            assert missing.json()["error"]["code"] == "HOST_NOT_FOUND"
-
-            # Idempotent define/replace over the API.
-            defined = client.put(
-                "/api/v1/hosts/solo",
-                json={"agents": ["research"]},
+            # No route defines a host: the deploy is the host.
+            assert client.put("/api/v1/hosts/solo", json={"agents": ["research"]}).status_code in (
+                404,
+                405,
             )
-            assert defined.status_code == 200
-            assert defined.json()["data"]["agents"][0]["agent_id"] == "research"
-            assert [host["host_id"] for host in client.get("/api/v1/hosts").json()["data"]["hosts"]] == [
-                "assistant",
-                "solo",
-            ]
-
-            invalid = client.put(
-                "/api/v1/hosts/bad",
-                json={"agents": ["missing-agent"]},
-            )
-            assert invalid.status_code == 400
-            assert invalid.json()["error"]["code"] == "INVALID_HOST"
-
-            # The companion routes every host; a host does not list it.
-            routed = client.put("/api/v1/hosts/bad", json={"agents": ["companion"]})
-            assert routed.status_code == 400
-
-            # The old primary/subagents body is refused, not read as empty.
-            legacy = client.put(
-                "/api/v1/hosts/old", json={"primary": "research", "subagents": []}
-            )
-            assert legacy.status_code == 422
 
 
-def test_host_snapshot_route_returns_live_composition_and_specs() -> None:
+def test_host_snapshot_route_returns_live_members_and_specs() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with _build_test_client(root) as client:
-            response = client.get("/api/v1/hosts/assistant/snapshot")
+            response = client.get("/api/v1/host/snapshot")
             assert response.status_code == 200
             payload = response.json()["data"]
-            assert payload["host_composition"] == {
-                "host_id": "assistant",
-                "agents": ["primary", "research"],
-                "workflows": [],
-            }
+            composition = payload["host_composition"]
+            assert composition["agents"] == ["primary", "research"]
+            assert composition["workflows"] == []
             assert set(payload["agent_spec_snapshot"]) == {"companion", "primary", "research"}
 
-            missing = client.get("/api/v1/hosts/unknown/snapshot")
-            assert missing.status_code == 404
-            assert missing.json()["error"]["code"] == "HOST_NOT_FOUND"
 
-
-def test_workflow_list_host_filter() -> None:
+def test_the_hosts_workflows_are_the_ones_it_registered() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with _build_test_client(root, workflow_enabled=True, evals=True) as client:
-            unfiltered = client.get("/api/v1/workflow")
-            assert unfiltered.status_code == 200
+            listed = client.get("/api/v1/workflow")
+            assert listed.status_code == 200
             assert [
-                workflow["workflow_id"]
-                for workflow in unfiltered.json()["data"]["workflows"]
+                workflow["workflow_id"] for workflow in listed.json()["data"]["workflows"]
             ] == [*MASHER_WORKFLOW_IDS, "changelog"]
-
-            defaults = client.get("/api/v1/workflow", params={"host": "assistant"})
-            assert defaults.status_code == 200
-            assert [
-                workflow["workflow_id"]
-                for workflow in defaults.json()["data"]["workflows"]
-            ] == MASHER_WORKFLOW_IDS
-
-            attached = client.put(
-                "/api/v1/hosts/assistant",
-                json={"agents": ["primary", "research"], "workflows": ["changelog"]},
-            )
-            assert attached.status_code == 200
-
-            filtered = client.get("/api/v1/workflow", params={"host": "assistant"})
-            assert filtered.status_code == 200
-            assert [
-                workflow["workflow_id"]
-                for workflow in filtered.json()["data"]["workflows"]
-            ] == [*MASHER_WORKFLOW_IDS, "changelog"]
-
-            missing = client.get("/api/v1/workflow", params={"host": "unknown"})
-            assert missing.status_code == 404
-            assert missing.json()["error"]["code"] == "HOST_NOT_FOUND"
+            members = client.get("/api/v1/host").json()["data"]["workflows"]
+            assert members == [*MASHER_WORKFLOW_IDS, "changelog"]
 
 
 def test_an_event_runs_on_the_companion_and_streams_from_it() -> None:
@@ -387,7 +322,6 @@ def test_an_events_structured_output_reaches_its_response() -> None:
             host = (
                 HostBuilder()
                 .agent(build_spec(agent_id="primary", response_text='{"ok":true}'), metadata=metadata())
-                .host(Host(host_id="assistant", agents=("primary",)))
                 .build()
             )
             app = create_app(
@@ -793,7 +727,7 @@ def test_telemetry_events_filter_by_agent() -> None:
 
 
 def _accepted_payload(client, request_id: str) -> dict[str, Any]:
-    store = client.app.state.runtime_state.pool.get_runtime_store()
+    store = client.app.state.runtime_state.host.get_runtime_store()
     events = client.portal.call(store.list_request_events, request_id)
     return next(e.payload for e in events if e.event_type == "invoke_agent.start")
 
@@ -823,7 +757,7 @@ def test_trace_analysis_returns_the_projection() -> None:
         with _build_test_client(Path(tmp)) as client:
             request_id = _send(client, "s-proj", "hello")
             _collect_terminal_response(client, "companion", request_id)
-            store = client.app.state.runtime_state.pool.get_runtime_store()
+            store = client.app.state.runtime_state.host.get_runtime_store()
             events = client.portal.call(store.list_request_events, request_id)
             trace_id = events[0].trace_id
 
@@ -905,7 +839,7 @@ def test_telemetry_sessions_participant_and_workflow_filters() -> None:
             request_id = _send(client, "s-multi", "hello")
             _collect_terminal_response(client, "companion", request_id)
 
-            store = _runtime_state(client).pool.get_runtime_store()
+            store = _runtime_state(client).host.get_runtime_store()
             asyncio.run(
                 store.append_event(
                     RuntimeEvent(
@@ -1179,20 +1113,20 @@ def test_workflow_routes_list_and_run_registered_workflows() -> None:
             payload = submitted.json()["data"]
             assert payload["workflow_id"] == "changelog"
             assert payload["status"] == "queued"
-            runner_id = _runtime_state(client).pool.runner_id
+            runner_id = _runtime_state(client).host.runner_id
             assert payload["run_id"].startswith(f"mw:{runner_id}:changelog:")
             assert [run.run_id for run in hold.started] == [payload["run_id"]]
 
 
 def test_workflow_only_pool_serves_and_completes_runs() -> None:
-    """A pool with one code-only workflow and no user agents is a valid deploy."""
+    """A host with one code-only workflow and no user agents is a valid deploy."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with patch.dict(
             os.environ,
             {"MASH_DATA_DIR": str(root), "MASH_DATABASE_URL": ""},
         ):
-            pool = (
+            host = (
                 HostBuilder()
                 .workflow(
                     WorkflowSpec(
@@ -1211,7 +1145,7 @@ def test_workflow_only_pool_serves_and_completes_runs() -> None:
                 .build()
             )
             app = create_app(
-                pool,
+                host,
                 config=MashHostConfig(
                     runtime_database_url="postgresql://test/runtime"
                 ),
@@ -1219,7 +1153,7 @@ def test_workflow_only_pool_serves_and_completes_runs() -> None:
             with TestClient(app) as client:
                 listed_agents = client.get("/api/v1/agent")
                 assert listed_agents.status_code == 200
-                # Only the companion, which every pool has for its hosts.
+                # Only the companion, which every host has for its hosts.
                 assert [a["agent_id"] for a in listed_agents.json()["data"]["agents"]] == ["companion"]
 
                 listed = client.get("/api/v1/workflow")
@@ -1350,9 +1284,9 @@ def test_workflow_run_status_endpoint_reads_the_store() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with _build_test_client(root, workflow_enabled=True) as client:
-            pool = _runtime_state(client).pool
-            run_id = f"mw:{pool.runner_id}:changelog:abc"
-            pool.get_workflow_store()._runs[run_id] = WorkflowRunRecord(
+            host = _runtime_state(client).host
+            run_id = f"mw:{host.runner_id}:changelog:abc"
+            host.get_workflow_store()._runs[run_id] = WorkflowRunRecord(
                 run_id=run_id,
                 workflow_id="changelog",
                 status="completed",
@@ -1374,9 +1308,9 @@ def test_workflow_runs_endpoint_lists_store_runs() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with _build_test_client(root, workflow_enabled=True) as client:
-            pool = _runtime_state(client).pool
-            run_id = f"mw:{pool.runner_id}:changelog:abc"
-            pool.get_workflow_store()._runs[run_id] = WorkflowRunRecord(
+            host = _runtime_state(client).host
+            run_id = f"mw:{host.runner_id}:changelog:abc"
+            host.get_workflow_store()._runs[run_id] = WorkflowRunRecord(
                 run_id=run_id,
                 workflow_id="changelog",
                 status="completed",
@@ -1441,10 +1375,10 @@ def test_workflow_runs_endpoint_reports_more_pages() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with _build_test_client(root, workflow_enabled=True) as client:
-            pool = _runtime_state(client).pool
+            host = _runtime_state(client).host
             for index in range(2):
-                run_id = f"mw:{pool.runner_id}:changelog:{index}"
-                pool.get_workflow_store()._runs[run_id] = WorkflowRunRecord(
+                run_id = f"mw:{host.runner_id}:changelog:{index}"
+                host.get_workflow_store()._runs[run_id] = WorkflowRunRecord(
                     run_id=run_id,
                     workflow_id="changelog",
                     status="completed",
@@ -1485,9 +1419,9 @@ def test_workflow_run_events_streams_step_events_from_store() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with _build_test_client(root, workflow_enabled=True) as client:
-            pool = _runtime_state(client).pool
-            run_id = f"mw:{pool.runner_id}:changelog:abc"
-            store = pool.get_workflow_store()
+            host = _runtime_state(client).host
+            run_id = f"mw:{host.runner_id}:changelog:abc"
+            store = host.get_workflow_store()
             store._runs[run_id] = WorkflowRunRecord(
                 run_id=run_id,
                 workflow_id="changelog",
@@ -1537,12 +1471,12 @@ def test_workflow_run_events_respects_api_auth() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         with _build_test_client(root, api_key="secret", workflow_enabled=True) as client:
-            pool = _runtime_state(client).pool
-            run_id = f"mw:{pool.runner_id}:changelog:abc"
+            host = _runtime_state(client).host
+            run_id = f"mw:{host.runner_id}:changelog:abc"
             unauthorized = client.get(f"/api/v1/workflow/changelog/runs/{run_id}/events")
             assert unauthorized.status_code == 401
 
-            pool.get_workflow_store()._runs[run_id] = WorkflowRunRecord(
+            host.get_workflow_store()._runs[run_id] = WorkflowRunRecord(
                 run_id=run_id,
                 workflow_id="changelog",
                 status="completed",
@@ -1592,7 +1526,6 @@ def _send(
     message: str,
     *,
     app_id: str = "app-1",
-    host_id: str = "assistant",
     headers: dict[str, str] | None = None,
     **body: Any,
 ) -> str:
@@ -1601,7 +1534,6 @@ def _send(
         f"/api/v1/sessions/{session_id}/events",
         json={
             "event_id": f"e-{time.monotonic_ns()}",
-            "host_id": host_id,
             "app_id": app_id,
             "policy_id": "p-1",
             "message": message,

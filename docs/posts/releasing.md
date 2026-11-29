@@ -68,9 +68,9 @@ feat!: rename AgentSpec.build_llm to build_provider
 Or with a `BREAKING CHANGE:` footer in the commit body:
 
 ```
-feat(runtime): restructure host composition API
+feat(runtime): make the host the unit of deploy
 
-BREAKING CHANGE: HostBuilder.build() now returns Pool directly.
+BREAKING CHANGE: HostBuilder.build() now returns a Host.
 ```
 
 Either form triggers a minor bump (pre-1.0) and a "Breaking Changes" section

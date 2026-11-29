@@ -95,7 +95,7 @@ class BrowserRelayTests(unittest.TestCase):
         self.browsers = BrowserManager(self.provider, host_secret=SECRET)
         self.sandboxes = SandboxManager(self.sandbox_provider)
         specs = {"billing": _Spec(["https://*.pge.com"]), "writer": _Spec([])}
-        pool = SimpleNamespace(
+        host = SimpleNamespace(
             list_registered_agents=lambda: list(specs),
             get_runtime_store=lambda: self.store,
             get_sandboxes=lambda: self.sandboxes,
@@ -113,7 +113,7 @@ class BrowserRelayTests(unittest.TestCase):
         app.include_router(build_browser_router())
         app.include_router(build_browser_link_router())
         app.include_router(build_browser_api_router(), prefix="/api/v1")
-        app.state.runtime_state = SimpleNamespace(pool=pool, host_secret=SECRET, public_url=PUBLIC)
+        app.state.runtime_state = SimpleNamespace(host=host, host_secret=SECRET, public_url=PUBLIC)
         self.http = TestClient(app)
         self.http.__enter__()
         self._accept("req-1", agent_id="billing")

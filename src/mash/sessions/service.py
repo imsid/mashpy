@@ -1,7 +1,7 @@
 """EventService: the session queues, run by the host.
 
 An event is inserted ``queued``. Dequeue starts a session's oldest queued
-event when the session has none started and its host is defined, and submits
+event when the session has none started, and submits
 it to the host's companion as a request whose id is derived from the session
 and event ids. The companion routes the message: it answers itself, or starts
 one agent's request in the session and ends with ``routed`` naming it. A
@@ -50,7 +50,7 @@ from .models import (
 from .store import EventStore
 
 if TYPE_CHECKING:
-    from mash.runtime.host.host import Pool
+    from mash.runtime.host.host import Host
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,6 @@ class NewEvent:
     """A new event's body, checked by the route."""
 
     event_id: str
-    host_id: str
     app_id: str
     policy_id: str
     message: str
@@ -93,8 +92,8 @@ class NewEvent:
 
 
 class EventService:
-    def __init__(self, pool: "Pool", store: EventStore) -> None:
-        self._pool = pool
+    def __init__(self, host: "Host", store: EventStore) -> None:
+        self._host = host
         self._store = store
         self._watchers: dict[tuple[str, str], asyncio.Task[None]] = {}
         # Each session's change signal, set and replaced when one of its
@@ -133,37 +132,22 @@ class EventService:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    def host_defined(self, host_id: str) -> None:
-        """Dequeue the host's sessions, whose events may have waited for it."""
-        if not self._started:
-            return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        loop.create_task(self._dequeue_host(host_id), name=f"mash-dequeue-{host_id}")
-
-    async def _dequeue_host(self, host_id: str) -> None:
-        for session_id in await self._store.sessions_with_queued(host_id):
-            await self.dequeue(session_id)
-
     # --- events --------------------------------------------------------------
 
     async def post_event(self, session_id: str, new: NewEvent) -> tuple[EventRecord, bool]:
         """Insert a new event, or return the row of a seen one; ``(record, created)``.
 
         A seen ``(session_id, event_id)`` returns its row whatever the body.
-        Raises ``ValueError`` for an unknown host, ``PolicyNotFoundError`` and
-        ``SessionMismatchError``.
+        A new session records this host's id. Raises ``PolicyNotFoundError``
+        and ``SessionMismatchError``.
         """
         existing = await self._store.get_event(session_id, new.event_id)
         if existing is not None:
             return existing, False
-        self._pool.get_host(new.host_id)
         record, created = await self._store.insert_event(
             session_id,
             new.event_id,
-            host_id=new.host_id,
+            host_id=self._host.host_id,
             policy_id=new.policy_id,
             body=new.body(),
         )
@@ -177,19 +161,12 @@ class EventService:
         """Start the session's next event, if it may start, and watch it."""
         lock = self._dequeue_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
-            claimed = await self._store.claim_next(session_id, self._host_is_defined)
+            claimed = await self._store.claim_next(session_id)
             if claimed is None:
                 return
             record, session, policy = claimed
             self._changed(session_id)
             self._watch(record, session=session, policy=policy)
-
-    def _host_is_defined(self, host_id: str) -> bool:
-        try:
-            self._pool.get_host(host_id)
-        except ValueError:
-            return False
-        return True
 
     async def cancel(self, session_id: str, event_id: str) -> EventRecord:
         """Cancel a queued event, or the request of a started one and its children.
@@ -206,7 +183,7 @@ class EventService:
         if record.status != STARTED:
             raise EventTerminalError(f"event '{event_id}' is {record.status}")
         request_id = str(record.request_id)
-        runtime_store = self._pool.get_runtime_store()
+        runtime_store = self._host.get_runtime_store()
         if runtime_store is not None and not await runtime_store.has_request(request_id):
             # Started, but its request not submitted yet: the watcher closes it
             # instead of submitting.
@@ -227,7 +204,7 @@ class EventService:
         record = await self._require(session_id, event_id)
         if not record.request_id:
             raise KeyError(f"interaction '{interaction_id}' not found")
-        runtime_store = self._pool.get_runtime_store()
+        runtime_store = self._host.get_runtime_store()
         for agent_id, request_id in await self._requests(record):
             events = await runtime_store.list_request_events(request_id)
             if any(
@@ -235,7 +212,7 @@ class EventService:
                 and (e.payload or {}).get("interaction_id") == interaction_id
                 for e in events
             ):
-                await self._pool.get_client(agent_id).post_interaction(
+                await self._host.get_client(agent_id).post_interaction(
                     request_id, interaction_id=interaction_id, response=response
                 )
                 return record
@@ -253,7 +230,7 @@ class EventService:
         record = await self._require(session_id, event_id)
         if not record.request_id:
             raise KeyError(interaction_id)
-        runtime_store = self._pool.get_runtime_store()
+        runtime_store = self._host.get_runtime_store()
         for _, request_id in await self._requests(record):
             events = await runtime_store.list_request_events(request_id)
             if interaction_id in pending_interactions(events):
@@ -318,7 +295,7 @@ class EventService:
         return None
 
     async def _open_interactions(self, request_id: str) -> list[dict[str, Any]]:
-        runtime_store = self._pool.get_runtime_store()
+        runtime_store = self._host.get_runtime_store()
         if runtime_store is None:
             return []
         events = await runtime_store.list_request_events(request_id)
@@ -341,7 +318,6 @@ class EventService:
         self,
         *,
         session_id: str | None = None,
-        host_id: str | None = None,
         statuses: set[str] | None = None,
         after_seq: int = 0,
         limit: int = 100,
@@ -357,7 +333,6 @@ class EventService:
         while len(described) < limit:
             page = await self._store.list_events(
                 session_id=session_id,
-                host_id=host_id,
                 statuses=row_statuses,
                 after_seq=cursor,
                 limit=limit,
@@ -428,7 +403,7 @@ class EventService:
         ``offset`` is the seq of the companion's end event: the routed
         request's frames are numbered on from it.
         """
-        runtime_store = self._pool.get_runtime_store()
+        runtime_store = self._host.get_runtime_store()
         if runtime_store is None or not record.request_id:
             return None
         events = await runtime_store.list_request_events(record.request_id)
@@ -478,7 +453,7 @@ class EventService:
             if routed is None:
                 return
         agent_id, request_id, offset = routed
-        async for frame in self._pool.get_client(agent_id).stream_response(
+        async for frame in self._host.get_client(agent_id).stream_response(
             request_id, after=max(0, after - offset)
         ):
             if frame.get("seq") is not None:
@@ -488,7 +463,7 @@ class EventService:
                 return
 
     async def _has_request(self, record: EventRecord) -> bool:
-        runtime_store = self._pool.get_runtime_store()
+        runtime_store = self._host.get_runtime_store()
         return bool(
             record.request_id
             and runtime_store is not None
@@ -501,12 +476,12 @@ class EventService:
         """Cancel the event's request and its running children."""
         from mash.agents.companion import COMPANION_AGENT_ID
 
-        await self._pool.cancel_with_children(COMPANION_AGENT_ID, request_id)
+        await self._host.cancel_with_children(COMPANION_AGENT_ID, request_id)
 
     def _companion(self) -> Any:
         from mash.agents.companion import COMPANION_AGENT_ID
 
-        return self._pool.get_client(COMPANION_AGENT_ID)
+        return self._host.get_client(COMPANION_AGENT_ID)
 
     def _changed(self, session_id: str) -> None:
         signal = self._changes.pop(session_id, None)
@@ -547,7 +522,7 @@ class EventService:
         delay = _RETRY_BASE_SECONDS
         while True:
             try:
-                runtime_store = self._pool.get_runtime_store()
+                runtime_store = self._host.get_runtime_store()
                 if not await runtime_store.has_request(request_id):
                     if key in self._cancelling:
                         self._cancelling.discard(key)
@@ -629,8 +604,7 @@ class EventService:
             if session is None:
                 raise AgentClientError(f"session '{record.session_id}' not found")
         body = record.body
-        await self._pool.submit_host_request(
-            session.host_id,
+        await self._host.submit_request(
             message=str(body.get("message") or ""),
             session_id=record.session_id,
             app_id=record.app_id,

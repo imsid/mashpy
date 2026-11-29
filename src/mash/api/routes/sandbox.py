@@ -79,14 +79,14 @@ async def _caller(request: Request, request_id: object) -> _Caller | JSONRespons
     if not state.host_secret:
         return h2a_error(503, "SANDBOX_UNAVAILABLE", "host secret is not configured")
     caller = agent_for_token(
-        state.host_secret, bearer_token(request), state.pool.list_registered_agents()
+        state.host_secret, bearer_token(request), state.host.list_registered_agents()
     )
     if caller is None:
         return h2a_error(401, "UNAUTHORIZED", "Missing or invalid agent token")
     if not isinstance(request_id, str) or not request_id.strip():
         return h2a_error(400, "INVALID_REQUEST", "request_id is required")
-    store = state.pool.get_runtime_store()
-    if state.pool.get_sandboxes() is None or store is None:
+    store = state.host.get_runtime_store()
+    if state.host.get_sandboxes() is None or store is None:
         return h2a_error(503, "SANDBOX_UNAVAILABLE", "this host has no sandboxes")
     identity = await store.get_request_identity(request_id)
     if identity is None:
@@ -156,7 +156,7 @@ def build_sandbox_router() -> APIRouter:
 
         state = caller.state
         try:
-            result = await state.pool.get_sandboxes().exec(
+            result = await state.host.get_sandboxes().exec(
                 caller.policy_id,
                 agent_id=caller.agent_id,
                 command=command,
@@ -181,7 +181,7 @@ def build_sandbox_router() -> APIRouter:
             return h2a_error(
                 400, "INVALID_REQUEST", "path must be relative and stay in the agent's folder"
             )
-        sandboxes = caller.state.pool.get_sandboxes()
+        sandboxes = caller.state.host.get_sandboxes()
         try:
             if request.method == "PUT":
                 response = await sandboxes.write_file(
@@ -210,7 +210,7 @@ def build_link_router() -> APIRouter:
 
     def _policy(request: Request, token: str) -> str | Response:
         state = state_from_request(request)
-        sandboxes = state.pool.get_sandboxes()
+        sandboxes = state.host.get_sandboxes()
         if not state.host_secret or sandboxes is None:
             return _link_error(404, "this host has no sandboxes")
         policy_id = policy_for_link_token(state.host_secret, token)
@@ -229,7 +229,7 @@ def build_link_router() -> APIRouter:
         if resolved is None:
             return _link_error(404, "no such file")
         try:
-            streamed = await state_from_request(request).pool.get_sandboxes().stream_file(
+            streamed = await state_from_request(request).host.get_sandboxes().stream_file(
                 policy_id, agent_id=agent_id, path=resolved
             )
         except UnsafePathError:
@@ -266,7 +266,7 @@ def build_link_router() -> APIRouter:
         }
         has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
         try:
-            streamed = await state_from_request(request).pool.get_sandboxes().stream_proxy(
+            streamed = await state_from_request(request).host.get_sandboxes().stream_proxy(
                 policy_id,
                 port=port,
                 method=request.method,

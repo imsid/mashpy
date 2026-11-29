@@ -10,7 +10,7 @@ DEFAULT_PROFILE_MAX_CHARS = 4000
 
 @dataclass(frozen=True)
 class CortexSettings:
-    """What ``HostBuilder.enable_cortex()`` turns on for a pool."""
+    """What ``HostBuilder.enable_cortex()`` turns on for a host."""
 
     profile_max_chars: int = DEFAULT_PROFILE_MAX_CHARS
 

@@ -50,7 +50,7 @@ from .store import (
 )
 
 if TYPE_CHECKING:
-    from mash.runtime.host.host import Pool
+    from mash.runtime.host.host import Host
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +63,7 @@ MAX_RECOVERIES = 10
 class WorkflowExecutionContext:
     """Inputs the engine needs to execute one workflow run."""
 
-    pool: "Pool"
+    host: "Host"
     workflow: WorkflowSpec
     run_id: str
     workflow_input: dict[str, Any]
@@ -73,10 +73,10 @@ class WorkflowExecutionContext:
     policy: dict[str, Any] | None = None
 
 
-def _store(pool: "Pool") -> WorkflowStore:
-    store = getattr(pool, "get_workflow_store", lambda: None)()
+def _store(host: "Host") -> WorkflowStore:
+    store = getattr(host, "get_workflow_store", lambda: None)()
     if store is None:
-        raise RuntimeError("workflow store is not available on this pool")
+        raise RuntimeError("workflow store is not available on this host")
     return store
 
 
@@ -188,7 +188,7 @@ async def _run_code_step(
         app_id=ctx.app_id,
         policy_id=ctx.policy_id,
         policy=dict(ctx.policy) if ctx.policy is not None else None,
-        browsers=getattr(ctx.pool, "get_browsers", lambda: None)(),
+        browsers=getattr(ctx.host, "get_browsers", lambda: None)(),
     )
 
     if inspect.iscoroutinefunction(step.run):
@@ -276,7 +276,7 @@ class ForwardPipelineStrategy:
     """The one shape every workflow runs: a linear forward pipeline."""
 
     async def run(self, ctx: WorkflowExecutionContext) -> dict[str, Any]:
-        store = _store(ctx.pool)
+        store = _store(ctx.host)
         workflow = ctx.workflow
         run_id = ctx.run_id
         wf_id = workflow.workflow_id
@@ -312,7 +312,7 @@ class ForwardPipelineStrategy:
                 input_snapshot = _coerce_input(step, merged)
                 if step.kind == "agent":
                     agent_request_id = await post_inline_agent_request(
-                        ctx.pool,
+                        ctx.host,
                         agent_id=step.agent_id,  # type: ignore[attr-defined]
                         message=_agent_step_message(
                             step,
@@ -349,7 +349,7 @@ class ForwardPipelineStrategy:
                 else:
                     payload = await _with_timeout(
                         collect_terminal_payload(
-                            ctx.pool, step.agent_id, agent_request_id  # type: ignore[attr-defined,arg-type]
+                            ctx.host, step.agent_id, agent_request_id  # type: ignore[attr-defined,arg-type]
                         ),
                         step.timeout_s,
                         step.step_id,
@@ -403,10 +403,10 @@ FORWARD_PIPELINE_STRATEGY = ForwardPipelineStrategy()
 
 
 class WorkflowRunner:
-    """Runs a pool's workflow runs as tasks on the host."""
+    """Runs a host's workflow runs as tasks on the host."""
 
-    def __init__(self, pool: "Pool", *, runner_id: str) -> None:
-        self._pool = pool
+    def __init__(self, host: "Host", *, runner_id: str) -> None:
+        self._host = host
         self._runner_id = runner_id
         self._slots = asyncio.Semaphore(MAX_CONCURRENT_RUNS)
         self._tasks: dict[str, asyncio.Task[None]] = {}
@@ -418,9 +418,9 @@ class WorkflowRunner:
         """Run ``run``, whose row is ``queued`` or ``running``, unless it already runs."""
         if run.run_id in self._tasks:
             return
-        workflow = self._pool.get_workflow_registry().get(run.workflow_id)
+        workflow = self._host.get_workflow_registry().get(run.workflow_id)
         ctx = WorkflowExecutionContext(
-            pool=self._pool,
+            host=self._host,
             workflow=workflow,
             run_id=run.run_id,
             workflow_input=dict(run.workflow_input or {}),
@@ -435,8 +435,8 @@ class WorkflowRunner:
 
     async def recover(self) -> None:
         """Continue this runner's queued and running runs."""
-        store = _store(self._pool)
-        registry = self._pool.get_workflow_registry()
+        store = _store(self._host)
+        registry = self._host.get_workflow_registry()
         for run in await store.list_unfinished_runs(runner_run_id_prefix(self._runner_id)):
             if run.run_id in self._tasks:
                 continue

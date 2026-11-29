@@ -31,7 +31,7 @@ from mash.agents.masher.workflows import (
 from mash.core.agent import Agent
 from mash.core.llm import LLMProvider, OSSCompatibleProvider
 from mash.core.llm.types import LLMRequest, LLMResponse
-from mash.runtime import AgentMetadata, AgentSpec, Host, HostBuilder
+from mash.runtime import AgentMetadata, AgentSpec, HostBuilder
 from mash.runtime.structured_output import serialize_structured_output
 from mash.testing.runtime_fixtures import build_spec, metadata
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowSpec
@@ -173,9 +173,10 @@ class _FakeEvalService:
         return _FakeEval()
 
 
-class _FakePool:
+class _FakeHost:
+    host_id = "guide"
+
     def __init__(self) -> None:
-        self._host = Host(host_id="guide", agents=("pilot", "helper"))
         self._metadata = {
             "pilot": AgentMetadata(
                 display_name="Pilot",
@@ -191,10 +192,8 @@ class _FakePool:
             ),
         }
 
-    def get_host(self, host_id: str) -> Host:
-        if host_id != self._host.host_id:
-            raise ValueError(f"host '{host_id}' is not defined")
-        return self._host
+    def member_agent_ids(self) -> list[str]:
+        return ["pilot", "helper"]
 
     def get_agent_metadata(self, agent_id: str):
         return self._metadata.get(agent_id)
@@ -225,7 +224,7 @@ class GenSyntheticEvalsPipelineTests(unittest.TestCase):
     def _workflow(self) -> tuple[WorkflowSpec, MasherRuntimeContext, _FakeEvalService]:
         spec = EvalAgentSpec()
         service = _FakeEvalService()
-        spec.runtime_context.bind_pool(_FakePool())
+        spec.runtime_context.bind_host(_FakeHost())
         spec.runtime_context.bind_eval_service(cast("EvalService", service))
         return build_gen_synthetic_evals_workflow(spec), spec.runtime_context, service
 
@@ -278,7 +277,7 @@ class GenSyntheticEvalsPipelineTests(unittest.TestCase):
                 workflow, _, _ = self._workflow()
                 profile_step = workflow.steps[0]
                 assert isinstance(profile_step, CodeStep)
-                inp = profile_step.input.model_validate({"host_id": "guide"})
+                inp = profile_step.input.model_validate({})
                 ctx = StepContext(
                     run_id="run-1", step_id="profile-host", workflow_input={}
                 )
@@ -301,7 +300,6 @@ class GenSyntheticEvalsPipelineTests(unittest.TestCase):
                 assert isinstance(persist_step, CodeStep)
                 inp = persist_step.input.model_validate(
                     {
-                        "host_id": "guide",
                         "row_count": 5,
                         "dataset_rows": _gen_rows(5),
                         "rubric": _GEN_RUBRIC,
@@ -317,6 +315,8 @@ class GenSyntheticEvalsPipelineTests(unittest.TestCase):
                 self.assertEqual(result.row_count, 5)
                 persisted = service.persisted_kwargs
                 assert persisted is not None
+                # The eval is recorded under the host that generated it.
+                self.assertEqual(persisted["host_id"], "guide")
                 self.assertEqual(len(persisted["dataset_rows"]), 5)
                 self.assertEqual(persisted["rubric"]["criteria"][0]["weight"], 1.0)
 
@@ -328,7 +328,6 @@ class GenSyntheticEvalsPipelineTests(unittest.TestCase):
                 assert isinstance(persist_step, CodeStep)
                 inp = persist_step.input.model_validate(
                     {
-                        "host_id": "guide",
                         "row_count": 5,
                         "dataset_rows": _gen_rows(4),
                         "rubric": _GEN_RUBRIC,
@@ -443,7 +442,7 @@ class MasherBuilderTests(unittest.TestCase):
                 finally:
                     asyncio.run(host.close())
 
-    def test_builder_attaches_masher_workflows_to_hosts(self) -> None:
+    def test_the_eval_workflows_join_the_apps_as_members(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(
                 os.environ,
@@ -461,53 +460,46 @@ class MasherBuilderTests(unittest.TestCase):
                         )
                     ],
                 )
-                pool = (
+                host = (
                     HostBuilder()
                     .enable_evals()
                     .agent(self._primary_spec(), metadata=metadata())
                     .workflow(explicit)
-                    .host(
-                        Host(
-                            host_id="main",
-                            agents=("primary",),
-                            workflows=("custom-chain",),
-                        )
-                    )
                     .build()
                 )
                 try:
-                    attached = pool.get_host("main").workflows
-                    # Explicit attachments come first and are preserved.
-                    self.assertEqual(attached[0], "custom-chain")
+                    members = host.member_workflow_ids()
                     for workflow_id in (
+                        "custom-chain",
                         MASHER_GEN_SYNTHETIC_EVALS_WORKFLOW_ID,
                         MASHER_RUN_EXPERIMENT_WORKFLOW_ID,
                     ):
-                        self.assertIn(workflow_id, attached)
-                    self.assertEqual(len(attached), len(set(attached)))
+                        self.assertIn(workflow_id, members)
+                    self.assertEqual(len(members), len(set(members)))
+                    # The eval agents are registered but never routed to.
+                    self.assertEqual(host.member_agent_ids(), ["primary"])
                 finally:
-                    asyncio.run(pool.close())
+                    asyncio.run(host.close())
 
-    def test_builder_keyless_attaches_all_workflows_to_hosts(self) -> None:
+    def test_builder_keyless_makes_the_eval_workflows_members(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp}, clear=True):
-                pool = (
+                host = (
                     HostBuilder()
                     .enable_evals()
                     .agent(self._primary_spec(), metadata=metadata())
-                    .host(Host(host_id="main", agents=("primary",)))
                     .build()
                 )
                 try:
                     self.assertEqual(
-                        set(pool.get_host("main").workflows),
+                        set(host.member_workflow_ids()),
                         {
                             MASHER_GEN_SYNTHETIC_EVALS_WORKFLOW_ID,
                             MASHER_RUN_EXPERIMENT_WORKFLOW_ID,
                         },
                     )
                 finally:
-                    asyncio.run(pool.close())
+                    asyncio.run(host.close())
 
 
 class _NoopModel(BaseModel):

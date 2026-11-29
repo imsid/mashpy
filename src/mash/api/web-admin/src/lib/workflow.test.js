@@ -86,7 +86,7 @@ test('workflow event URLs encode definition and run ids', () => {
 
 test('agent usage includes host membership and workflow step dependencies', () => {
   const usage = buildAgentUsage(
-    [{ host_id: 'main', agents: ['research'] }],
+    { host_id: 'boot-1', agents: [{ agent_id: 'research' }], workflows: [] },
     [{
       workflow_id: 'gen-synthetic-evals',
       steps: [{ step_id: 'generate', kind: 'agent', agent_id: 'eval-agent' }],
@@ -96,10 +96,10 @@ test('agent usage includes host membership and workflow step dependencies', () =
     }],
   );
   assert.deepEqual(usage.get('research'), [
-    { type: 'host', id: 'main', role: 'agent' },
+    { type: 'host', id: 'companion', role: 'routes here' },
   ]);
   assert.deepEqual(usage.get('companion'), [
-    { type: 'host', id: 'main', role: 'router' },
+    { type: 'host', id: 'host', role: 'router' },
   ]);
   assert.deepEqual(usage.get('eval-agent'), [
     { type: 'workflow', id: 'gen-synthetic-evals', role: 'generate' },

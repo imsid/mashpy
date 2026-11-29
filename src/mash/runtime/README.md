@@ -22,9 +22,8 @@ Import the public API from `mash.runtime`:
 - `AgentSpec`: build contract for one agent
 - `AgentRuntime`: per-agent execution core
 - `AgentServer`: per-agent HTTP/SSE adapter; `token=` requires a bearer token on every route but `/health`
-- `Pool`: deployed pool of agents and workflows
-- `Host`: immutable composition over the pool (agents + workflows); every request to a host starts on the built-in `companion`, which routes it to one of them
-- `HostBuilder`: pool construction API
+- `Host`: the deployed agents and workflows, and the unit of deploy; every event starts on the built-in `companion`, which routes it to one of the host's members
+- `HostBuilder`: host construction API
 - `AgentClient`: client for one addressable runtime
 - `AgentMetadata`: agent self-description supplied at registration
 
@@ -32,7 +31,7 @@ Everything else under `src/mash/runtime` is internal implementation detail unles
 
 Workflow task `AgentSpec` objects passed through `HostBuilder.workflow(...)` are
 registered as workflow-only runtimes. They can be targeted by `mash.workflows`
-tasks but are hidden from public agent listings and from hosts.
+tasks but are hidden from public agent listings and never routed to.
 
 Related READMEs:
 
@@ -81,7 +80,7 @@ events:
 sequenceDiagram
     participant User
     participant API as mash.api
-    participant Pool
+    participant Host
     participant Client as AgentClient
     participant Server as AgentServer
     participant Runtime as AgentRuntime
@@ -91,8 +90,8 @@ sequenceDiagram
     participant Memory as Memory Store
 
     User->>API: POST /api/v1/sessions/{session_id}/events
-    API->>Pool: EventService dequeues, get_client("companion")
-    Pool-->>API: AgentClient
+    API->>Host: EventService dequeues, get_client("companion")
+    Host-->>API: AgentClient
     API->>Client: post_request(...) / stream(...)
     Client->>Server: HTTP request + SSE stream
     Server->>Runtime: submit_request(...) / stream_request_events(...)
@@ -213,7 +212,7 @@ This is the execution and durability boundary. It does not replace the runtime e
 
 Direct runtime usage is explicit:
 
-- hosted paths (`AgentServer`, `Pool`) call `open()` during startup
+- hosted paths (`AgentServer`, `Host`) call `open()` during startup
 - direct callers should `await runtime.open()` before submitting or streaming requests
 
 ## Stores
@@ -266,7 +265,7 @@ lifecycle.
   shuts down. Each agent process holds its own Postgres connections, at most
   `MASH_DB_POOL_MAX_SIZE` (default 10) in one pool its stores share.
 
-- **`Pool`** (on the host) opens one shared `PostgresRuntimeStore`, one shared
+- **`Host`** (in the host process) opens one shared `PostgresRuntimeStore`, one shared
   `PostgresStore` and one `WorkflowStore` for the host's own reads: traces,
   telemetry, sessions, feedback, and workflow runs. It also opens the
   `PolicyStore` and the `EventStore` (`mash.policies`, `mash.sessions`) for
@@ -334,8 +333,8 @@ lifecycle.
   - `AgentClient`: the H2A HTTP client for request submission, event streaming, interaction delivery, and control operations; `AgentUnavailableError` when the agent's server can't be reached. Event streams use an httpx client of their own with no connection cap and no read timeout; the other calls share a second client capped at 50 connections, so open streams never hold up a submit, a cancel or an answer
 
 - [`agent_process.py`](./agent_process.py)
-  - `build_agent_server(pool, agent_id, token=, host_api_url=, sandbox_tools=)`: the `AgentServer` behind `mash agent serve`; with `sandbox_tools` (the host sets `MASH_SANDBOX_ENABLED=1` when it has sandboxes) every turn agent gets `run_code` and `edit_file`, plus `sandbox_put` and `sandbox_get` when the spec's `sandbox_file_roots()` names folders (`mash.tools.sandbox`), and a spec with its own tool of one of those names fails to start. With `browser_tools` (the host sets `MASH_BROWSER_ENABLED=1` when it has browsers) an agent whose spec lists `browser_sites()` also gets the browser tools (`mash.tools.browser`), and the engine turns its `browser_handoff` calls into `browser` interactions; the app mints a live-view link for one on the event. The request's policy snapshot narrows both sets: `"sandbox": false` drops the sandbox tools with `browser_save` and `browser_upload`, and `browser_sites` is intersected with the spec's. When the pool enables Cortex the runtime gets a `CortexReader` (`runtime.enable_cortex`): each request gets its app's profile block in `context.load` and `search_cortex`
-  - `HostRelay`: the runtime's host access in an agent process; the companion's clients for the host's agents, and its workflow client, point at the host's `/h2a` relay, and `get_workflow` reads a workflow's spec from the imported pool
+  - `build_agent_server(host, agent_id, token=, host_api_url=, sandbox_tools=)`: the `AgentServer` behind `mash agent serve`; with `sandbox_tools` (the host sets `MASH_SANDBOX_ENABLED=1` when it has sandboxes) every turn agent gets `run_code` and `edit_file`, plus `sandbox_put` and `sandbox_get` when the spec's `sandbox_file_roots()` names folders (`mash.tools.sandbox`), and a spec with its own tool of one of those names fails to start. With `browser_tools` (the host sets `MASH_BROWSER_ENABLED=1` when it has browsers) an agent whose spec lists `browser_sites()` also gets the browser tools (`mash.tools.browser`), and the engine turns its `browser_handoff` calls into `browser` interactions; the app mints a live-view link for one on the event. The request's policy snapshot narrows both sets: `"sandbox": false` drops the sandbox tools with `browser_save` and `browser_upload`, and `browser_sites` is intersected with the spec's. When the host enables Cortex the runtime gets a `CortexReader` (`runtime.enable_cortex`): each request gets its app's profile block in `context.load` and `search_cortex`
+  - `HostRelay`: the runtime's host access in an agent process; the companion's clients for the host's agents, and its workflow client, point at the host's `/h2a` relay, `members()` reads the host's member agents and workflows, and `get_workflow` reads a workflow's spec, both from the host the process built
   - `stop_with_parent()`: an agent process shuts down when the host whose pid is in `MASH_PARENT_PID` exits
 
 - [`sessions.py`](./sessions.py)
@@ -393,17 +392,18 @@ lifecycle.
 ### `host/`
 
 - `host/host.py`
-  - `Pool`
-  - agent registrations, one `AgentClient` per enabled agent (from the configured `AgentProvider` at `start()`), the host (composition) registry, and the `SandboxManager` when the host has sandboxes. The pool runs no agent runtimes
-  - `enable_agent` / `disable_agent`: start or stop one agent's process on a running pool. Disable raises `AgentInUseError` while a host or workflow names the agent; `get_client` raises `AgentDisabledError` for a disabled one. The enabled set is in memory
-  - the `EventService` (`mash.sessions.service`), started by `start_events()` once workflow recovery has run. It takes new events, dequeues each session's oldest queued event onto the companion with `submit_host_request(..., request_id=, policy=)`, and keeps one watcher per started event that follows the companion's request, then the request it routed to, and copies the outcome onto the event. On start it watches every started event and dequeues every session with queued events; `define_host` dequeues the sessions waiting on that host
+  - `Host`
+  - `host_id`: from `MASH_HOST_ID` in an agent process, else new per build. `start()` records it process-wide (`mash.logging.set_host_id`), and every runtime event, session row, feedback record and eval written there carries it. Nothing looks a session up by it
+  - agent registrations (each a member or not), member workflows, one `AgentClient` per agent (from the configured `AgentProvider` at `start()`), and the `SandboxManager` when the host has sandboxes. The host runs no agent runtimes
+  - `members()`, `member_agent_ids()`, `member_workflow_ids()`, `describe()`: what the companion routes among
+  - the `EventService` (`mash.sessions.service`), started by `start_events()` once workflow recovery has run. It takes new events, dequeues each session's oldest queued event onto the companion with `submit_request(..., request_id=, policy=)`, and keeps one watcher per started event that follows the companion's request, then the request it routed to, and copies the outcome onto the event. On start it watches every started event and dequeues every session with queued events
   - `cancel_with_children(agent_id, request_id)`: cancels a request and its running children: the request the companion routed to
 
 - `host/builder.py`
   - `HostBuilder`
 
 - `host/types.py`
-  - pool registration records, the `Host` composition type, and bootstrap session ids
+  - agent registration records, `MASH_HOST_ID`, and bootstrap session ids
 
 - `host/directory.py`
   - `AgentMetadata` and the `HostAccess` protocol
@@ -525,7 +525,6 @@ curl -X POST http://127.0.0.1:8000/api/v1/sessions/s1/events \
   -H "Content-Type: application/json" \
   -d '{
     "event_id": "e-1",
-    "host_id": "assistant",
     "app_id": "my-app",
     "policy_id": "dev",
     "message": "summarize recent commits",
@@ -686,7 +685,7 @@ There are three layers of failure handling, each covering a different scenario:
 
 **Budget exhaustion is a failure, not a completion.** An agent that spends its whole `max_steps` budget without finishing raises `MaxStepsExhaustedError`, so the request fails before turn persistence, structured-output finalization, or `REQUEST_COMPLETED`. This keeps an unfinished turn from being finalized into a schema-valid but empty business result that a workflow would thread into its next step.
 
-**Process crash recovery** covers the case where an agent process dies mid-step (killed, OOM, hardware failure). No exception handler runs, so no `REQUEST_FAILED` is emitted, and the request stays `running` in `runtime_request`. The host restarts the process, and on startup its engine reads the agent's `running` requests and continues each from its events; work with no end event runs again. Only the agent's own process continues its requests, since recovery selects by `agent_id`. A host restart restarts every agent the same way, and a disabled agent's running requests continue when it is enabled. This is one query at startup; an idle process makes no others. Recovered requests take running slots like new ones, so at most `MASH_AGENT_MAX_RUNNING` continue at once.
+**Process crash recovery** covers the case where an agent process dies mid-step (killed, OOM, hardware failure). No exception handler runs, so no `REQUEST_FAILED` is emitted, and the request stays `running` in `runtime_request`. The host restarts the process, and on startup its engine reads the agent's `running` requests and continues each from its events; work with no end event runs again. Only the agent's own process continues its requests, since recovery selects by `agent_id`. A host restart restarts every agent the same way. This is one query at startup; an idle process makes no others. Recovered requests take running slots like new ones, so at most `MASH_AGENT_MAX_RUNNING` continue at once.
 
 ### Request Status and Cancel
 
@@ -696,7 +695,7 @@ There are three layers of failure handling, each covering a different scenario:
 
 - `cancel_request(request_id)` acks a pending interaction as cancelled, emits `REQUEST_CANCELLED`, and stops the loop at the next step boundary; the step in flight finishes and appends its events. A new request on the same session starts only once that step is done, so the two never run in one session at once. Idempotent on a request that is already terminal.
 
-On the host, `GET /api/v1/agent/{agent_id}/request/{request_id}/status` and `GET /api/v1/agent/{agent_id}/trace/{trace_id}/status` read a request's status. Cancelling goes through the event (`POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`): `Pool.cancel_with_children` cancels the companion's request and its running children, the routed request among them, each through its own agent, skipping a child whose agent is disabled. `GET /api/v1/agent/{agent_id}/sessions/{session_id}/requests` lists a session's requests newest first, filtered by `status` and `started_by`.
+On the host, `GET /api/v1/agent/{agent_id}/request/{request_id}/status` and `GET /api/v1/agent/{agent_id}/trace/{trace_id}/status` read a request's status. Cancelling goes through the event (`POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`): `Host.cancel_with_children` cancels the companion's request and its running children, the routed request among them, each through its own agent, skipping a child that fails to cancel. `GET /api/v1/agent/{agent_id}/sessions/{session_id}/requests` lists a session's requests newest first, filtered by `status` and `started_by`.
 
 ## Important Interfaces
 
@@ -734,8 +733,9 @@ These rules should keep the package understandable over time.
 
 - `AgentRuntime` is the per-agent execution core.
 - `AgentServer` is the per-agent transport wrapper.
-- `Pool` is agent lifecycle; `Host` values are composition. Roles are
-  per-request (from the host snapshot), never runtime state.
+- `Host` is agent lifecycle and the member list. Each process builds the
+  same host from code, so the companion's process and the host agree on the
+  members without passing them on the request.
 - `RuntimeStore` is the append-only runtime event log boundary.
 - `RequestEngine` is the workflow durability boundary.
 - `memory_store` and `runtime_store` stay separate.
@@ -759,7 +759,7 @@ If you are making a change, ask first which boundary you are changing:
 - **HTTP/SSE contract?**
   - start with `server.py` or `client.py`
 
-- **Multi-agent composition?**
+- **Hosts and routing members?**
   - start with `host/`
 
 That separation is the point of this package layout.
@@ -775,6 +775,6 @@ are unchanged. No interpreter lifecycle is involved.
 `RuntimeStore.list_thought_traces(agent_id=None, limit=50, trace_id=None)` reads the latest
 thought-bearing traces and all their nonempty summaries from one SQL snapshot.
 Agent/trace filtering and nonempty-string qualification precede the trace limit.
-Admin displays these words in full. The pool uses its existing shared event
+Admin displays these words in full. The host uses its existing shared event
 store; there is no separate Mushy service/store. Migration 003 adds only the query index;
 Thoughts needs no new tables. See [Mushy](../mushy/README.md).

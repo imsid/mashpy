@@ -154,14 +154,14 @@ def _build_collect(context: CortexRuntimeContext):
         app_id = ctx.app_id
         if app_id is None:
             raise RuntimeError("cortex-build builds the run's app; the run has none")
-        pool = context.require_pool()
+        host = context.require_host()
         snapshot = await context.require_store().load(app_id)
-        # cortex-agent keeps the default store, so this is the pool's shared
+        # cortex-agent keeps the default store, so this is the host's shared
         # memory store, which holds every such agent's turns.
-        memory_store = pool.get_memory_store(CORTEX_AGENT_ID)
-        runtime_store = pool.get_runtime_store()
+        memory_store = host.get_memory_store(CORTEX_AGENT_ID)
+        runtime_store = host.get_runtime_store()
         if memory_store is None or runtime_store is None:
-            raise RuntimeError("cortex-build requires the pool's shared stores")
+            raise RuntimeError("cortex-build requires the host's shared stores")
         turns = await memory_store.list_app_turns(
             app_id, after=snapshot.built_through, limit=inp.limit
         )
@@ -219,7 +219,7 @@ def _build_curate(context: CortexRuntimeContext):
             return CortexCuration(
                 **passthrough, curated=False, profile=inp.profile, upserts=[], deletes=[]
             )
-        pool = context.require_pool()
+        host = context.require_host()
         message = json.dumps(
             {
                 "profile_max_chars": context.settings.profile_max_chars,
@@ -232,7 +232,7 @@ def _build_curate(context: CortexRuntimeContext):
         # The request id is fixed by run, step and attempt, so this step
         # running again after a crash reattaches to the same curator request.
         request_id = await post_inline_agent_request(
-            pool,
+            host,
             agent_id=CORTEX_AGENT_ID,
             message=message,
             structured_output=serialize_structured_output(CuratorOutput),
@@ -245,7 +245,7 @@ def _build_curate(context: CortexRuntimeContext):
             policy=ctx.policy,
             attempt=ctx.attempt,
         )
-        payload = await collect_terminal_payload(pool, CORTEX_AGENT_ID, request_id)
+        payload = await collect_terminal_payload(host, CORTEX_AGENT_ID, request_id)
         structured = (payload.get("response") or {}).get("structured_output")
         if not isinstance(structured, dict):
             raise RuntimeError("cortex-agent completed without structured output")

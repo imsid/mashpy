@@ -35,7 +35,6 @@ class AgentClientSubmitTests(unittest.IsolatedAsyncioTestCase):
             session_id="s-1",
             request_id="run_9-summarize",
             context="release notes",
-            host={"host_id": "assistant", "primary": "agent-a", "subagents": []},
             parent=parent,
             **TEST_IDENTITY,
         )

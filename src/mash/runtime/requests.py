@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any, Optional
 from pydantic import ValidationError
 
 from ..logging.trace_context import (
-    bound_host_id,
     bound_workflow_ids,
     get_host_id,
     get_workflow_id,
@@ -173,7 +172,6 @@ async def submit_request(
     policy_id: str,
     policy: dict[str, Any],
     structured_output: Any = None,
-    host_snapshot: dict[str, Any] | None = None,
     context: str | None = None,
     metadata: dict[str, Any] | None = None,
     request_id: str | None = None,
@@ -206,8 +204,6 @@ async def submit_request(
         request_metadata["event_session_id"] = session_id
     if normalized_structured_output is not None:
         request_metadata["structured_output_request"] = normalized_structured_output
-    if host_snapshot is not None:
-        request_metadata["host"] = dict(host_snapshot)
     if context is not None and str(context).strip():
         request_metadata["context"] = str(context)
     if metadata:
@@ -263,7 +259,7 @@ async def _submit_request(
         workflow_scope = bound_workflow_ids(
             metadata_view["workflow_id"], metadata_view.get("workflow_run_id")
         )
-    with bound_host_id(host_id_from_request_metadata(request_metadata)), workflow_scope:
+    with workflow_scope:
         return await _submit_request_inner(
             self,
             message=message,
@@ -273,16 +269,6 @@ async def _submit_request(
             traceparent=traceparent,
             tracestate=tracestate,
         )
-
-
-def host_id_from_request_metadata(
-    request_metadata: Optional[dict[str, Any]],
-) -> Optional[str]:
-    host = dict(request_metadata or {}).get("host")
-    if not isinstance(host, dict):
-        return None
-    host_id = str(host.get("host_id") or "").strip()
-    return host_id or None
 
 
 
@@ -359,7 +345,7 @@ async def _submit_request_inner(
     if isinstance(parent, dict) and parent.get("kind") == "conversation":
         started_by = str(parent.get("started_by") or parent.get("agent_id"))
         parent_request_id = parent.get("parent_request_id") or parent.get("request_id")
-    host_id = host_id_from_request_metadata(request_metadata)
+    host_id = get_host_id()
     attributes: dict[str, Any] = {
         semconv.GEN_AI_OPERATION_NAME: semconv.OP_INVOKE_AGENT,
         semconv.GEN_AI_AGENT_ID: self.agent_id,

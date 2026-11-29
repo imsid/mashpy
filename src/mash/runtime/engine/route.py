@@ -86,11 +86,12 @@ class Router:
         self.run = run
         self.runtime = run.runtime
         self.metadata = run.request_metadata
-        host = self.metadata.get("host") or {}
-        self.host = dict(host) if isinstance(host, dict) else {}
-        self.agent_ids = [str(a) for a in self.host.get("agents") or []]
-        self.workflow_ids = [str(w) for w in self.host.get("workflows") or []]
         self.access = self.runtime.get_host_access()
+        # The host's members, from the host this process built: the
+        # companion routes among every agent and workflow the app added.
+        members = self.access.members() if self.access is not None else {}
+        self.agent_ids = [str(a) for a in members.get("agents") or []]
+        self.workflow_ids = [str(w) for w in members.get("workflows") or []]
         self.companion_id = COMPANION_AGENT_ID
         self.events: list[RuntimeEvent] = []
 
@@ -240,7 +241,7 @@ class Router:
 
         run = self.run
         if self.access is None or not self.agent_ids:
-            raise RuntimeError("the companion routes only host requests, to the host's agents")
+            raise RuntimeError("the companion routes only to the host's agents, and it has none")
         self.events = await self.runtime.runtime_store.list_request_events(run.request_id)
         entries = await self._load_board()
         board = render_board(entries)
@@ -309,7 +310,6 @@ class Router:
                 metadata=metadata.get("metadata") or None,
                 request_id=request_id,
                 context=metadata.get("context"),
-                host=self.host,
                 parent=parent,
             )
         )
