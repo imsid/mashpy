@@ -29,8 +29,6 @@ def _client():
             .agent(build_spec(agent_id="research"), metadata=metadata())
             .build()
         )
-        # Not a member, so it can be disabled.
-        host.register_agent(build_spec(agent_id="solo"), metadata=metadata())
         app = create_app(
             host, config=MashHostConfig(runtime_database_url="postgresql://test/runtime")
         )
@@ -101,17 +99,3 @@ def test_cancelling_a_parent_cancels_its_running_children() -> None:
             "child-done": "completed",
             "stranger": "running",
         }
-
-
-def test_a_child_on_a_disabled_agent_is_skipped() -> None:
-    with _client() as client:
-        _accept(client, "parent", "primary")
-        _accept(client, "child-solo", "solo", parent="parent")
-        _accept(client, "child-a", "research", parent="parent")
-        assert client.post("/api/v1/agent/solo/disable").status_code == 200
-
-        _cancel(client, "primary", "parent")
-        statuses = _statuses(client)
-        assert statuses["parent"] == "cancelled"
-        assert statuses["child-a"] == "cancelled"
-        assert statuses["child-solo"] == "running"

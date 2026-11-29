@@ -186,17 +186,8 @@ Every call names the request it serves, and the host checks it as the sandbox re
   - `observability.memory.default_limit`
 
 `GET /api/v1/agent`
-- Lists the host's agents, each with `enabled` and `status` (`running`, `starting`, `unavailable`, `disabled`).
+- Lists the host's agents, each with its `status` (`running`, `starting`, `unavailable`).
 - Returns `agents`.
-
-`POST /api/v1/agent/{agent_id}/enable`
-- Starts the agent's process, waits for its health check, and accepts requests for it again. Requests left pending when it was disabled continue.
-- Returns `agent`. `503 AGENT_UNAVAILABLE` when the process does not start.
-
-`POST /api/v1/agent/{agent_id}/disable`
-- Stops accepting requests for the agent and stops its process. Requests in flight are not cancelled; they stay pending until the agent is enabled.
-- `409 AGENT_IN_USE`, with `details.references`, for the companion, for an agent the companion routes to, and while a workflow names the agent.
-- Returns `agent`. The enabled set is in memory and resets on restart.
 
 ### Host
 
@@ -214,7 +205,7 @@ Every call names the request it serves, and the host checks it as the sandbox re
 - Each tool or skill the host's agents have, with the agents that have it.
 
 `GET /api/v1/agent/{agent_id}`
-- Returns `{"agent": ...}`: the agent's metadata, `enabled` and `status`. It does not call the agent.
+- Returns `{"agent": ...}`: the agent's metadata and `status`. It does not call the agent.
 - Path params:
   - `agent_id`
 - Returns:
@@ -844,8 +835,6 @@ messages, which can quote inputs; without it a failed span keeps its
 - `401 UNAUTHORIZED`: missing or wrong API key
 - `404 AGENT_NOT_FOUND`: unknown `agent_id`
 - `503 AGENT_UNAVAILABLE`: the agent's server could not be reached, for example because its process is restarting
-- `409 AGENT_DISABLED`: a routed request or workflow step for a disabled agent
-- `409 AGENT_IN_USE`: disabling an agent a host or workflow names
 - `503 SESSIONS_UNAVAILABLE`: session reads for an agent that overrides `build_memory_store()`; the host reads sessions from its shared memory store only
 - `400 INVALID_REQUEST`: blank required path/body values after trimming
 - `503 MEMORY_SEARCH_UNAVAILABLE`: memory search unavailable for the target agent

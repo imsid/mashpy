@@ -16,6 +16,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from mash.agents.companion import COMPANION_AGENT_ID
+from mash.agents.companion.spec import _UnconfiguredLLM
 from mash.agents.companion.classifier import CLASSIFIER_PROMPT, WORKFLOW_INPUT_PROMPT
 from mash.runtime import HostBuilder
 from mash.runtime.engine import route as route_module
@@ -176,6 +177,37 @@ class AgentRouteTests(RouteTestCase):
         self.assertEqual(
             sum(e.event_type == RuntimeEventType.INVOKE_AGENT_END.value for e in again), 1
         )
+
+
+class _CountingUnconfiguredLLM(_UnconfiguredLLM):
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def send(self, request):
+        self.calls += 1
+        return await super().send(request)
+
+
+class NoModelTests(RouteTestCase):
+    async def test_without_a_provider_key_the_request_fails_on_the_first_call(self) -> None:
+        provider = _CountingUnconfiguredLLM()
+        await self._host(provider)  # type: ignore[arg-type]
+
+        request_id = await self._submit("build it")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        async for event in self.host.get_client(COMPANION_AGENT_ID).stream_response(
+            request_id, timeout=15
+        ):
+            if event.get("event") in {"request.completed", "request.error", "request.cancelled"}:
+                break
+
+        self.assertEqual(event["event"], "request.error")
+        self.assertIn("the companion has no model", str(event["data"]["error"]))
+        self.assertEqual(event["data"].get("error_code"), "model_not_configured")
+        # Not retried: one call, and no backoff sleeps.
+        self.assertEqual(provider.calls, 1)
+        self.assertLess(loop.time() - started, 1.0)
 
 
 class AnswersTests(RouteTestCase):

@@ -647,3 +647,14 @@ def test_policy_puts_reads_and_removes_a_policy(tmp_path, capsys) -> None:
     assert '"sandbox": false' in out
     assert "Policy p-9 deleted, with its sandbox and browser." in out
     assert "queued or active events" in out
+
+
+def test_policy_takes_the_connection_flags_before_or_after_the_subcommand() -> None:
+    parser = build_parser()
+    after = parser.parse_args(
+        ["policy", "put", "growth", "--file", "-", "--api-base-url", "http://a", "--api-key", "k"]
+    )
+    assert (after.policy_command, after.api_base_url, after.api_key) == ("put", "http://a", "k")
+    before = parser.parse_args(["policy", "--api-base-url", "http://b", "get", "growth"])
+    assert (before.api_base_url, before.api_key) == ("http://b", None)
+    assert parser.parse_args(["policy", "rm", "growth"]).api_base_url is None

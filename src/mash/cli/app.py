@@ -511,18 +511,31 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     policy.add_argument("--api-base-url", default=None, help="Mash host base URL")
     policy.add_argument("--api-key", default=None, help="Bearer API key")
     policy.set_defaults(handler=lambda args: _run_policy(args, app))
+    # The connection flags also go after the subcommand. SUPPRESS keeps a
+    # flag given before it from being reset by the subcommand's default.
+    policy_connection = argparse.ArgumentParser(add_help=False)
+    policy_connection.add_argument(
+        "--api-base-url", default=argparse.SUPPRESS, help="Mash host base URL"
+    )
+    policy_connection.add_argument("--api-key", default=argparse.SUPPRESS, help="Bearer API key")
     policy_subparsers = policy.add_subparsers(dest="policy_command", required=True)
     policy_put = policy_subparsers.add_parser(
-        "put", help="Create a policy, or replace the whole of an existing one"
+        "put",
+        parents=[policy_connection],
+        help="Create a policy, or replace the whole of an existing one",
     )
     policy_put.add_argument("policy_id")
     policy_put.add_argument(
         "--file", required=True, help="The policy as a JSON object, or - to read stdin"
     )
-    policy_get = policy_subparsers.add_parser("get", help="Print a policy")
+    policy_get = policy_subparsers.add_parser(
+        "get", parents=[policy_connection], help="Print a policy"
+    )
     policy_get.add_argument("policy_id")
     policy_rm = policy_subparsers.add_parser(
-        "rm", help="Delete a policy with its sandbox and browser profile"
+        "rm",
+        parents=[policy_connection],
+        help="Delete a policy with its sandbox and browser profile",
     )
     policy_rm.add_argument("policy_id")
 

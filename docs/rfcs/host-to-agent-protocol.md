@@ -733,7 +733,7 @@ HTTP status codes used by the bindings:
 - `401 Unauthorized` for a missing or invalid bearer token
 - `403 Forbidden` for an agent relay call the caller's token or the parent request does not permit (section 10.5)
 - `404 Not Found` for unknown routes, agents, hosts, or request ids
-- `409 Conflict` for answering an interaction that already has an answer, a `request_id` that belongs to another agent, a request to a disabled agent, a session bound to another host or policy, deleting a policy in use, or cancelling an event that has ended
+- `409 Conflict` for answering an interaction that already has an answer, a `request_id` that belongs to another agent, a session bound to another policy, deleting a policy in use, or cancelling an event that has ended
 - `422 Unprocessable Entity` for host request bodies that fail schema validation
 - `500 Internal Server Error` for unexpected failures
 

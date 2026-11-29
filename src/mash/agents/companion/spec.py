@@ -18,6 +18,23 @@ COMPANION_AGENT_ID = "companion"
 BOARD_COMPACTION_TOKENS = 100_000
 
 
+class CompanionModelNotConfiguredError(RuntimeError):
+    """No provider key is set, so the companion has no model to route with.
+
+    Non-retryable: retrying makes the same call with the same missing key, so
+    the request fails on the first call and the remedy is setting a key.
+    """
+
+    retryable = False
+    error_code = "model_not_configured"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "the companion has no model: set GEMINI_API_KEY, OPENAI_API_KEY, "
+            "ANTHROPIC_API_KEY or OSS_BASE_URL on the host"
+        )
+
+
 class _UnconfiguredLLM(LLMProvider):
     """The companion's model when no provider key is set.
 
@@ -30,10 +47,7 @@ class _UnconfiguredLLM(LLMProvider):
         return "unconfigured"
 
     async def send(self, request):
-        raise RuntimeError(
-            "the companion has no model: set GEMINI_API_KEY, OPENAI_API_KEY, "
-            "ANTHROPIC_API_KEY or OSS_BASE_URL on the host"
-        )
+        raise CompanionModelNotConfiguredError()
 
     def set_event_logger(self, logger, agent_id: str) -> None:
         del logger, agent_id

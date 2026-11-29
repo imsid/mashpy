@@ -49,7 +49,7 @@ agent's and each sandbox's token.
   one agent's runtime behind an H2A HTTP server on a localhost port. It is the
   app's own code, so it inherits the host's environment, except
   `MASH_HOST_SECRET` and `MASH_API_KEY`. The host restarts one
-  that exits, and agents can be enabled and disabled on a running host.
+  that exits.
 - **App** — the application posting events, for example one Slack bot, named
   by the `app_id` every event carries. It scopes memory: Cortex is built per
   app, and conversation search reaches the session or the whole app.
@@ -715,8 +715,9 @@ as the request runs, with no model call in between.
 `COMPANION_AGENT_<PROVIDER>_MODEL` overrides the classifier's model. On Gemini
 it runs with `thinking_level` `low`; `COMPANION_AGENT_THINKING_LEVEL` sets
 another level, and an empty value leaves the model's default. Without any
-provider key it still starts, and an event fails with an error that names the
-keys to set.
+provider key it still starts, and an event fails on its first classifier
+call, with no retries, with `model_not_configured` and an error that names
+the keys to set.
 
 **Database connections:** each agent process holds its own Postgres
 connections; the host holds one set for its reads (traces, telemetry, sessions,
@@ -725,15 +726,9 @@ on the host cover agents that use the default `build_memory_store()`; an agent
 that overrides it keeps its store in its own process. Sandboxes have no
 database access unless a spec passes a URL with `sandbox_env()`.
 
-**Enabling and disabling agents:** every agent `build_host()` registers starts
-enabled. `POST /api/v1/agent/{agent_id}/disable` stops its process and
-`.../enable` starts it again; `GET /api/v1/agent` reports each agent's `enabled`
-flag and `status` (`running`, `starting`, `unavailable`, `disabled`). Disable
-returns `409 AGENT_IN_USE` for the companion, for a member agent (the
-companion routes to it) and while a workflow names the agent, so in practice
-it applies to built-in agents no workflow uses. Requests in flight stay
-pending and continue when the agent is enabled. The enabled set is in memory
-and resets on restart. Adding an agent takes a deploy.
+**Agent status:** `GET /api/v1/agent` reports each agent's `status`
+(`running`, `starting`, `unavailable`). The agents are the deploy's; adding
+or removing one takes a deploy.
 
 ## Policies
 

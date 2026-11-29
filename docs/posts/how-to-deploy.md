@@ -286,23 +286,9 @@ variables.
 The host writes each agent process's output to its own log, one line at a
 time, prefixed with `[<agent_id>]`.
 
-Every agent `build_host()` registers starts enabled. Disable one to stop its
-process and enable it to start it again:
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/v1/agent/research/disable -H "Authorization: Bearer dev-key"
-curl -X POST http://127.0.0.1:8000/api/v1/agent/research/enable -H "Authorization: Bearer dev-key"
-curl http://127.0.0.1:8000/api/v1/agent -H "Authorization: Bearer dev-key"   # enabled, status
-```
-
-- Disable returns `409 AGENT_IN_USE`, naming the references, for the
-  companion, for an agent the companion routes to, and while a workflow names
-  the agent. That leaves the built-in agents no workflow uses.
-- Requests in flight are not cancelled. They stay running and continue from
-  their events when the agent is enabled again. A request or workflow step
-  for a disabled agent gets `409 AGENT_DISABLED`.
-- The enabled set is in memory and resets on restart. Adding an agent takes a
-  deploy.
+`GET /api/v1/agent` reports each agent's `status`: `running`, `starting`
+(after a restart, until its health check passes) or `unavailable`. The set of
+agents is the deploy's; adding or removing one takes a deploy.
 
 ## Operating sandboxes
 
@@ -331,8 +317,8 @@ mash sandbox stop acme-ws                        # stop now and remove its netwo
 
 ## Durability
 
-- A request records each step's output in its event log. After a crash, a
-  restart, or being enabled again, an agent process rebuilds its own agent's
+- A request records each step's output in its event log. After a crash or a
+  restart, an agent process rebuilds its own agent's
   `running` requests from their events and continues them, running only the
   work with no recorded end. A request continued 10 times without finishing
   fails.
@@ -452,14 +438,12 @@ only credential.
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/api/v1/health` | Health check and agent info |
-| `GET` | `/api/v1/agent` | List registered agents with `enabled` and `status` |
+| `GET` | `/api/v1/agent` | List registered agents with their `status` |
 | `PUT` | `/api/v1/policies/{policy_id}` | Create or replace a policy |
 | `POST` | `/api/v1/sessions/{session_id}/events` | Post a message as an event; or, with `interaction_id`, answer an interaction |
 | `GET` | `/api/v1/sessions/{session_id}/events/{event_id}/stream` | Stream the event's response (SSE) |
 | `GET` | `/api/v1/sessions/{session_id}/events/{event_id}` | The event's status, open interactions and response |
 | `POST` | `/api/v1/sessions/{session_id}/events/{event_id}/cancel` | Cancel the event |
-| `POST` | `/api/v1/agent/{agent_id}/enable` | Start a disabled agent |
-| `POST` | `/api/v1/agent/{agent_id}/disable` | Stop an agent |
 
 ### Example: post an event and stream the response
 

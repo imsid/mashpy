@@ -45,7 +45,6 @@ from mash.otel.exporter import build_exporter
 from mash.policies import PolicyNotFoundError
 from mash.runtime import AgentClientError, Host
 from mash.runtime.client import AgentUnavailableError, SessionPolicyConflictError
-from mash.runtime.host.host import AgentDisabledError
 from mash.browser.manager import (
     DEFAULT_HANDOFF_SECONDS,
     DEFAULT_IDLE_SECONDS as DEFAULT_BROWSER_IDLE_SECONDS,
@@ -322,13 +321,6 @@ def create_app(host: Host, *, config: MashHostConfig | None = None) -> FastAPI:
         return JSONResponse(
             status_code=404,
             content=error_payload("POLICY_NOT_FOUND", str(exc), {"policy_id": exc.policy_id}),
-        )
-
-    @app.exception_handler(AgentDisabledError)
-    async def _agent_disabled_handler(_: Request, exc: AgentDisabledError) -> JSONResponse:
-        return JSONResponse(
-            status_code=409,
-            content=error_payload("AGENT_DISABLED", str(exc), {"agent_id": exc.agent_id}),
         )
 
     @app.exception_handler(WorkflowNotFoundError)

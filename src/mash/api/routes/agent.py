@@ -13,8 +13,6 @@ from mash.runtime.client import (
     AgentRequestRefusedError,
     AgentUnavailableError,
 )
-from mash.runtime.host.host import AgentInUseError
-from mash.runtime.host.processes import AgentStartError
 from mash.runtime.events import build_reasoning_trace
 from mash.memory.signals import build_default_signal_collector
 from mash.runtime import sessions
@@ -95,37 +93,9 @@ def build_agent_router() -> APIRouter:
             agent_id,
             {
                 "agent_id": agent_id,
-                "enabled": state.host.is_agent_enabled(agent_id),
                 "status": state.host.agent_status(agent_id),
             },
         )
-
-    @router.post("/agent/{agent_id}/enable")
-    async def enable_agent(request: Request, agent_id: str) -> dict[str, Any]:
-        state = state_from_request(request)
-        _described_agent(request, agent_id)
-        try:
-            await state.host.enable_agent(agent_id)
-        except AgentStartError as exc:
-            raise APIError(
-                code="AGENT_UNAVAILABLE", message=str(exc), status_code=503
-            ) from exc
-        return success({"agent": _described_agent(request, agent_id)})
-
-    @router.post("/agent/{agent_id}/disable")
-    async def disable_agent(request: Request, agent_id: str) -> dict[str, Any]:
-        state = state_from_request(request)
-        _described_agent(request, agent_id)
-        try:
-            await state.host.disable_agent(agent_id)
-        except AgentInUseError as exc:
-            raise APIError(
-                code="AGENT_IN_USE",
-                message=str(exc),
-                status_code=409,
-                details={"references": exc.references},
-            ) from exc
-        return success({"agent": _described_agent(request, agent_id)})
 
     @router.get("/agent/{agent_id}")
     async def get_agent(request: Request, agent_id: str) -> dict[str, Any]:

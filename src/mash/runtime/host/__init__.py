@@ -12,20 +12,16 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .builder import HostBuilder
-    from .host import AgentDisabledError, AgentInUseError, Host
+    from .host import Host
     from .directory import AgentMetadata
 
 __all__ = [
-    "AgentDisabledError",
-    "AgentInUseError",
     "AgentMetadata",
     "Host",
     "HostBuilder",
 ]
 
 _EXPORTS: dict[str, tuple[str, str]] = {
-    "AgentDisabledError": (".host", "AgentDisabledError"),
-    "AgentInUseError": (".host", "AgentInUseError"),
     "AgentMetadata": (".directory", "AgentMetadata"),
     "Host": (".host", "Host"),
     "HostBuilder": (".builder", "HostBuilder"),

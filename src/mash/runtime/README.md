@@ -394,9 +394,8 @@ lifecycle.
 - `host/host.py`
   - `Host`
   - `host_id`: from `MASH_HOST_ID` in an agent process, else new per build. `start()` records it process-wide (`mash.logging.set_host_id`), and every runtime event, session row, feedback record and eval written there carries it. Nothing looks a session up by it
-  - agent registrations (each a member or not), member workflows, one `AgentClient` per enabled agent (from the configured `AgentProvider` at `start()`), and the `SandboxManager` when the host has sandboxes. The host runs no agent runtimes
+  - agent registrations (each a member or not), member workflows, one `AgentClient` per agent (from the configured `AgentProvider` at `start()`), and the `SandboxManager` when the host has sandboxes. The host runs no agent runtimes
   - `members()`, `member_agent_ids()`, `member_workflow_ids()`, `describe()`: what the companion routes among
-  - `enable_agent` / `disable_agent`: start or stop one agent's process on a running host. Disable raises `AgentInUseError` for the companion, a member agent, or an agent a workflow names; `get_client` raises `AgentDisabledError` for a disabled one. The enabled set is in memory
   - the `EventService` (`mash.sessions.service`), started by `start_events()` once workflow recovery has run. It takes new events, dequeues each session's oldest queued event onto the companion with `submit_request(..., request_id=, policy=)`, and keeps one watcher per started event that follows the companion's request, then the request it routed to, and copies the outcome onto the event. On start it watches every started event and dequeues every session with queued events
   - `cancel_with_children(agent_id, request_id)`: cancels a request and its running children: the request the companion routed to
 
@@ -686,7 +685,7 @@ There are three layers of failure handling, each covering a different scenario:
 
 **Budget exhaustion is a failure, not a completion.** An agent that spends its whole `max_steps` budget without finishing raises `MaxStepsExhaustedError`, so the request fails before turn persistence, structured-output finalization, or `REQUEST_COMPLETED`. This keeps an unfinished turn from being finalized into a schema-valid but empty business result that a workflow would thread into its next step.
 
-**Process crash recovery** covers the case where an agent process dies mid-step (killed, OOM, hardware failure). No exception handler runs, so no `REQUEST_FAILED` is emitted, and the request stays `running` in `runtime_request`. The host restarts the process, and on startup its engine reads the agent's `running` requests and continues each from its events; work with no end event runs again. Only the agent's own process continues its requests, since recovery selects by `agent_id`. A host restart restarts every agent the same way, and a disabled agent's running requests continue when it is enabled. This is one query at startup; an idle process makes no others. Recovered requests take running slots like new ones, so at most `MASH_AGENT_MAX_RUNNING` continue at once.
+**Process crash recovery** covers the case where an agent process dies mid-step (killed, OOM, hardware failure). No exception handler runs, so no `REQUEST_FAILED` is emitted, and the request stays `running` in `runtime_request`. The host restarts the process, and on startup its engine reads the agent's `running` requests and continues each from its events; work with no end event runs again. Only the agent's own process continues its requests, since recovery selects by `agent_id`. A host restart restarts every agent the same way. This is one query at startup; an idle process makes no others. Recovered requests take running slots like new ones, so at most `MASH_AGENT_MAX_RUNNING` continue at once.
 
 ### Request Status and Cancel
 
@@ -696,7 +695,7 @@ There are three layers of failure handling, each covering a different scenario:
 
 - `cancel_request(request_id)` acks a pending interaction as cancelled, emits `REQUEST_CANCELLED`, and stops the loop at the next step boundary; the step in flight finishes and appends its events. A new request on the same session starts only once that step is done, so the two never run in one session at once. Idempotent on a request that is already terminal.
 
-On the host, `GET /api/v1/agent/{agent_id}/request/{request_id}/status` and `GET /api/v1/agent/{agent_id}/trace/{trace_id}/status` read a request's status. Cancelling goes through the event (`POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`): `Host.cancel_with_children` cancels the companion's request and its running children, the routed request among them, each through its own agent, skipping a child whose agent is disabled. `GET /api/v1/agent/{agent_id}/sessions/{session_id}/requests` lists a session's requests newest first, filtered by `status` and `started_by`.
+On the host, `GET /api/v1/agent/{agent_id}/request/{request_id}/status` and `GET /api/v1/agent/{agent_id}/trace/{trace_id}/status` read a request's status. Cancelling goes through the event (`POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`): `Host.cancel_with_children` cancels the companion's request and its running children, the routed request among them, each through its own agent, skipping a child that fails to cancel. `GET /api/v1/agent/{agent_id}/sessions/{session_id}/requests` lists a session's requests newest first, filtered by `status` and `started_by`.
 
 ## Important Interfaces
 

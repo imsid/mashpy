@@ -39,11 +39,6 @@ class HostAgentsTests(unittest.TestCase):
         with patch.dict(os.environ, {"MASH_HOST_ID": "boot-1"}):
             self.assertEqual(_builder().build().host_id, "boot-1")
 
-    def test_the_companion_and_the_members_cannot_be_disabled(self) -> None:
-        host = _builder().build()
-        self.assertEqual(host.agent_references(COMPANION_AGENT_ID), ["the host's routing"])
-        self.assertEqual(host.agent_references("builder"), ["the host's routing"])
-
 
 class CompanionSpecTests(unittest.TestCase):
     def test_spec_shape(self) -> None:

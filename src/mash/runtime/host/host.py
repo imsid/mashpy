@@ -33,29 +33,6 @@ if TYPE_CHECKING:
     from mash.sandbox.manager import SandboxManager
 
 
-STATUS_DISABLED = "disabled"
-
-
-class AgentDisabledError(RuntimeError):
-    """A request named an agent that is disabled."""
-
-    def __init__(self, agent_id: str) -> None:
-        self.agent_id = agent_id
-        super().__init__(f"agent '{agent_id}' is disabled")
-
-
-class AgentInUseError(RuntimeError):
-    """An agent cannot be disabled while something depends on it."""
-
-    def __init__(self, agent_id: str, references: list[str]) -> None:
-        self.agent_id = agent_id
-        self.references = references
-        super().__init__(
-            f"agent '{agent_id}' is in use by {', '.join(references)}; "
-            "remove it from them before disabling it"
-        )
-
-
 class Host:
     """A deployed host: its agents, its workflows, and what they run on.
 
@@ -89,8 +66,6 @@ class Host:
         self._sandboxes: SandboxManager | None = None
         self._browsers: BrowserManager | None = None
         self._clients: Dict[str, AgentClientLike] = {}
-        # Every registered agent starts enabled; the set resets on restart.
-        self._disabled: set[str] = set()
         self._model_settings: Dict[str, dict[str, Any]] = {}
         self._shared_runtime_store: RuntimeStore | None = None
         self._shared_memory_store: MemoryStore | None = None
@@ -335,9 +310,8 @@ class Host:
 
         A child is the request the companion's request routed the message to,
         cancelled through the client for its own agent. A routed request starts
-        no requests of its own, so there is no further level to walk. A child whose agent is
-        disabled is skipped, and so is one that fails to cancel: the parent is
-        already cancelled. The parent's errors propagate.
+        no requests of its own, so there is no further level to walk. A child that
+        fails to cancel is skipped: the parent is already cancelled. The parent's errors propagate.
         """
         result = await self.get_client(agent_id).cancel_request(request_id)
         store = self.get_runtime_store()
@@ -349,7 +323,7 @@ class Host:
                 continue
             try:
                 await self.get_client(child_agent_id).cancel_request(child["request_id"])
-            except (AgentDisabledError, ValueError):
+            except ValueError:
                 continue
             except AgentClientError as exc:
                 logger.warning(
@@ -469,83 +443,20 @@ class Host:
             raise
 
     def get_client(self, agent_id: str) -> AgentClientLike:
-        if agent_id in self._disabled:
-            raise AgentDisabledError(agent_id)
         client = self._clients.get(agent_id)
         if client is None:
             raise ValueError(f"agent client '{agent_id}' is not registered")
         return client
 
-    def is_agent_enabled(self, agent_id: str) -> bool:
-        return self.require_agent(agent_id) not in self._disabled
-
     def agent_status(self, agent_id: str) -> str:
-        """``running``, ``starting``, ``unavailable`` or ``disabled``."""
+        """``running``, ``starting`` or ``unavailable``."""
         resolved_agent_id = self.require_agent(agent_id)
-        if resolved_agent_id in self._disabled:
-            return STATUS_DISABLED
         status = (
             self._agent_provider.status(resolved_agent_id)
             if self._agent_provider is not None
             else None
         )
         return status or STATUS_UNAVAILABLE
-
-    def agent_references(self, agent_id: str) -> list[str]:
-        """What depends on ``agent_id``: the companion's routing, or workflows."""
-        from mash.agents.companion import COMPANION_AGENT_ID
-
-        # The companion routes every event, to the member agents.
-        registered = self._registered.get(agent_id)
-        routed = agent_id == COMPANION_AGENT_ID or (registered is not None and registered.member)
-        references = ["the host's routing"] if routed else []
-        for workflow in self._workflow_registry.list():
-            for step in workflow.steps:
-                named = (
-                    step.agent_id == agent_id
-                    if isinstance(step, AgentStep)
-                    else agent_id in getattr(step, "agent_ids", ())
-                )
-                if named:
-                    references.append(f"workflow '{workflow.workflow_id}'")
-                    break
-        return references
-
-    async def enable_agent(self, agent_id: str) -> None:
-        """Start the agent's process and accept requests for it again.
-
-        Requests left pending when it was disabled continue once it is up.
-        """
-        resolved_agent_id = self.require_agent(agent_id)
-        if resolved_agent_id not in self._disabled:
-            return
-        if self._agent_provider is None:
-            raise RuntimeError("the host is not started")
-        endpoint = await self._agent_provider.ensure(resolved_agent_id)
-        self._clients[resolved_agent_id] = AgentClient(
-            endpoint.base_url, resolved_agent_id, token=endpoint.token
-        )
-        self._disabled.discard(resolved_agent_id)
-
-    async def disable_agent(self, agent_id: str) -> None:
-        """Stop accepting requests for the agent and stop its process.
-
-        Refused for the companion and the member agents, which the host
-        routes to, and while a workflow names the agent. Requests in flight
-        are not cancelled; they stay pending until the agent is enabled again.
-        """
-        resolved_agent_id = self.require_agent(agent_id)
-        if resolved_agent_id in self._disabled:
-            return
-        references = self.agent_references(resolved_agent_id)
-        if references:
-            raise AgentInUseError(resolved_agent_id, references)
-        self._disabled.add(resolved_agent_id)
-        client = self._clients.pop(resolved_agent_id, None)
-        if client is not None:
-            await client.close()
-        if self._agent_provider is not None:
-            await self._agent_provider.stop(resolved_agent_id)
 
     def get_runtime_store(self) -> RuntimeStore | None:
         """Shared runtime event store, or None before the host is started."""
@@ -617,7 +528,6 @@ class Host:
                         if registered.metadata is not None
                         else None
                     ),
-                    "enabled": registered.agent_id not in self._disabled,
                     "status": self.agent_status(registered.agent_id),
                 }
             )
@@ -627,7 +537,6 @@ class Host:
         return {
             agent_id: await self.get_client(agent_id).describe()
             for agent_id in self.list_agents()
-            if agent_id not in self._disabled
         }
 
     async def describe_tools(self) -> list[dict[str, Any]]:
@@ -782,4 +691,4 @@ def resolve_host_id(explicit_value: str | None = None) -> str:
     return value or uuid.uuid4().hex
 
 
-__all__ = ["AgentDisabledError", "AgentInUseError", "Host", "MASH_HOST_ID_ENV", "resolve_host_id"]
+__all__ = ["Host", "MASH_HOST_ID_ENV", "resolve_host_id"]

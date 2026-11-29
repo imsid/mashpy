@@ -1011,6 +1011,28 @@
             "args": [
               {
                 "flags": [
+                  "--api-base-url"
+                ],
+                "name": "api_base_url",
+                "help": "Mash host base URL",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--api-key"
+                ],
+                "name": "api_key",
+                "help": "Bearer API key",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
                   "policy_id"
                 ],
                 "name": "policy_id",
@@ -1040,6 +1062,28 @@
             "args": [
               {
                 "flags": [
+                  "--api-base-url"
+                ],
+                "name": "api_base_url",
+                "help": "Mash host base URL",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--api-key"
+                ],
+                "name": "api_key",
+                "help": "Bearer API key",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
                   "policy_id"
                 ],
                 "name": "policy_id",
@@ -1056,6 +1100,28 @@
             "name": "rm",
             "help": "Delete a policy with its sandbox and browser profile",
             "args": [
+              {
+                "flags": [
+                  "--api-base-url"
+                ],
+                "name": "api_base_url",
+                "help": "Mash host base URL",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--api-key"
+                ],
+                "name": "api_key",
+                "help": "Bearer API key",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
               {
                 "flags": [
                   "policy_id"
