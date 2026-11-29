@@ -9,6 +9,18 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.42.1](https://github.com/imsid/mashpy/compare/mashpy-v0.42.0...mashpy-v0.42.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* **companion:** size board entries by their text, summarize after the turn, name the routed agent in the CLI ([#306](https://github.com/imsid/mashpy/issues/306)) ([ffb8559](https://github.com/imsid/mashpy/commit/ffb8559845de1569d8be662f8430089117ecc56e))
+
+
+### Documentation
+
+* restructure the blog around the current architecture ([#304](https://github.com/imsid/mashpy/issues/304)) ([ccabf66](https://github.com/imsid/mashpy/commit/ccabf6683022296bcea7ab0dcac88bd0c391c5d0))
+
 ## [0.42.0](https://github.com/imsid/mashpy/compare/mashpy-v0.41.0...mashpy-v0.42.0) (2026-11-28)
 
 
