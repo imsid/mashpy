@@ -9,6 +9,17 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.43.0](https://github.com/imsid/mashpy/compare/mashpy-v0.42.1...mashpy-v0.43.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* **runtime:** make the host the unit of deploy ([#307](https://github.com/imsid/mashpy/issues/307))
+
+### Refactors
+
+* **runtime:** make the host the unit of deploy ([#307](https://github.com/imsid/mashpy/issues/307)) ([1032eea](https://github.com/imsid/mashpy/commit/1032eea01b0bf9e1475dbd7f0a5cb12d3e5ee8a6))
+
 ## [0.42.1](https://github.com/imsid/mashpy/compare/mashpy-v0.42.0...mashpy-v0.42.1) (2026-11-29)
 
 
