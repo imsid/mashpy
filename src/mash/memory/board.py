@@ -3,14 +3,16 @@
 A conversation's board is the ``memory_turns`` rows of the companion session
 in ``seq`` order. Every agent the companion routes to in the conversation
 reads the latest summary and every entry after it, each labelled with its
-number and author. When the last entry's ``board_tokens`` reaches the
-companion's threshold, the companion writes a summary entry at the next
-``seq`` before it routes the next message. Entries before a summary stay
-readable by number.
+number and author. An entry's ``tokens`` is its size as those agents read
+it (``entry_tokens``). When a turn ends with the last entry's
+``board_tokens`` at the companion's threshold, the companion writes a summary
+entry at the next ``seq``, before the session's next message starts. Entries
+before a summary stay readable by number.
 """
 
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List, Optional
 
 from ..core.llm import LLMProvider
@@ -35,6 +37,34 @@ Requirements:
   Open Questions:
   User Preferences:
 """
+
+
+# Board sizes are estimated from text, so every entry is measured the same way
+# whatever wrote it: an agent, a workflow run, a failed request or a summary.
+CHARS_PER_TOKEN = 4
+
+
+def entry_tokens(
+    *,
+    agent_id: str,
+    user_message: str,
+    agent_response: str,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> int:
+    """An entry's size on the board: its label, message and reply as agents
+    read them, at about ``CHARS_PER_TOKEN`` characters per token."""
+    text = render_board(
+        [
+            {
+                "seq": 0,
+                "agent_id": agent_id,
+                "user_message": user_message,
+                "agent_response": agent_response,
+                "metadata": dict(metadata or {}),
+            }
+        ]
+    )
+    return -(-len(text) // CHARS_PER_TOKEN)
 
 
 def board_label(entry: Dict[str, Any]) -> str:
@@ -95,6 +125,7 @@ async def compact_board(
     if reason != "manual" and (threshold <= 0 or int(last["board_tokens"]) < threshold):
         return None
     entries = await store.read_board(session_id)
+    started = time.monotonic()
     # The model call runs in the summary's own trace; the provider reads both
     # ids from context.
     with bound_trace_id(trace_id), bound_session_id(session_id):
@@ -117,21 +148,46 @@ async def compact_board(
     summary = response.text.strip()
     if not summary:
         raise RuntimeError("the board summary came back empty")
+    duration_ms = int((time.monotonic() - started) * 1000)
     first, final = int(entries[0]["seq"]), int(entries[-1]["seq"])
-    # The summary's size on the board: what agents read from it.
-    tokens = int(getattr(response.usage, "output_tokens", None) or 0)
+    usage = getattr(response, "usage", None)
+    metadata = {
+        "type": BOARD_SUMMARY,
+        "reason": reason,
+        "covers": [first, final],
+        # The summary's model call, so its cost and time are on record.
+        "model": llm.model,
+        "usage": {
+            "input": int(getattr(usage, "input_tokens", None) or 0),
+            "output": int(getattr(usage, "output_tokens", None) or 0),
+        },
+        "duration_ms": duration_ms,
+    }
+    user_message = f"[summary of entries {first}-{final}]"
     await store.append_entry(
         trace_id=trace_id,
         session_id=session_id,
         agent_id=agent_id,
-        user_message=f"[summary of entries {first}-{final}]",
+        user_message=user_message,
         agent_response=summary,
         signals={},
         context_tokens=0,
-        tokens=tokens,
-        metadata={"type": BOARD_SUMMARY, "reason": reason, "covers": [first, final]},
+        tokens=entry_tokens(
+            agent_id=agent_id,
+            user_message=user_message,
+            agent_response=summary,
+            metadata=metadata,
+        ),
+        metadata=metadata,
     )
     return await store.last_entry(session_id)
 
 
-__all__ = ["BOARD_COMPACTION_PROMPT", "board_label", "compact_board", "render_board"]
+__all__ = [
+    "BOARD_COMPACTION_PROMPT",
+    "CHARS_PER_TOKEN",
+    "board_label",
+    "compact_board",
+    "entry_tokens",
+    "render_board",
+]

@@ -20,9 +20,9 @@ class AgentConfig:
     prompt_caching_enabled: bool = True
     streaming_enabled: bool = True
     max_parallel_tools: int = 8
-    # The companion compacts a conversation's board before it routes a message
-    # once the board holds this many tokens since its last summary. 0 turns
-    # compaction off. Other agents do not compact: a request they run outside
+    # The companion summarizes a conversation's board after a turn that leaves
+    # this many tokens on it since its last summary, before the next message
+    # starts. 0 turns compaction off. Other agents do not compact: a request they run outside
     # a conversation starts from its system prompt and message.
     compaction_token_threshold: int = 500_000
     # A tool result longer than this is saved whole to a file in the agent's

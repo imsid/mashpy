@@ -2,8 +2,9 @@
 
 The companion runs no agent loop. For each message its request:
 
-1. compacts the board when its last entry reached the companion's threshold,
-   and records the board position it read (``mash.context_load.end``)
+1. reads the board and records the position it read
+   (``mash.context_load.end``). The board is compacted after a turn ends,
+   not here (``EventService``).
 2. classifies the message with one structured output call whose only field
    is an enum of the host's agent ids, workflow ids, ``about`` and
    ``unclear`` (``chat.end`` 0, with the choice)
@@ -34,12 +35,11 @@ from typing import TYPE_CHECKING, Any
 
 from ...core.llm.types import LLMContentBlock, LLMMessage, LLMRequest
 from ...logging import bound_trace_id
-from ...memory.board import render_board
+from ...memory.board import entry_tokens, render_board
 from ...memory.store import WORKFLOW_RESULT
 from ...otel import semconv
 from ...runtime.client import WorkflowInputError
 from ...tools.ask_user import ASK_USER_DEFAULT_TIMEOUT_SECONDS
-from .. import context as context_helpers
 from ..errors import retry_transient
 from ..events import RuntimeEvent, RuntimeEventType
 from ..events.types import EndStatus
@@ -197,14 +197,13 @@ class Router:
     # --- the route ---------------------------------------------------------------
 
     async def _load_board(self) -> list[dict[str, Any]]:
-        """Compact the board if it is full, and record the position read."""
+        """Read the board and record the position read."""
         run = self.run
         store = self.runtime.store
         loaded = _recorded(self.events, "context.loaded")
         if loaded is not None:
             up_to = int(((loaded.payload or {}).get("board") or {}).get("up_to") or 0)
             return await store.read_board(run.session_id, up_to=up_to)
-        await context_helpers.compact_board_if_full(self.runtime, run.session_id, run.request_id)
         entries = await store.read_board(run.session_id)
         up_to = max((int(e["seq"]) for e in entries), default=0)
         await self._append(
@@ -359,7 +358,13 @@ class Router:
         workflow_input = {k: v for k, v in values.items() if v is not None}
         outcome = await self._wait_for_run(workflow.workflow_id, workflow_input)
         text = workflow_reply(workflow, workflow_input, outcome)
-        tokens = self._context_tokens()
+        metadata = {
+            "type": WORKFLOW_RESULT,
+            "workflow_id": workflow.workflow_id,
+            "run_id": outcome.get("run_id"),
+            "input": workflow_input,
+            "status": outcome.get("status"),
+        }
         await self.runtime.store.append_entry(
             trace_id=str(run.trace_id),
             session_id=run.session_id,
@@ -367,15 +372,14 @@ class Router:
             user_message=run.message,
             agent_response=text,
             signals={},
-            context_tokens=tokens,
-            tokens=tokens,
-            metadata={
-                "type": WORKFLOW_RESULT,
-                "workflow_id": workflow.workflow_id,
-                "run_id": outcome.get("run_id"),
-                "input": workflow_input,
-                "status": outcome.get("status"),
-            },
+            context_tokens=self._context_tokens(),
+            tokens=entry_tokens(
+                agent_id=self.companion_id,
+                user_message=run.message,
+                agent_response=text,
+                metadata=metadata,
+            ),
+            metadata=metadata,
             app_id=app_id_from_request_metadata(self.metadata),
         )
         await self._complete(

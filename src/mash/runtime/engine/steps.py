@@ -15,6 +15,7 @@ import httpx
 from ...core.context import Context, MessageRole, Response, ToolCall
 from ...core.context import ToolResult as ContextToolResult
 from ...core.llm.types import LLMContentBlock, LLMMessage, LLMRequest
+from ...memory.board import entry_tokens
 from ...memory.failed_turns import failed_turn_metadata
 from ...logging.trace_context import (
     bound_loop_index,
@@ -374,8 +375,12 @@ async def _persist_turn_payload(
         agent_response=response.text,
         signals=signals,
         context_tokens=int(context_tokens),
-        # The entry's size on the board: the request's context size.
-        tokens=int(context_tokens),
+        tokens=entry_tokens(
+            agent_id=runtime.agent_id,
+            user_message=message,
+            agent_response=response.text,
+            metadata=response_metadata,
+        ),
         metadata=response_metadata,
         workflow_id=workflow_id,
         workflow_run_id=workflow_run_id,
@@ -1113,6 +1118,12 @@ async def persist_failed_turn(
             _int_or_zero(latest_turn.get("context_tokens"))
             if latest_turn is not None
             else 0
+        ),
+        tokens=entry_tokens(
+            agent_id=runtime.agent_id,
+            user_message=message,
+            agent_response="",
+            metadata=metadata,
         ),
         metadata=metadata,
     )

@@ -41,6 +41,9 @@ class RequestView:
     agent_id: str
     request_id: str
     started_at: float
+    # The agent the companion passed the message to, once that agent's
+    # request starts; None while the companion is still deciding.
+    routed_agent: str | None = None
     # The event the request runs for.
     event_id: str | None = None
     status: str = RUNNING
@@ -93,6 +96,14 @@ class Text:
 
 
 @dataclass(frozen=True)
+class Routed:
+    """Another agent's request took over the message."""
+
+    view: RequestView
+    agent_id: str
+
+
+@dataclass(frozen=True)
 class Step:
     """One model turn ended."""
 
@@ -140,7 +151,7 @@ class End:
     view: RequestView
 
 
-Output = Text | Step | Tool | Interaction | Ack | End
+Output = Text | Routed | Step | Tool | Interaction | Ack | End
 
 
 def split_complete_markdown(buffer: str) -> tuple[str, str]:
@@ -339,6 +350,12 @@ def reduce(view: RequestView, event: Mapping[str, Any], now: float) -> list[Outp
         if view.status not in ENDED:
             view.status = RUNNING
             view.ended_at = None
+        # An event's stream carries the companion's frames, then the frames
+        # of the agent it routed the message to.
+        agent_id = str(data.get("agent_id") or "").strip()
+        if agent_id and agent_id not in (view.agent_id, view.routed_agent):
+            view.routed_agent = agent_id
+            return [Routed(view, agent_id)]
         return []
 
     if name == "request.interaction.create":

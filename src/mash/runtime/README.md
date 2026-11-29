@@ -301,9 +301,10 @@ lifecycle.
     summary and every entry after it, each labelled with its number and
     author (`build_board_context`); the context load records the position
     read, and recovery rebuilds from it
-  - the board's summary when its last entry's `board_tokens` reaches the
-    companion's `compaction_token_threshold` (`compact_board_if_full`), and
-    `/compact` on a conversation
+  - the board's summary (`compact_session`): `auto` when the last entry's
+    `board_tokens` reached the companion's `compaction_token_threshold`, which
+    the host asks for after each turn ends; `manual` for `/compact`. The
+    summary's model call is recorded as a `chat.end` in the summary's trace
   - the context of any other request (`build_request_context`): its system
     prompt and message, with no history; only the companion compacts
   - context serialization/deserialization

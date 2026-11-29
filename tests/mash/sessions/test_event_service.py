@@ -21,6 +21,11 @@ class _Requests:
         self.submitted: list[str] = []
         self.refuse: set[str] = set()
         self.cancelled: list[str] = []
+        # (session id, reason) per compaction the watcher asked for, and
+        # whether the event was still open when it asked.
+        self.compactions: list[tuple[str, str, bool]] = []
+        self.compact_error: Exception | None = None
+        self.store: Any = None
 
     async def has_request(self, request_id: str) -> bool:
         return request_id in self.existing
@@ -41,6 +46,14 @@ class _Companion:
     async def cancel_request(self, request_id: str) -> dict:
         self._requests.cancelled.append(request_id)
         return {}
+
+    async def compact_session(self, session_id: str, *, reason: str = "manual") -> dict:
+        events = await self._requests.store.list_events(session_id=session_id)
+        still_open = any(e.status == "started" for e in events)
+        self._requests.compactions.append((session_id, reason, still_open))
+        if self._requests.compact_error is not None:
+            raise self._requests.compact_error
+        return {"summary_text": "", "trace_id": ""}
 
 
 class _Pool:
@@ -80,6 +93,7 @@ class EventServiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.requests = _Requests()
         self.store = EventStore(URL, PolicyStore(URL))
+        self.requests.store = self.store
 
     async def _until(self, check, timeout: float = 5.0) -> None:
         deadline = asyncio.get_running_loop().time() + timeout
@@ -151,3 +165,21 @@ class EventServiceTests(unittest.IsolatedAsyncioTestCase):
         service.host_defined("assistant")
         await self._until(lambda: self._done(1))
         await service.close()
+
+    async def test_the_board_is_summarized_after_each_turn_before_the_event_closes(self) -> None:
+        service = EventService(_Pool(self.requests), self.store)
+        await service.start()
+        await service.post_event("s-1", _new("e-1"))
+        await service.post_event("s-1", _new("e-2"))
+        await self._until(lambda: self._done(2))
+        await service.close()
+        self.assertEqual(self.requests.compactions, [("s-1", "auto", True)] * 2)
+
+    async def test_a_failed_summary_still_closes_the_event(self) -> None:
+        self.requests.compact_error = RuntimeError("model down")
+        service = EventService(_Pool(self.requests), self.store)
+        await service.start()
+        await service.post_event("s-1", _new("e-1"))
+        await self._until(lambda: self._done(1))
+        await service.close()
+        self.assertEqual(len(self.requests.compactions), 1)

@@ -14,6 +14,7 @@ import copy
 from typing import Any
 from unittest.mock import patch
 
+from mash.memory.board import entry_tokens
 from mash.runtime.engine import loop as loop_module
 from mash.runtime.engine.rebuild import rebuild_request_state
 from mash.runtime.events import RuntimeEventType
@@ -124,7 +125,14 @@ class BoardContextTests(_BoardCase):
         entry = await self.memory_store.last_entry(SESSION)
         self.assertEqual((entry["seq"], entry["agent_id"]), (2, "replay-app"))
         self.assertEqual((entry["user_message"], entry["agent_response"]), ("next", "answered"))
-        self.assertEqual((entry["tokens"], entry["board_tokens"]), (40, 45))
+        # The entry's size is its text on the board, not the request's context.
+        size = entry_tokens(
+            agent_id="replay-app",
+            user_message="next",
+            agent_response="answered",
+            metadata=entry["metadata"],
+        )
+        self.assertEqual((entry["tokens"], entry["board_tokens"]), (size, 5 + size))
 
     async def test_the_context_load_records_the_position_and_recovery_rebuilds_it(self) -> None:
         await self._entry("e1", "inbox")
@@ -211,6 +219,13 @@ class BoardCompactionInRequestsTests(_BoardCase):
             (3, "companion", trace_id, "summary"),
         )
         self.assertIn("[entry 2 · fudge]", provider.summaries[0])
+        # The summary's model call is on record in the summary's trace.
+        [call] = await self.runtime_store.list_events(
+            "companion", trace_id=trace_id, event_type_prefix="chat.end"
+        )
+        self.assertEqual((call.session_id, call.request_id), (SESSION, None))
+        self.assertEqual(call.payload["board_summary"]["seq"], 3)
+        self.assertIn("gen_ai.usage.output_tokens", call.payload["attributes"])
 
 
 class BoardToolsInRequestsTests(_BoardCase):

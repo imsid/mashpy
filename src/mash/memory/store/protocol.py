@@ -78,7 +78,7 @@ class MemoryStore(Protocol):
     ) -> int:
         """Append an entry (a turn) to the session with the session's next ``seq``.
 
-        Returns the entry's ``seq``. ``tokens`` is the entry's size and
+        Returns the entry's ``seq``. ``tokens`` is the entry's size on the board (``board.entry_tokens``) and
         ``board_tokens`` becomes the previous entry's ``board_tokens`` plus
         ``tokens``, or ``tokens`` alone for a ``BOARD_SUMMARY`` entry.
         ``context_tokens`` is the size of the turn's context: the input and
