@@ -9,6 +9,22 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.44.0](https://github.com/imsid/mashpy/compare/mashpy-v0.43.0...mashpy-v0.44.0) (2026-11-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **board:** board observability in the API, CLI and admin UI ([#311](https://github.com/imsid/mashpy/issues/311))
+
+### Features
+
+* **board:** board observability in the API, CLI and admin UI ([#311](https://github.com/imsid/mashpy/issues/311)) ([7e5997e](https://github.com/imsid/mashpy/commit/7e5997e10d9323ba89473f67c9cc082fc604fbc6))
+
+
+### Documentation
+
+* merge brief into architecture overview, drop sdk-reference, tidy nav ([#309](https://github.com/imsid/mashpy/issues/309)) ([1f2c258](https://github.com/imsid/mashpy/commit/1f2c258ac83c84098c03f5937824441c6cfb2130))
+
 ## [0.43.0](https://github.com/imsid/mashpy/compare/mashpy-v0.42.1...mashpy-v0.43.0) (2026-11-29)
 
 
