@@ -8,7 +8,7 @@ from typing import Any
 from conftest import build_test_stores
 from mash.core.llm import LLMProvider
 from mash.core.llm.types import LLMContentBlock, LLMRequest, LLMResponse, LLMTokenUsage
-from mash.memory.board import compact_board, entry_tokens, render_board
+from mash.memory.board import board_stats, compact_board, entry_tokens, render_board
 
 SESSION = "conv-1"
 
@@ -36,7 +36,7 @@ class _Summarizer(LLMProvider):
         del logger, agent_id
 
 
-class BoardCompactionTests(unittest.IsolatedAsyncioTestCase):
+class _BoardTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         _, self.store = build_test_stores()
         self.llm = _Summarizer()
@@ -67,6 +67,8 @@ class BoardCompactionTests(unittest.IsolatedAsyncioTestCase):
             **kwargs,
         )
 
+
+class BoardCompactionTests(_BoardTestCase):
     async def test_below_the_threshold_nothing_is_written(self) -> None:
         await self._entry("e1", "inbox", 60)
         await self._entry("e2", "fudge", 39)
@@ -146,3 +148,63 @@ class BoardCompactionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("[entry 1 · inbox · failed]\n<failed_request>", text)
         self.assertIn("[entry 2 · companion · workflow run]\nUser: import\ncompanion: ran", text)
+
+
+class BoardStatsTests(_BoardTestCase):
+    """The board in numbers: size, headroom, last summary, share by author."""
+
+    async def _stats(self, threshold: int = 1000) -> dict[str, Any]:
+        return board_stats(await self.store.read_board(SESSION), threshold=threshold)
+
+    async def test_an_empty_board(self) -> None:
+        stats = await self._stats()
+        self.assertEqual(
+            (stats["board_tokens"], stats["headroom"], stats["last_seq"]), (0, 1000, 0)
+        )
+        self.assertIsNone(stats["last_summary"])
+        self.assertEqual(stats["by_author"], [])
+
+    async def test_each_author_fills_its_share_and_workflows_count_apart(self) -> None:
+        await self._entry("e1", "inbox", 60)
+        await self._entry("e2", "fudge", 30)
+        await self._entry("e3", "inbox", 90)
+        await self._entry("e4", "companion", 20, type="workflow_result", workflow_id="imports")
+        await self._entry("e5", "fudge", 0, type="failed_request", error={"error": "boom"})
+
+        stats = await self._stats()
+
+        self.assertEqual((stats["board_tokens"], stats["headroom"]), (200, 800))
+        self.assertEqual(stats["entries_since_summary"], 5)
+        self.assertEqual(
+            [(r["author"], r["kind"], r["entries"], r["tokens"], r["largest"])
+             for r in stats["by_author"]],
+            [("inbox", "agent", 2, 150, 90), ("fudge", "agent", 2, 30, 30),
+             ("imports", "workflow", 1, 20, 20)],
+        )
+        self.assertEqual(sum(r["tokens"] for r in stats["by_author"]), stats["board_tokens"])
+        self.assertAlmostEqual(stats["by_author"][0]["share"], 0.75)
+
+    async def test_after_a_summary_the_board_restarts_from_it(self) -> None:
+        await self._entry("e1", "inbox", 100)
+        summary = await self._compact()
+        await self._entry("e3", "fudge", 40)
+
+        stats = await self._stats(threshold=100)
+
+        size = summary["tokens"]
+        self.assertEqual(stats["board_tokens"], size + 40)
+        self.assertEqual(stats["headroom"], 100 - size - 40)
+        self.assertEqual(stats["entries_since_summary"], 1)
+        self.assertEqual(
+            {k: stats["last_summary"][k] for k in ("seq", "covers", "reason", "tokens")},
+            {"seq": 2, "covers": [1, 1], "reason": "auto", "tokens": size},
+        )
+        self.assertEqual(
+            sorted((r["author"], r["kind"], r["tokens"]) for r in stats["by_author"]),
+            [("fudge", "agent", 40), ("summary", "summary", size)],
+        )
+
+    async def test_compaction_off_has_no_headroom(self) -> None:
+        await self._entry("e1", "inbox", 10)
+        stats = await self._stats(threshold=0)
+        self.assertIsNone(stats["headroom"])

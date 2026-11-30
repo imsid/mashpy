@@ -55,7 +55,7 @@ def test_help_groups_the_commands() -> None:
     assert headings == ["Session", "Requests", "Deployment", "REPL"]
     session = lines[lines.index("Session") + 1 : lines.index("Requests")]
     assert [line.split()[0] for line in session if line] == [
-        "/compact", "/copy", "/new", "/resume", "/usage"
+        "/board", "/compact", "/copy", "/new", "/resume", "/usage"
     ]
     assert any(line.startswith("  /exit") and "(also /quit, /q)" in line for line in lines)
     for removed in ("/status", "/session ", "/sessions", "/history", "/host", "/agent "):
@@ -193,6 +193,49 @@ def test_usage_shows_each_agent_and_the_agents_it_routed_to() -> None:
         line.split() == ["Total", "5", "58k", "3.8k", "30k", "900"] for line in lines
     )
     assert "Today" not in out
+
+
+# --- /board --------------------------------------------------------------------
+
+
+def _board_host() -> FakeHost:
+    host = FakeHost()
+    host.history["s-1"] = [
+        {"user_message": "first", "agent_response": "one", "tokens": 1200, "board_tokens": 1200},
+        {"user_message": "fix it", "agent_response": "done", "tokens": 41_000,
+         "board_tokens": 42_200, "agent_id": "coder", "author": "coder"},
+    ]
+    host.board = {
+        "threshold": 100_000, "board_tokens": 42_200, "headroom": 57_800,
+        "last_summary": None,
+        "by_author": [
+            {"author": "coder", "kind": "agent", "entries": 1, "tokens": 41_000,
+             "share": 0.9716, "largest": 41_000},
+            {"author": "primary", "kind": "agent", "entries": 1, "tokens": 1200,
+             "share": 0.0284, "largest": 1200},
+        ],
+    }
+    return host
+
+
+def test_board_shows_size_headroom_and_share_by_author() -> None:
+    out, _ = say("/board", host=_board_host())
+    lines = [line.split() for line in out.splitlines() if line.strip()]
+    assert any(" ".join(line).startswith("Board 42k / 100k tokens · 58k until the next summary")
+               for line in lines)
+    assert ["No", "summary", "yet"] in lines
+    assert ["coder", "agent", "1", "41k", "97%", "41k"] in lines
+    assert ["primary", "agent", "1", "1.2k", "3%", "1.2k"] in lines
+
+
+def test_board_entries_and_one_entry_in_full() -> None:
+    out, _ = say("/board entries", "/board 2", "/board 9", host=_board_host())
+    lines = [line.split() for line in out.splitlines() if line.strip()]
+    assert ["1", "primary", "turn", "1.2k", "1.2k"] in lines
+    assert ["2", "coder", "turn", "41k", "42k"] in lines
+    assert "entry 2 · coder · turn" in out
+    assert "fix it" in out and "done" in out
+    assert "No entry 9 on this board." in out
 
 
 def test_usage_of_one_agent_has_no_total_row() -> None:

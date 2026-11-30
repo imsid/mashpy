@@ -142,6 +142,10 @@ class EventServiceTests(unittest.IsolatedAsyncioTestCase):
         first, second = await self.store.list_events(session_id="s-1")
         self.assertEqual((first.status, first.error["error_type"]), ("failed", "refused"))
         self.assertEqual(second.status, "completed")
+        # The event reports the message it posted, so a client can replay it.
+        described = await service.describe(second)
+        self.assertEqual(described["message"], second.body["message"])
+        self.assertTrue(described["message"])
 
     async def _closed(self, count: int) -> bool:
         return sum(s in ("completed", "failed", "cancelled") for s in await self._statuses()) == count

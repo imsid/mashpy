@@ -234,6 +234,24 @@ def test_the_debug_flag_starts_at_the_detail_level() -> None:
     assert "1 step · 0 tools · 1.2k tokens" in out
 
 
+def test_the_status_bar_shows_the_sessions_input_output_and_cached_tokens() -> None:
+    host = FakeHost()
+    host.session = {
+        "total_tokens": 61_800,
+        "usage": {"input_tokens": 58_000, "output_tokens": 3800, "cache_read_tokens": 30_000},
+    }
+    host.script("r-1", *simple())
+    bar: list[str] = []
+
+    async def script(d: ReplDriver) -> None:
+        await d.say("hello")
+        bar.append("".join(text for _, text in d.repl._toolbar()))
+
+    run(script, host)
+    assert "58k in · 3.8k out · 30k cached" in bar[0]
+    assert "61.8k" not in bar[0] and "62k tokens" not in bar[0]
+
+
 def test_ctrl_o_switches_the_detail_level() -> None:
     host = FakeHost()
     host.script("r-1", chat_end("response", text="One.", input_tokens=10, output_tokens=1), completed("One."))
@@ -521,17 +539,22 @@ def _sessions(host: FakeHost) -> None:
         {"session_id": "s-solar", "first_message": "compare solar quotes",
          "turn_count": 1, "last_activity_at": _time.time() - 3 * 86400},
     ]
-    host.history["s-solar"] = [
-        {"user_message": "compare solar quotes", "agent_response": "Quote B is cheaper."},
-    ]
-    host.history["s-bills"] = [
-        {"user_message": "first", "agent_response": "one"},
-        {"user_message": "why was march high", "agent_response": "Heating."},
-        {"user_message": "and april?", "agent_response": "Lower."},
-    ]
+    host.past("s-solar", "compare solar quotes", "p-solar",
+              chat_end("response", text="Quote B is cheaper."), completed("Quote B is cheaper."))
+    host.past("s-bills", "first", "p-b1", chat_end("response", text="one"), completed("one"))
+    host.past(
+        "s-bills", "why was march high", "p-b2",
+        {"event": "request.accepted", "data": {"agent_id": "energy"}},
+        tool_start("c1", "read_bills", {"month": "march"}),
+        tool_end("c1", "read_bills", content="412 kWh"),
+        chat_end("response", text="Heating."),
+        completed("Heating."),
+    )
+    host.past("s-bills", "and april?", "p-b3", chat_end("response", text="Lower."),
+              completed("Lower."))
 
 
-def test_a_resumed_session_starts_with_its_last_two_turns() -> None:
+def test_a_resumed_session_replays_every_message_as_it_ran() -> None:
     host = FakeHost()
     _sessions(host)
     host.script("r-1", *simple())
@@ -541,13 +564,54 @@ def test_a_resumed_session_starts_with_its_last_two_turns() -> None:
 
     d = run(script, host, target={"session_id": "s-bills", "resumed": True,
                                   "title": "why was march high"})
-    lines = [line.rstrip() for line in d.output.splitlines()]
+    lines = [line.rstrip() for line in d.output.splitlines() if line.strip()]
     assert lines[0] == "mash · app-1 · p-1 · why was march high · /help for commands"
+    # Every message, in order, with its route and tool call, in full.
     assert lines[1:9] == [
-        "", "› why was march high", "", "Heating.", "", "› and april?", "", "Lower.",
+        "› first", "one", "› why was march high", "  → energy",
+        "  ✓ read_bills(month=march)", "Heating.", "› and april?", "Lower.",
     ]
-    assert "› first" not in lines
+    assert d.repl.last_answer == "Hello there."
     assert host.submitted[0]["session_id"] == "s-bills"
+
+
+def test_a_replayed_question_shows_with_the_answer_it_got() -> None:
+    host = FakeHost()
+    host.past(
+        "s-old", "delete the draft", "p-1",
+        interaction("i-1", "approval", "Approve delete_file?",
+                    tool_calls=[{"id": "c1", "name": "delete_file", "arguments": {"path": "a.md"}}]),
+        ack("i-1", "approve"),
+        chat_end("response", text="Deleted."),
+        completed("Deleted."),
+    )
+
+    async def script(d: ReplDriver) -> None:
+        await asyncio.sleep(0.05)
+
+    d = run(script, host, target={"session_id": "s-old", "resumed": True})
+    assert "Approve delete_file?" in d.output
+    assert "  → approve" in d.output
+    assert "Deleted." in d.output
+    # Replayed, not asked again.
+    assert host.answers == []
+
+
+def test_a_running_event_is_followed_live_after_the_replay() -> None:
+    host = FakeHost()
+    host.past("s-old", "first", "p-1", chat_end("response", text="one"), completed("one"))
+    gate = Gate()
+    host.past("s-old", "second", "p-2", chat_end("response", text="Two."), gate,
+              completed("Two."), status="running")
+
+    async def script(d: ReplDriver) -> None:
+        await d.until(lambda: d.repl.running())
+        gate.open()
+        await d.until(lambda: not d.repl.running())
+
+    d = run(script, host, target={"session_id": "s-old", "resumed": True})
+    lines = [line.rstrip() for line in d.output.splitlines() if line.strip()]
+    assert lines[1:5] == ["› first", "one", "› second", "Two."]
 
 
 def test_resume_picks_one_of_the_apps_sessions() -> None:
@@ -568,6 +632,29 @@ def test_resume_picks_one_of_the_apps_sessions() -> None:
     assert "· compare solar quotes ·" in d.output
     assert "› compare solar quotes" in d.output
     assert host.submitted[0]["session_id"] == "s-solar"
+
+
+def test_the_picker_leaves_out_the_current_session() -> None:
+    host = FakeHost()
+    _sessions(host)
+
+    async def script(d: ReplDriver) -> None:
+        d.type("/resume" + ENTER)
+        await d.until(lambda: ("list_sessions", ("companion", "app-1", 20)) in host.calls)
+        await asyncio.sleep(0.05)
+        d.type(ENTER)
+        await d.until(lambda: d.repl.context.session_id == "s-bills")
+        d.type("/resume" + ENTER)
+        await d.until(
+            lambda: len([c for c in host.calls if c[0] == "list_sessions"]) == 2
+        )
+        await asyncio.sleep(0.05)
+        # The first row is now the other session, not this one again.
+        d.type(ENTER)
+        await d.until(lambda: d.repl.context.session_id == "s-solar")
+
+    d = run(script, host)
+    assert d.output.count("› why was march high") == 1
 
 
 def test_resume_can_be_left_with_ctrl_c_and_says_when_there_is_nothing() -> None:
@@ -598,7 +685,7 @@ def test_new_starts_a_new_session() -> None:
         await d.say("two")
 
     d = run(script, host)
-    assert "New session." in d.output
+    assert d.output.count("mash · app-1 · p-1 · /help for commands") == 2
     first, second = (s["session_id"] for s in host.submitted)
     assert first == "s-1" and second not in ("s-1", "")
     assert d.repl.context.session_id == second

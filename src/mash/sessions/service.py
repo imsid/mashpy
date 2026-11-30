@@ -277,6 +277,7 @@ class EventService:
             "seq": record.seq,
             "status": status,
             "app_id": record.app_id,
+            "message": str(record.body.get("message") or ""),
             "interactions": interactions,
             "response": record.response,
             "error": record.error,

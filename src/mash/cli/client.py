@@ -334,6 +334,19 @@ class MashHostClient:
         data = response.json()["data"]
         return data if isinstance(data, dict) else {}
 
+    def list_events(
+        self, session_id: str, *, after_seq: int = 0, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        """The session's events in ``seq`` order, after ``after_seq``."""
+        query: dict[str, Any] = {"after_seq": after_seq}
+        if limit is not None:
+            query["limit"] = limit
+        response = self._request("GET", self._events_path(session_id), query=query)
+        events = response.json()["data"].get("events")
+        if not isinstance(events, list):
+            return []
+        return [event for event in events if isinstance(event, dict)]
+
     def get_event(self, session_id: str, event_id: str) -> dict[str, Any]:
         response = self._request("GET", self._events_path(session_id, event_id))
         data = response.json()["data"]
@@ -597,6 +610,38 @@ class MashHostClient:
         if not isinstance(turns, list):
             return []
         return [turn for turn in turns if isinstance(turn, dict)]
+
+    def get_board(self, session_id: str) -> dict[str, Any]:
+        """The conversation's board in numbers: size, headroom, last summary,
+        share by author."""
+        response = self._request(
+            "GET", f"/api/v1/sessions/{quote(session_id, safe='')}/board"
+        )
+        return response.json()["data"]
+
+    def get_board_entries(
+        self,
+        session_id: str,
+        *,
+        after: int | None = None,
+        before: int | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """The conversation's entries with ``after < seq < before``, in full."""
+        query = {
+            key: value
+            for key, value in (("after", after), ("before", before), ("limit", limit))
+            if value is not None
+        }
+        response = self._request(
+            "GET",
+            f"/api/v1/sessions/{quote(session_id, safe='')}/board/entries",
+            query=query or None,
+        )
+        entries = response.json()["data"].get("entries")
+        if not isinstance(entries, list):
+            return []
+        return [entry for entry in entries if isinstance(entry, dict)]
 
     def get_reasoning_trace(
         self,

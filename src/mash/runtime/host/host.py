@@ -362,7 +362,8 @@ class Host:
         return resolved_agent_id
 
     def get_agent_model_settings(self, agent_id: str) -> dict[str, Any]:
-        """The agent's ``model`` and ``max_steps``, read from its spec once.
+        """The agent's ``model``, ``max_steps`` and
+        ``compaction_token_threshold``, read from its spec once.
 
         Best-effort like ``_snapshot_agent_spec``: a value the spec can't build
         (e.g. missing provider credentials) is None.
@@ -372,9 +373,15 @@ class Host:
         if cached is not None:
             return cached
         spec = self._registered[resolved_agent_id].definition
-        settings: dict[str, Any] = {"model": None, "max_steps": None}
+        settings: dict[str, Any] = {
+            "model": None,
+            "max_steps": None,
+            "compaction_token_threshold": None,
+        }
         try:
-            settings["max_steps"] = spec.build_agent_config().max_steps
+            config = spec.build_agent_config()
+            settings["max_steps"] = config.max_steps
+            settings["compaction_token_threshold"] = config.compaction_token_threshold
         except Exception:  # pragma: no cover - defensive
             pass
         try:

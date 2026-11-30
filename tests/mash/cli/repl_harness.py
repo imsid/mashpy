@@ -178,6 +178,10 @@ class FakeHost:
         # The app's sessions, newest first, and each session's turns.
         self.sessions: list[dict[str, Any]] = []
         self.history: dict[str, list[dict[str, Any]]] = {}
+        # Each session's past events, as list_events reports them.
+        self.session_events: dict[str, list[dict[str, Any]]] = {}
+        # What /board's board read answers, over the computed last_seq.
+        self.board: dict[str, Any] = {}
         # workflow id -> its runs; run id -> the run stream's events and gates.
         self.workflow_runs: dict[str, list[dict[str, Any]]] = {}
         self.workflow_scripts: dict[str, list[Any]] = {}
@@ -189,6 +193,27 @@ class FakeHost:
 
     def script(self, request_id: str, *events: Any) -> None:
         self.scripts[request_id] = list(events)
+
+    def past(
+        self, session_id: str, message: str, request_id: str, *frames: Any,
+        status: str = "completed",
+    ) -> None:
+        """An event of ``session_id`` from before the REPL came to it; its
+        stream replays ``frames``."""
+        event_id = f"e-{request_id}"
+        self.events[event_id] = request_id
+        self.scripts[request_id] = list(frames)
+        rows = self.session_events.setdefault(session_id, [])
+        rows.append(
+            {"event_id": event_id, "request_id": request_id, "seq": len(rows) + 1,
+             "status": status, "message": message, "received_at": 100.0,
+             "started_at": 100.0, "closed_at": 102.0 if status != "running" else None}
+        )
+
+    def list_events(self, session_id, *, after_seq=0, limit=None):
+        self.calls.append(("list_events", (session_id, after_seq)))
+        rows = [r for r in self.session_events.get(session_id, []) if r["seq"] > after_seq]
+        return rows[:limit] if limit else rows
 
     def _next_id(self) -> str:
         self._count += 1
@@ -340,9 +365,24 @@ class FakeHost:
         self.calls.append(("list_sessions", (agent_id, app_id, limit)))
         return list(self.sessions)
 
-    def get_history(self, agent_id, session_id, *, limit=None):
-        turns = self.history.get(session_id, [])
-        return turns[-limit:] if limit else list(turns)
+    def _entries(self, session_id):
+        return [
+            {"seq": index, "author": "primary", "kind": "turn", **turn}
+            for index, turn in enumerate(self.history.get(session_id, []), 1)
+        ]
+
+    def get_board(self, session_id):
+        entries = self._entries(session_id)
+        return {"session_id": session_id, "last_seq": len(entries), **self.board}
+
+    def get_board_entries(self, session_id, *, after=None, before=None, limit=None):
+        entries = [
+            e for e in self._entries(session_id)
+            if (after is None or e["seq"] > after) and (before is None or e["seq"] < before)
+        ]
+        if limit is not None:
+            entries = entries[-limit:] if after is None and before is not None else entries[:limit]
+        return entries
 
     def get_session(self, agent_id, session_id):
         return {"agent_id": agent_id, "session_id": session_id, **self.session}

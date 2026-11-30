@@ -74,8 +74,8 @@ Host-facing commands
 - `agents [common]`: list every agent on the host, built-in ones included, and their display names.
 - `workflows [common]`: list the deployment's workflows with step count and step kinds.
 - `sessions [common]`: list sessions for the target agent.
-- `history [common] --session-id ID [--limit N]`: show turns for a specific remote session.
-- `repl [common] [--session-id ID | --continue | --resume] [--debug]`: start the REPL on the host, for the resolved app and policy. Each message is an event in the REPL's session. Without a session flag it starts a new session. `--continue` goes on in the app's most recent session, `--resume` opens a picker of the app's sessions (first message, turns, time since last activity), and `--session-id` names one. A resumed session starts with its last two turns, dimmed. `--debug` starts it at the detail level, which Ctrl-O also switches. It needs an app and a policy from the flags or `mash connect`. `repl` and `run` take no `--agent`: to talk to one agent, deploy a host with that agent.
+- `history [common] --session-id ID [--limit N]`: show a session's turns, the last N with `--limit`. On a host these are the conversation's board entries, whichever agent wrote them; with `--agent ID`, that agent's own turns.
+- `repl [common] [--session-id ID | --continue | --resume] [--debug]`: start the REPL on the host, for the resolved app and policy. Each message is an event in the REPL's session. Without a session flag it starts a new session. `--continue` goes on in the app's most recent session, `--resume` opens a picker of the app's sessions (first message, turns, time since last activity), and `--session-id` names one. A resumed session prints as it ran: every message replays its event's stream, so routes, tool calls, questions with the answers they got, and answers show as they did live. A message still running in it is followed live, and queued ones wait behind it. `--debug` starts it at the detail level, which Ctrl-O also switches. It needs an app and a policy from the flags or `mash connect`. `repl` and `run` take no `--agent`: to talk to one agent, deploy a host with that agent.
 - `run [common] [MESSAGE] [--session-id ID | --continue] [--json]`: post one event, print its answer and exit. The message is the argument, or stdin when there is none (`git diff | mash run`). The answer goes to stdout as the agent wrote it. Tool and subagent lines go to stderr when stderr is a terminal, so a pipe gets the answer alone. `--json` prints each stream event as one JSON object per line. Without a session flag the event starts a new session. The exit status is 0 when the request completed, 1 when it failed, 2 when it asked for input (an approval, a question, a browser handoff), in which case it is cancelled, and 130 on Ctrl-C, which also cancels it.
 - `workflow list [common]`: list the workflows the target can run.
 - `workflow run [common] WORKFLOW_ID [--input JSON | --input @FILE] [--dedup-key KEY] [--no-follow]`: start a run for the connection's app and policy and follow its steps to the result. `--no-follow` prints the run id and exits. A workflow of code steps runs without them.
@@ -148,9 +148,10 @@ offered after its name.
 
 Session
 
-- `/new`: start a new session without leaving the REPL.
-- `/resume`: open the session picker and go on in the session you choose. Neither works while a request runs in the foreground.
+- `/new`: start a new session without leaving the REPL. The screen and its scrollback are cleared.
+- `/resume`: open the session picker (the sessions other than this one) and go on in the one you choose. The screen and its scrollback are cleared and the session replays as it ran, as `--resume` does at start. Neither works while a request runs in the foreground.
 - `/compact`: summarize the conversation's board so far. Later requests start from the summary.
+- `/board`: the conversation's board: its size against the companion's threshold, the headroom before the next summary, the last summary (entry, when, entries covered, auto or manual, size) and the share each author filled. `/board entries` lists the entries since the last summary, one line each with the tokens it added and the board's size after it; `/board entries all` lists every entry; `/board <n>` prints entry `n` in full.
 - `/usage`: the tokens the session used, one row per agent with its model, runs, input, output and cache tokens. On a host the companion's row comes first and each agent it routed to (`↳`) follows; a totals row closes the table.
 - `/copy`: copy the last answer to the system clipboard. `/copy code` copies its last code block. Where there is no system clipboard, Ctrl-Y pastes the text into the input.
 
@@ -208,8 +209,10 @@ like any other terminal output.
   level adds a line per model step (action, tokens, time), tool results, and
   a totals line when a request ends.
 - Ctrl-L clears the screen.
-- The status bar shows the host, the session's tokens (the requests the
-  companion routed included), and the keys that apply.
+- The status bar shows the host, the session's input, output and cached input
+  tokens (`58k in · 3.8k out · 30k cached`, the requests the companion routed
+  included), and the keys that apply. The counts are each provider's own:
+  Anthropic's input leaves cached input out, OpenAI's and Gemini's count it.
 
 When stdin is a pipe or a file, the REPL reads one message or command per
 line and runs each to its end before reading the next. Nothing is live in
