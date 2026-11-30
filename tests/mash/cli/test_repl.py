@@ -234,6 +234,24 @@ def test_the_debug_flag_starts_at_the_detail_level() -> None:
     assert "1 step · 0 tools · 1.2k tokens" in out
 
 
+def test_the_status_bar_shows_the_sessions_input_output_and_cached_tokens() -> None:
+    host = FakeHost()
+    host.session = {
+        "total_tokens": 61_800,
+        "usage": {"input_tokens": 58_000, "output_tokens": 3800, "cache_read_tokens": 30_000},
+    }
+    host.script("r-1", *simple())
+    bar: list[str] = []
+
+    async def script(d: ReplDriver) -> None:
+        await d.say("hello")
+        bar.append("".join(text for _, text in d.repl._toolbar()))
+
+    run(script, host)
+    assert "58k in · 3.8k out · 30k cached" in bar[0]
+    assert "61.8k" not in bar[0] and "62k tokens" not in bar[0]
+
+
 def test_ctrl_o_switches_the_detail_level() -> None:
     host = FakeHost()
     host.script("r-1", chat_end("response", text="One.", input_tokens=10, output_tokens=1), completed("One."))

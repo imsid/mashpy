@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..memory.board import board_stats, entry_author, entry_kind
 from ..memory.store import MemoryStore
 from .events import RuntimeStore
 from .events.types import usage_totals
@@ -78,32 +79,56 @@ async def session_info(
 async def history_turns(
     store: MemoryStore, *, agent_id: str, session_id: str, limit: int | None = None
 ) -> list[dict[str, Any]]:
-    """The session's turns, oldest first: the last ``limit`` when given.
+    """The agent's own turns in the session, oldest first: the last ``limit``
+    when given. A conversation's entries, whichever agent wrote them, are
+    ``board_entries``."""
+    return await store.get_turns(session_id=session_id, agent_id=agent_id, limit=limit)
 
-    On the companion the session is a conversation, and its turns are the
-    board's entries, whichever agent wrote them.
-    """
-    if not _is_companion(agent_id):
-        return await store.get_turns(session_id=session_id, agent_id=agent_id, limit=limit)
-    if limit is None:
-        entries = await store.read_entries(session_id)
-    else:
-        last = await store.last_entry(session_id)
-        entries = (
-            []
-            if last is None
-            else await store.read_entries(
-                session_id, before=int(last["seq"]) + 1, limit=max(0, int(limit))
-            )
-        )
-    return [
-        {
-            **entry,
-            "context_tokens": entry["board_tokens"],
-            "signals": {},
-        }
-        for entry in entries
-    ]
+
+async def board(store: MemoryStore, *, session_id: str, threshold: int) -> dict[str, Any]:
+    """A conversation's board in numbers: size against the companion's
+    ``threshold``, the last summary and the share each author filled."""
+    entries = await store.read_board(session_id)
+    return {"session_id": session_id, **board_stats(entries, threshold=threshold)}
+
+
+def _board_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    meta = entry.get("metadata") or {}
+    kind = entry_kind(entry)
+    row: dict[str, Any] = {
+        "seq": entry["seq"],
+        "trace_id": entry["trace_id"],
+        "agent_id": entry["agent_id"],
+        "author": entry_author(entry),
+        "kind": kind,
+        "workflow_id": meta.get("workflow_id") if kind == "workflow" else None,
+        "created_at": entry["created_at"],
+        "tokens": entry["tokens"],
+        "board_tokens": entry["board_tokens"],
+        "user_message": entry["user_message"],
+        "agent_response": entry["agent_response"],
+    }
+    if kind == "summary":
+        row["covers"] = meta.get("covers")
+        row["reason"] = meta.get("reason")
+    if kind == "failed":
+        row["error"] = meta.get("error")
+    return row
+
+
+async def board_entries(
+    store: MemoryStore,
+    *,
+    session_id: str,
+    after: int | None = None,
+    before: int | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """A conversation's entries with ``after < seq < before``, in ``seq``
+    order: each with its kind, author, size and running board size, in full.
+    With only ``before``, the last ``limit`` before it."""
+    entries = await store.read_entries(session_id, after=after, before=before, limit=limit)
+    return [_board_entry(entry) for entry in entries]
 
 
 async def list_sessions(

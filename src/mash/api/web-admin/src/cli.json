@@ -1449,6 +1449,11 @@
         "aliases": []
       },
       {
+        "name": "board",
+        "help": "The board's size, headroom and share by author (/board entries, /board <n>)",
+        "aliases": []
+      },
+      {
         "name": "browser",
         "help": "Sites the policy's browser is signed in to: /browser | forget <site>",
         "aliases": []

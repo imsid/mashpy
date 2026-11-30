@@ -598,6 +598,38 @@ class MashHostClient:
             return []
         return [turn for turn in turns if isinstance(turn, dict)]
 
+    def get_board(self, session_id: str) -> dict[str, Any]:
+        """The conversation's board in numbers: size, headroom, last summary,
+        share by author."""
+        response = self._request(
+            "GET", f"/api/v1/sessions/{quote(session_id, safe='')}/board"
+        )
+        return response.json()["data"]
+
+    def get_board_entries(
+        self,
+        session_id: str,
+        *,
+        after: int | None = None,
+        before: int | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """The conversation's entries with ``after < seq < before``, in full."""
+        query = {
+            key: value
+            for key, value in (("after", after), ("before", before), ("limit", limit))
+            if value is not None
+        }
+        response = self._request(
+            "GET",
+            f"/api/v1/sessions/{quote(session_id, safe='')}/board/entries",
+            query=query or None,
+        )
+        entries = response.json()["data"].get("entries")
+        if not isinstance(entries, list):
+            return []
+        return [entry for entry in entries if isinstance(entry, dict)]
+
     def get_reasoning_trace(
         self,
         agent_id: str,

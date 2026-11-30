@@ -99,6 +99,76 @@ def render_board(entries: List[Dict[str, Any]]) -> str:
     return "\n\n".join(parts)
 
 
+def entry_kind(entry: Dict[str, Any]) -> str:
+    """``summary``, ``workflow``, ``failed`` or ``turn``."""
+    kind = (entry.get("metadata") or {}).get("type")
+    if kind == BOARD_SUMMARY:
+        return "summary"
+    if kind == WORKFLOW_RESULT:
+        return "workflow"
+    if is_failed_turn(entry):
+        return "failed"
+    return "turn"
+
+
+def entry_author(entry: Dict[str, Any]) -> str:
+    """Who filled the entry: its workflow for a workflow run, which the
+    companion writes, else the agent that wrote it."""
+    if entry_kind(entry) == "workflow":
+        workflow_id = (entry.get("metadata") or {}).get("workflow_id")
+        if workflow_id:
+            return str(workflow_id)
+    return str(entry.get("agent_id") or "")
+
+
+def board_stats(entries: List[Dict[str, Any]], *, threshold: int) -> Dict[str, Any]:
+    """The board's size, headroom, last summary and share by author.
+
+    ``entries`` is the board as ``read_board`` returns it: the latest summary
+    and every entry after it. Its last entry's ``board_tokens`` is the sum of
+    their ``tokens``, so the author rows add up to it. ``headroom`` is None
+    when compaction is off (``threshold`` 0), and below 0 when a turn took the
+    board past the threshold and its summary is not written yet.
+    """
+    board_tokens = int(entries[-1]["board_tokens"]) if entries else 0
+    summary = entries[0] if entries and entry_kind(entries[0]) == "summary" else None
+    last_summary = None
+    if summary is not None:
+        meta = summary.get("metadata") or {}
+        last_summary = {
+            "seq": int(summary["seq"]),
+            "created_at": summary.get("created_at"),
+            "covers": meta.get("covers"),
+            "reason": meta.get("reason"),
+            "tokens": int(summary.get("tokens") or 0),
+        }
+    rows: Dict[tuple[str, str], Dict[str, Any]] = {}
+    for entry in entries:
+        kind = entry_kind(entry)
+        group = "summary" if kind == "summary" else "workflow" if kind == "workflow" else "agent"
+        author = "summary" if group == "summary" else entry_author(entry)
+        tokens = int(entry.get("tokens") or 0)
+        row = rows.setdefault(
+            (group, author),
+            {"author": author, "kind": group, "entries": 0, "tokens": 0, "largest": 0},
+        )
+        row["entries"] += 1
+        row["tokens"] += tokens
+        row["largest"] = max(row["largest"], tokens)
+    by_author = sorted(rows.values(), key=lambda row: (-row["tokens"], row["author"]))
+    for row in by_author:
+        row["share"] = row["tokens"] / board_tokens if board_tokens else 0.0
+    return {
+        "threshold": int(threshold),
+        "board_tokens": board_tokens,
+        "headroom": int(threshold) - board_tokens if threshold > 0 else None,
+        "last_seq": int(entries[-1]["seq"]) if entries else 0,
+        "entries_since_summary": len(entries) - (1 if summary is not None else 0),
+        "last_summary": last_summary,
+        "by_author": by_author,
+    }
+
+
 async def compact_board(
     store: MemoryStore,
     llm: LLMProvider,
@@ -187,7 +257,10 @@ __all__ = [
     "BOARD_COMPACTION_PROMPT",
     "CHARS_PER_TOKEN",
     "board_label",
+    "board_stats",
     "compact_board",
+    "entry_author",
+    "entry_kind",
     "entry_tokens",
     "render_board",
 ]

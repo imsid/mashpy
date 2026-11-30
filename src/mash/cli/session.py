@@ -38,6 +38,7 @@ from rich.markup import escape
 from mash.agents.companion import COMPANION_AGENT_ID
 
 from .ask import menu
+from .board import read_entries
 from .client import MashHostClient, MashHostClientError
 from .command_log import RemoteCommandEventLogger
 from .commands import CLIContext, Command, CommandRegistry, ExitRepl
@@ -224,7 +225,8 @@ class Repl:
         self._resumed = target.resumed
         self._exit_armed_at: float | None = None
         self._flash: tuple[str, float] | None = None
-        self._session_tokens: int | None = None
+        # The session's input, output and cached input tokens, for the status bar.
+        self._session_tokens: tuple[int, int, int] | None = None
         self._side_tasks: set[asyncio.Task[Any]] = set()
         # Sent messages that hold pastes -> what the input showed for them.
         self._typed: dict[str, str] = {}
@@ -388,8 +390,12 @@ class Repl:
             parts.append(self._flash[0])
         else:
             self._flash = None
-            if self._session_tokens:
-                parts.append(f"{fmt_tokens(self._session_tokens)} tokens")
+            if self._session_tokens and any(self._session_tokens):
+                tokens_in, tokens_out, cached = self._session_tokens
+                parts.append(
+                    f"{fmt_tokens(tokens_in)} in · {fmt_tokens(tokens_out)} out · "
+                    f"{fmt_tokens(cached)} cached"
+                )
             if self.detail:
                 parts.append("detail")
             if self.running():
@@ -545,7 +551,8 @@ class Repl:
                 self.renderer.error(f"Error: {exc}")
 
     async def _refresh_session_tokens(self) -> None:
-        """Read the session's token total for the status bar; best effort."""
+        """Read the session's input, output and cached tokens for the status
+        bar; best effort."""
         ctx = self.context
         try:
             info = await asyncio.to_thread(
@@ -553,9 +560,12 @@ class Repl:
             )
         except Exception:
             return
-        total = info.get("total_tokens")
-        if isinstance(total, int):
-            self._session_tokens = total
+        usage = info.get("usage") or {}
+        counts = tuple(
+            usage.get(key) for key in ("input_tokens", "output_tokens", "cache_read_tokens")
+        )
+        if all(isinstance(count, int) for count in counts):
+            self._session_tokens = counts
 
     async def _read_stream(self, view: RequestView, *, after: int = 0) -> None:
         """Read a message's event stream, or a request's own stream."""
@@ -926,7 +936,7 @@ class Repl:
         ctx = self.context
         try:
             turns = await asyncio.to_thread(
-                lambda: self.client.get_history(ctx.agent_id, ctx.session_id, limit=2)
+                lambda: read_entries(self.client, ctx.session_id, last=2)
             )
         except MashHostClientError as exc:
             self.renderer.warn(f"Could not read the session's history: {exc}")

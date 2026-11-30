@@ -9,6 +9,7 @@ import { FilterBar, FilterField, FilterActions } from '../components/Filters.jsx
 import { TextInput, Select, Button } from '../components/Form.jsx';
 import { CopyId } from '../components/CopyId.jsx';
 import { TraceDrawer } from '../components/TraceDrawer.jsx';
+import { BoardView } from '../components/BoardView.jsx';
 import { api } from '../lib/api.js';
 import { useApi } from '../lib/useApi.js';
 import { useBreakpoint } from '../lib/useMediaQuery.js';
@@ -152,6 +153,35 @@ function SessionEntry({
       </p>
     );
 
+  // An open session shows its traces or its board.
+  const [view, setView] = useState('traces');
+  const detail = (
+    <div className="space-y-2">
+      <div className="flex gap-1" role="tablist">
+        {[
+          { id: 'traces', label: 'Traces' },
+          { id: 'board', label: 'Board' },
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={view === tab.id}
+            onClick={() => setView(tab.id)}
+            className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+              view === tab.id
+                ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200'
+                : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+      {view === 'board' ? <BoardView sessionId={session.session_id} /> : traceList}
+    </div>
+  );
+
   const cacheRead = session.cache_read_tokens;
   const cacheWrite = session.cache_write_tokens;
 
@@ -181,7 +211,7 @@ function SessionEntry({
           </span>
         </button>
         {expanded ? (
-          <div className="border-t border-slate-100 bg-slate-50/60 px-2 py-2">{traceList}</div>
+          <div className="border-t border-slate-100 bg-slate-50/60 px-2 py-2">{detail}</div>
         ) : null}
       </div>
     );
@@ -230,7 +260,7 @@ function SessionEntry({
         <tr className="bg-slate-50/60">
           <td />
           <td colSpan={columnCount - 1} className="px-2 pb-3 pr-4 pt-1">
-            {traceList}
+            {detail}
           </td>
         </tr>
       ) : null}

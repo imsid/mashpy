@@ -339,6 +339,33 @@ after retention deletes the requests. `request_id` stays the companion's.
   most 500). An app that restarted finds what it was following with
   `status=running,waiting`.
 
+`GET /api/v1/sessions/{session_id}/board`
+- The conversation's board in numbers, from the latest summary on:
+  `threshold` (the companion's `compaction_token_threshold`, 0 when
+  compaction is off), `board_tokens`, `headroom` (`threshold - board_tokens`;
+  null when compaction is off, below 0 when a turn took the board past the
+  threshold and its summary is not written yet), `last_seq`,
+  `entries_since_summary`, `last_summary` (`seq`, `created_at`, `covers`,
+  `reason`, `tokens`; null before the first summary) and `by_author`.
+- `by_author` has one row per author with `author`, `kind` (`agent`,
+  `workflow` or `summary`), `entries`, `tokens`, `share` of `board_tokens`
+  and `largest`. A workflow run's entry counts under its `workflow_id`; the
+  rows add up to `board_tokens`.
+- Sizes are the board's estimate, about 4 characters per token, the same
+  number compaction checks.
+- `503 BOARD_UNAVAILABLE` without the host's shared memory store.
+
+`GET /api/v1/sessions/{session_id}/board/entries`
+- The conversation's entries with `after < seq < before`, in `seq` order,
+  each with `seq`, `trace_id`, `agent_id`, `author`, `kind` (`turn`,
+  `workflow`, `failed` or `summary`), `workflow_id`, `created_at`, `tokens`
+  (what it added), `board_tokens` (the board's size after it),
+  `user_message` and `agent_response`; a summary adds `covers` and `reason`,
+  a failed entry its `error`.
+- Query params: `after`, `before`, `limit` (default 100, at most 500). With
+  only `before`, the last `limit` before it.
+- Returns `entries`.
+
 `POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`
 - A queued event becomes `cancelled`. A running one has the companion's
   request cancelled, with the routed request and their open interactions
@@ -424,8 +451,9 @@ Requests start only from a session's queue. These routes read them.
   `started_at`.
 
 `GET /api/v1/agent/{agent_id}/sessions/{session_id}/history`
-- Returns session history turns. For `companion`, the conversation's board:
-  every entry with its `seq` and `agent_id`, whichever agent wrote it.
+- Returns the agent's own turns in the session. A conversation's entries,
+  whichever agent wrote them, come from
+  `GET /api/v1/sessions/{session_id}/board/entries`.
 - Path params:
   - `agent_id`
   - `session_id`
@@ -856,6 +884,7 @@ messages, which can quote inputs; without it a failed span keeps its
 - Shared route helpers live in [routes/common.py](/Users/sid/Projects/mashpy/src/mash/api/routes/common.py).
 - Agent/session routes live in [routes/agent.py](/Users/sid/Projects/mashpy/src/mash/api/routes/agent.py).
 - Events routes live in [routes/sessions.py](/Users/sid/Projects/mashpy/src/mash/api/routes/sessions.py), over `EventService` in [sessions/service.py](/Users/sid/Projects/mashpy/src/mash/sessions/service.py).
+  The board reads live there too, over `board`/`board_entries` in [runtime/sessions.py](/Users/sid/Projects/mashpy/src/mash/runtime/sessions.py).
 - Policy routes live in [routes/policies.py](/Users/sid/Projects/mashpy/src/mash/api/routes/policies.py).
 - Workflow routes live in [routes/workflow.py](/Users/sid/Projects/mashpy/src/mash/api/routes/workflow.py).
 - Telemetry routes live in [routes/telemetry.py](/Users/sid/Projects/mashpy/src/mash/api/routes/telemetry.py).

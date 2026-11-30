@@ -67,6 +67,15 @@ class _FakeClient:
         del agent_id, session_id, limit
         return [{"user_message": "hello", "agent_response": "hi"}]
 
+    def get_board(self, session_id: str):
+        return {"session_id": session_id, "last_seq": 1}
+
+    def get_board_entries(self, session_id: str, *, after=None, before=None, limit=None):
+        del session_id, before, limit
+        if after:
+            return []
+        return [{"seq": 1, "user_message": "hello", "agent_response": "hi"}]
+
     def list_workflows(self, *, host: str | None = None):
         workflows = [
             {
@@ -257,7 +266,7 @@ class DefaultCommandTests(unittest.TestCase):
         self.assertEqual(
             names,
             {
-                "new", "resume", "compact", "usage", "copy",
+                "new", "resume", "compact", "usage", "board", "copy",
                 "retry", "trace",
                 "agents", "tools", "workflow", "memory", "browser",
                 "help", "keys", "feedback", "clear", "exit",

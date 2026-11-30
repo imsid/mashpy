@@ -178,6 +178,8 @@ class FakeHost:
         # The app's sessions, newest first, and each session's turns.
         self.sessions: list[dict[str, Any]] = []
         self.history: dict[str, list[dict[str, Any]]] = {}
+        # What /board's board read answers, over the computed last_seq.
+        self.board: dict[str, Any] = {}
         # workflow id -> its runs; run id -> the run stream's events and gates.
         self.workflow_runs: dict[str, list[dict[str, Any]]] = {}
         self.workflow_scripts: dict[str, list[Any]] = {}
@@ -340,9 +342,24 @@ class FakeHost:
         self.calls.append(("list_sessions", (agent_id, app_id, limit)))
         return list(self.sessions)
 
-    def get_history(self, agent_id, session_id, *, limit=None):
-        turns = self.history.get(session_id, [])
-        return turns[-limit:] if limit else list(turns)
+    def _entries(self, session_id):
+        return [
+            {"seq": index, "author": "primary", "kind": "turn", **turn}
+            for index, turn in enumerate(self.history.get(session_id, []), 1)
+        ]
+
+    def get_board(self, session_id):
+        entries = self._entries(session_id)
+        return {"session_id": session_id, "last_seq": len(entries), **self.board}
+
+    def get_board_entries(self, session_id, *, after=None, before=None, limit=None):
+        entries = [
+            e for e in self._entries(session_id)
+            if (after is None or e["seq"] > after) and (before is None or e["seq"] < before)
+        ]
+        if limit is not None:
+            entries = entries[-limit:] if after is None and before is not None else entries[:limit]
+        return entries
 
     def get_session(self, agent_id, session_id):
         return {"agent_id": agent_id, "session_id": session_id, **self.session}

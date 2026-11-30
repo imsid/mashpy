@@ -31,6 +31,7 @@ from mash.cli.browser import add_browser_parser
 from mash.cli.sandbox import add_sandbox_parser
 
 from .ask import menu
+from .board import read_entries
 from .client import MashHostClient
 from .commands import Command
 from .config import CLIConfig, load_config, save_config
@@ -675,7 +676,12 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
             return 0
 
         if args.command == "history":
-            turns = client.get_history(agent_id, args.session_id, limit=args.limit)
+            # Without --agent the session is a conversation: its board's
+            # entries, whichever agent wrote them.
+            if agent_id == COMPANION_AGENT_ID:
+                turns = read_entries(client, args.session_id, last=args.limit)
+            else:
+                turns = client.get_history(agent_id, args.session_id, limit=args.limit)
             if not turns:
                 renderer.warn("No conversation history.")
                 return 0

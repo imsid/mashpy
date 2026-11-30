@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..board import read_entries, show_board, show_entries, show_entry
 from ..commands import Command
 from ..render import fmt_tokens
 from .groups import GROUP_SESSION
@@ -31,6 +32,28 @@ def register(shell) -> None:
         session = ctx.client.get_session(ctx.agent_id, ctx.session_id)
         show_usage(ctx.renderer, ctx.session_id, session.get("usage") or {})
 
+    def board_command(ctx, args: list[str]) -> None:
+        if not args:
+            show_board(ctx.renderer, ctx.client.get_board(ctx.session_id))
+            return
+        if args[0] == "entries" and args[1:] in ([], ["all"]):
+            after = 0
+            if not args[1:]:
+                board = ctx.client.get_board(ctx.session_id)
+                summary = board.get("last_summary") or {}
+                after = max(0, int(summary.get("seq") or 1) - 1)
+            show_entries(ctx.renderer, read_entries(ctx.client, ctx.session_id, after=after))
+            return
+        if len(args) == 1 and args[0].isdigit():
+            seq = int(args[0])
+            entries = ctx.client.get_board_entries(ctx.session_id, after=seq - 1, limit=1)
+            if not entries or int(entries[0].get("seq") or 0) != seq:
+                ctx.renderer.error(f"No entry {seq} on this board.")
+                return
+            show_entry(ctx.renderer, entries[0])
+            return
+        ctx.renderer.error("Usage: /board | /board entries | /board entries all | /board <n>")
+
     def copy_command(ctx, args: list[str]) -> None:
         if args not in ([], ["code"]):
             ctx.renderer.error("Usage: /copy | /copy code")
@@ -51,6 +74,13 @@ def register(shell) -> None:
         "usage",
         "Tokens this session used, by agent",
         usage_command,
+        GROUP_SESSION,
+    )
+    add(
+        "board",
+        "The board's size, headroom and share by author "
+        "(/board entries, /board <n>)",
+        board_command,
         GROUP_SESSION,
     )
     add(

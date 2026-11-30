@@ -178,10 +178,9 @@ export const api = {
   // --- Sessions ---
   listSessions: (agentId) =>
     request(`/agent/${encodeURIComponent(agentId)}/sessions`),
-  sessionHistory: (agentId, sessionId) =>
-    request(
-      `/agent/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/history`,
-    ),
+  getBoard: (sessionId) => request(`/sessions/${encodeURIComponent(sessionId)}/board`),
+  listBoardEntries: (sessionId, params) =>
+    request(`/sessions/${encodeURIComponent(sessionId)}/board/entries`, { params }),
   sessionSignals: (agentId, sessionId) =>
     request(
       `/agent/${encodeURIComponent(agentId)}/sessions/${encodeURIComponent(sessionId)}/signals`,

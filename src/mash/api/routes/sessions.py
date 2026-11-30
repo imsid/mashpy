@@ -13,6 +13,9 @@ from typing import Any, AsyncIterator, Optional
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from mash.agents.companion import COMPANION_AGENT_ID
+from mash.memory.store import MemoryStore
+from mash.runtime import sessions
 from mash.runtime.client import (
     AgentClientError,
     AgentUnavailableError,
@@ -47,6 +50,8 @@ _NEW_EVENT_ONLY = (
 _ANSWER_KEYS = {"event_id", "interaction_id", "response"}
 EVENTS_DEFAULT_LIMIT = 100
 EVENTS_MAX_LIMIT = 500
+BOARD_ENTRIES_DEFAULT_LIMIT = 100
+BOARD_ENTRIES_MAX_LIMIT = 500
 
 
 def _invalid(message: str) -> APIError:
@@ -98,6 +103,25 @@ def _limit(value: Optional[int]) -> int:
     if value < 1:
         raise _invalid("limit must be at least 1")
     return min(int(value), EVENTS_MAX_LIMIT)
+
+
+def _board_store(request: Request) -> MemoryStore:
+    """The memory store holding conversations' boards: the companion's."""
+    host = state_from_request(request).host
+    try:
+        agent_id = host.require_agent(COMPANION_AGENT_ID)
+    except ValueError as exc:
+        raise APIError(
+            code="BOARD_UNAVAILABLE", message=str(exc), status_code=503
+        ) from exc
+    store = host.get_memory_store(agent_id)
+    if store is None:
+        raise APIError(
+            code="BOARD_UNAVAILABLE",
+            message="the host's shared memory store is not available",
+            status_code=503,
+        )
+    return store
 
 
 def _new_event(body: dict[str, Any], event_id: str, request: Request) -> NewEvent:
@@ -242,6 +266,49 @@ def build_sessions_router() -> APIRouter:
             limit=_limit(limit),
         )
         return success({"events": events})
+
+    @router.get("/sessions/{session_id}/board")
+    async def get_board(request: Request, session_id: str) -> dict[str, Any]:
+        """The conversation's board in numbers: size, headroom before the next
+        summary, the last summary and the share each author filled."""
+        state = state_from_request(request)
+        store = _board_store(request)
+        threshold = state.host.get_agent_model_settings(COMPANION_AGENT_ID).get(
+            "compaction_token_threshold"
+        )
+        return success(
+            await sessions.board(
+                store, session_id=_session_id(session_id), threshold=int(threshold or 0)
+            )
+        )
+
+    @router.get("/sessions/{session_id}/board/entries")
+    async def list_board_entries(
+        request: Request,
+        session_id: str,
+        after: Optional[int] = Query(default=None, ge=0),
+        before: Optional[int] = Query(default=None, ge=1),
+        limit: Optional[int] = Query(default=None),
+    ) -> dict[str, Any]:
+        """The conversation's entries in ``seq`` order, in full. With only
+        ``before``, the last ``limit`` before it."""
+        if limit is None:
+            resolved_limit = BOARD_ENTRIES_DEFAULT_LIMIT
+        elif limit < 1:
+            raise _invalid("limit must be at least 1")
+        else:
+            resolved_limit = min(int(limit), BOARD_ENTRIES_MAX_LIMIT)
+        return success(
+            {
+                "entries": await sessions.board_entries(
+                    _board_store(request),
+                    session_id=_session_id(session_id),
+                    after=after,
+                    before=before,
+                    limit=resolved_limit,
+                )
+            }
+        )
 
     @router.get("/events")
     async def list_all_events(

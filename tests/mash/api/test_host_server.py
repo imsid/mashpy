@@ -303,10 +303,28 @@ def test_agent_scoped_session_routes() -> None:
             theirs = client.get("/api/v1/agent/companion/sessions", params={"app_id": "app-1"})
             assert [s["session_id"] for s in theirs.json()["data"]["sessions"]] == ["s2", "s1"]
 
+            # A conversation's entries come from the board, whichever agent
+            # wrote them; the companion's history is only its own turns.
+            entries = client.get("/api/v1/sessions/s1/board/entries")
+            assert entries.status_code == 200
+            [entry] = entries.json()["data"]["entries"]
+            assert (entry["seq"], entry["author"], entry["kind"], entry["user_message"]) == (
+                1, "primary", "turn", "hello",
+            )
+            assert entry["board_tokens"] == entry["tokens"] > 0
             history = client.get("/api/v1/agent/companion/sessions/s1/history")
-            assert history.status_code == 200
-            [turn] = history.json()["data"]["turns"]
-            assert (turn["agent_id"], turn["user_message"]) == ("primary", "hello")
+            assert history.json()["data"]["turns"] == []
+
+            board = client.get("/api/v1/sessions/s1/board").json()["data"]
+            assert board["board_tokens"] == entry["tokens"]
+            assert board["threshold"] == 100_000
+            assert board["headroom"] == 100_000 - entry["tokens"]
+            assert (board["last_seq"], board["entries_since_summary"]) == (1, 1)
+            assert board["last_summary"] is None
+            assert board["by_author"] == [
+                {"author": "primary", "kind": "agent", "entries": 1,
+                 "tokens": entry["tokens"], "largest": entry["tokens"], "share": 1.0},
+            ]
 
 
 def test_an_events_structured_output_reaches_its_response() -> None:
