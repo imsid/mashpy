@@ -178,6 +178,8 @@ class FakeHost:
         # The app's sessions, newest first, and each session's turns.
         self.sessions: list[dict[str, Any]] = []
         self.history: dict[str, list[dict[str, Any]]] = {}
+        # Each session's past events, as list_events reports them.
+        self.session_events: dict[str, list[dict[str, Any]]] = {}
         # What /board's board read answers, over the computed last_seq.
         self.board: dict[str, Any] = {}
         # workflow id -> its runs; run id -> the run stream's events and gates.
@@ -191,6 +193,27 @@ class FakeHost:
 
     def script(self, request_id: str, *events: Any) -> None:
         self.scripts[request_id] = list(events)
+
+    def past(
+        self, session_id: str, message: str, request_id: str, *frames: Any,
+        status: str = "completed",
+    ) -> None:
+        """An event of ``session_id`` from before the REPL came to it; its
+        stream replays ``frames``."""
+        event_id = f"e-{request_id}"
+        self.events[event_id] = request_id
+        self.scripts[request_id] = list(frames)
+        rows = self.session_events.setdefault(session_id, [])
+        rows.append(
+            {"event_id": event_id, "request_id": request_id, "seq": len(rows) + 1,
+             "status": status, "message": message, "received_at": 100.0,
+             "started_at": 100.0, "closed_at": 102.0 if status != "running" else None}
+        )
+
+    def list_events(self, session_id, *, after_seq=0, limit=None):
+        self.calls.append(("list_events", (session_id, after_seq)))
+        rows = [r for r in self.session_events.get(session_id, []) if r["seq"] > after_seq]
+        return rows[:limit] if limit else rows
 
     def _next_id(self) -> str:
         self._count += 1

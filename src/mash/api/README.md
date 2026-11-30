@@ -306,7 +306,7 @@ after retention deletes the requests. `request_id` stays the companion's.
   it. Repeating the stored answer returns `200`.
 
 `GET /api/v1/sessions/{session_id}/events/{event_id}`
-- The event's state: `request_id`, `seq`, `status`, the open `interactions`
+- The event's state: `request_id`, `seq`, `status`, the `message` it posted, the open `interactions`
   of the companion's and the routed request, `response`, `error`, and the timestamps. `404
   EVENT_NOT_FOUND`.
 

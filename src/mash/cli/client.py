@@ -334,6 +334,19 @@ class MashHostClient:
         data = response.json()["data"]
         return data if isinstance(data, dict) else {}
 
+    def list_events(
+        self, session_id: str, *, after_seq: int = 0, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        """The session's events in ``seq`` order, after ``after_seq``."""
+        query: dict[str, Any] = {"after_seq": after_seq}
+        if limit is not None:
+            query["limit"] = limit
+        response = self._request("GET", self._events_path(session_id), query=query)
+        events = response.json()["data"].get("events")
+        if not isinstance(events, list):
+            return []
+        return [event for event in events if isinstance(event, dict)]
+
     def get_event(self, session_id: str, event_id: str) -> dict[str, Any]:
         response = self._request("GET", self._events_path(session_id, event_id))
         data = response.json()["data"]

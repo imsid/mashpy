@@ -387,8 +387,8 @@ class Renderer(Protocol):
         numbers, and ``footer`` is a totals row under a rule."""
         ...
 
-    def clear(self) -> None:
-        """Clear the terminal screen."""
+    def clear(self, *, scrollback: bool = False) -> None:
+        """Clear the terminal screen, and with ``scrollback`` its scrollback."""
         ...
 
 
@@ -551,9 +551,12 @@ class RichRenderer:
             table.add_row(*(row[index] for index in columns))
         self._emit("line", Trimmed(table))
 
-    def clear(self) -> None:
-        """Clear the terminal screen."""
+    def clear(self, *, scrollback: bool = False) -> None:
+        """Clear the terminal screen; with ``scrollback``, what scrolled off
+        it too, so only what prints next is there to scroll back to."""
         self._console.clear()
+        if scrollback and self._console.is_terminal:
+            self._console.file.write("\x1b[3J")
         self._last = None
 
     def print(self, *args: Any, **kwargs: Any) -> None:

@@ -38,7 +38,6 @@ from rich.markup import escape
 from mash.agents.companion import COMPANION_AGENT_ID
 
 from .ask import menu
-from .board import read_entries
 from .client import MashHostClient, MashHostClientError
 from .command_log import RemoteCommandEventLogger
 from .commands import CLIContext, Command, CommandRegistry, ExitRepl
@@ -71,6 +70,11 @@ from .views import (
     final_text,
     reduce,
 )
+
+# Events a session lists per page when it is replayed.
+REPLAY_PAGE = 500
+# Event statuses whose request has ended: replayed from their stream.
+_CLOSED_EVENTS = frozenset({"completed", "failed", "cancelled"})
 
 # A second Ctrl-C within this many seconds of the first leaves the REPL.
 EXIT_CONFIRM_SECONDS = 2.0
@@ -128,18 +132,6 @@ ARGUMENT_MENUS: dict[str, tuple[MenuEntry, ...]] = {
 _CLOSED: Any = object()
 # The approval menu's entry that prints the call's full arguments.
 _VIEW_CALL: Any = object()
-
-
-def _excerpt(markdown: str, limit: int = 600) -> str:
-    """The start of an answer, cut at a line end, for a resumed session's recap."""
-    text = markdown.strip()
-    if len(text) <= limit:
-        return text
-    cut = text.rfind("\n", 0, limit)
-    head = text[: cut if cut > 0 else limit].rstrip()
-    if head.count("```") % 2:
-        head += "\n```"
-    return head + "\n\n…"
 
 
 def _merge(fragments: Any) -> Fragments:
@@ -931,28 +923,114 @@ class Repl:
 
     # --- sessions -------------------------------------------------------------
 
-    async def _recap(self) -> None:
-        """Print the session's last two turns, dimmed."""
+    def _session_events(self) -> list[dict[str, Any]]:
+        """Every event of the session, in ``seq`` order."""
+        events: list[dict[str, Any]] = []
+        after = 0
+        while True:
+            page = self.client.list_events(
+                self.context.session_id, after_seq=after, limit=REPLAY_PAGE
+            )
+            events.extend(page)
+            if len(page) < REPLAY_PAGE:
+                return events
+            after = int(page[-1].get("seq") or after)
+
+    def _replay_output(self, output: Output) -> None:
+        """Print a replayed output as it showed live: a question with the
+        answer it got, not a prompt."""
+        if isinstance(output, Interaction):
+            prompt = str(output.payload.get("prompt") or "Input required:")
+            self.renderer.section(escape(prompt))
+            if str(output.payload.get("type") or "") == "approval":
+                for call in self._approval_calls(output):
+                    self.renderer.muted("    " + escape(tool_display(call, self.tool_lines)))
+            return
+        if isinstance(output, Ack):
+            if output.payload.get("timed_out"):
+                interaction_id = str(output.payload.get("interaction_id") or "")
+                self.renderer.warn(f"  Interaction {interaction_id} timed out")
+                return
+            response = output.payload.get("response")
+            if response is not None:
+                shown = (
+                    ", ".join(map(str, response)) if isinstance(response, list) else str(response)
+                )
+                self.renderer.muted("  → " + escape(shown))
+            return
+        if isinstance(output, End):
+            return
+        self.printer.print(output, self.now())
+
+    async def _replay_event(self, record: dict[str, Any]) -> RequestView:
+        """Print one finished event as it ran: its message, then its stream
+        through the same reducer and printer as a live request."""
+        ctx = self.context
+        view = RequestView(
+            agent_id=ctx.agent_id,
+            request_id=str(record.get("request_id") or ""),
+            event_id=str(record.get("event_id") or ""),
+            started_at=float(record.get("started_at") or record.get("received_at") or 0.0),
+        )
+        self.renderer.echo(str(record.get("message") or ""), PROMPT, CONTINUATION)
+        try:
+            async for frame in self.client.event_events(ctx.session_id, view.event_id):
+                for output in reduce(view, frame, self.now()):
+                    self._replay_output(output)
+        except MashHostClientError as exc:
+            self.renderer.warn(f"Could not replay this message: {exc}")
+            return view
+        # Its own times, not the replay's, for the detail level's summary.
+        closed_at = record.get("closed_at")
+        if closed_at:
+            view.ended_at = float(closed_at)
+        self._print_end(view)
+        return view
+
+    async def _replay(self) -> None:
+        """Print the session as it ran, then pick up what still runs in it.
+
+        Each finished event replays its stream, so routes, tool calls,
+        questions and answers show as they did live. A running event is
+        followed in the foreground from its first frame; queued ones wait in
+        the queue behind it.
+        """
         ctx = self.context
         try:
-            turns = await asyncio.to_thread(
-                lambda: read_entries(self.client, ctx.session_id, last=2)
-            )
+            events = await asyncio.to_thread(self._session_events)
         except MashHostClientError as exc:
-            self.renderer.warn(f"Could not read the session's history: {exc}")
+            self.renderer.warn(f"Could not read the session: {exc}")
             return
-        for turn in turns:
-            self.renderer.echo(
-                clip(str(turn.get("user_message") or ""), 200), PROMPT, CONTINUATION
+        live: list[dict[str, Any]] = []
+        for record in events:
+            if live or str(record.get("status") or "") not in _CLOSED_EVENTS:
+                live.append(record)
+                continue
+            view = await self._replay_event(record)
+            if view.status == COMPLETED:
+                self.last_answer = answer_text(view)
+            self._last_message = str(record.get("message") or "") or self._last_message
+        if not live:
+            return
+        first, *queued = live
+        for record in queued:
+            self.queue.append(str(record.get("message") or ""))
+            self._queued_events.append(str(record.get("event_id") or ""))
+        self.renderer.echo(str(first.get("message") or ""), PROMPT, CONTINUATION)
+        self._follow_in_foreground(
+            RequestView(
+                agent_id=ctx.agent_id,
+                request_id=str(first.get("request_id") or ""),
+                event_id=str(first.get("event_id") or ""),
+                started_at=float(first.get("started_at") or first.get("received_at") or self.now()),
             )
-            self.renderer.markdown(_excerpt(str(turn.get("agent_response") or "")), dim=True)
-        if turns:
-            self.renderer.print()
+        )
 
     async def switch_session(
         self, session_id: str, *, resumed: bool, title: str = ""
     ) -> bool:
-        """Go on in another session, or a new one, without leaving the REPL."""
+        """Go on in another session, or a new one, as if the REPL had started
+        in it: the screen is cleared and the session replayed as it ran."""
         if self._foreground_busy():
             return False
         ctx = self.context
@@ -963,12 +1041,17 @@ class Repl:
         self._session_tokens = None
         self.last_parent = None
         self.foreground = None
+        self.last_answer = ""
+        self._last_message = ""
+        self.queue.clear()
+        self._queued_events.clear()
+        self.renderer.clear(scrollback=True)
+        with contextlib.suppress(Exception):
+            get_app().renderer.clear()
+        self._banner()
         if resumed:
-            self._banner()
-            await self._recap()
+            await self._replay()
             await self._refresh_session_tokens()
-        else:
-            self.renderer.info("New session.")
         self._invalidate()
         return True
 
@@ -980,11 +1063,12 @@ class Repl:
                 ctx.agent_id, app_id=ctx.app_id, limit=PICKER_LIMIT
             )
         )
-        if not sessions:
+        others = [s for s in sessions if s.get("session_id") != ctx.session_id]
+        if not others:
             self.renderer.warn("No earlier sessions.")
             return
         app = menu(
-            session_options(sessions, current=ctx.session_id),
+            session_options(others),
             hint=PICKER_HINT,
             style=self._style,
             **self._terminal,
@@ -1017,7 +1101,7 @@ class Repl:
         loop = asyncio.get_running_loop()
         self._banner()
         if self._resumed:
-            await self._recap()
+            await self._replay()
         try:
             while True:
                 line = await loop.run_in_executor(None, sys.stdin.readline)
@@ -1063,7 +1147,7 @@ class Repl:
         with patch_stdout(raw=True):
             self._banner()
             if self._resumed:
-                await self._recap()
+                await self._replay()
                 await self._refresh_session_tokens()
             try:
                 while True:
