@@ -133,6 +133,26 @@ def test_the_live_area_draws_markdown_as_it_will_print_without_hyperlinks(monkey
     assert "\x1b]8;" not in live
 
 
+def test_an_answer_prints_in_one_color_with_only_bold_and_italic(monkeypatch) -> None:
+    import re
+
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    console = Console(
+        file=io.StringIO(), width=80, force_terminal=True, color_system="256", theme=rich_theme()
+    )
+    answer = (
+        "# Fix\n\n> note\n\n- run `pytest -q` and see [docs](https://host/d) for **why**"
+        " and *how*\n\n1. one\n\n```python\ndef add(a: int) -> int:\n    return a  # 42\n```\n"
+    )
+    live = RichRenderer(console).render_markdown(answer, 80)
+    # Bold (1), italic (3), underline (4) and resets only: no foreground,
+    # background or dim codes from syntax highlighting or the theme.
+    styles = set(re.findall(r"\x1b\[([0-9;]*)m", live))
+    assert styles <= {"0", "1", "3", "4", "1;4", "3;4", "1;3"}, styles
+    assert "def add(a: int) -> int:" in live
+
+
 def test_a_table_wraps_its_last_column_instead_of_clipping_it() -> None:
     out, buffer = renderer(50)
     sentence = "Run code in the user's sandbox and see everything it prints."

@@ -25,7 +25,6 @@ from rich.console import Console, ConsoleOptions, RenderResult
 from rich.markdown import CodeBlock, Heading, Markdown
 from rich.markup import escape
 from rich.segment import Segment
-from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text as RichText
 from rich.theme import Theme
@@ -67,27 +66,28 @@ ERROR_MARK = "✗"
 CANCEL_MARK = "–"
 
 
-# Rich's Markdown defaults put inline code on a black background, color
-# headings and quotes magenta, and draw tables in cyan. Answers read better in
-# the terminal's own colors with a few accents.
+# Answers print in one color, the terminal's own: Rich's Markdown defaults
+# (black inline-code background, magenta headings and quotes, cyan tables and
+# links) and syntax-highlighted code made a streamed answer change color from
+# block to block. Structure shows through weight and slant only.
 MARKDOWN_THEME: dict[str, str] = {
-    "markdown.code": "cyan",
+    "markdown.code": "bold",
     "markdown.code_block": "none",
-    "markdown.block_quote": "italic dim",
+    "markdown.block_quote": "italic",
     "markdown.list": "none",
-    "markdown.item.bullet": "dim",
-    "markdown.item.number": "dim",
-    "markdown.hr": "dim",
+    "markdown.item.bullet": "none",
+    "markdown.item.number": "none",
+    "markdown.hr": "none",
     "markdown.h1": "bold underline",
-    "markdown.h1.border": "dim",
+    "markdown.h1.border": "none",
     "markdown.h2": "bold",
     "markdown.h3": "bold",
     "markdown.h4": "bold italic",
     "markdown.h5": "italic",
-    "markdown.h6": "italic dim",
-    "markdown.link": "cyan",
-    "markdown.link_url": "dim",
-    "markdown.table.border": "dim",
+    "markdown.h6": "italic",
+    "markdown.link": "underline",
+    "markdown.link_url": "none",
+    "markdown.table.border": "none",
     "markdown.table.header": "bold",
 }
 
@@ -261,14 +261,13 @@ def tool_display(call: ToolCall, tool_lines: Mapping[str, ToolLine] | None = Non
 
 
 class _PlainCodeBlock(CodeBlock):
-    """A code block with no padding or background, so copied code is clean."""
+    """A code block in the terminal's own color, with no highlighting,
+    padding or background, so it reads like the text around it and copied
+    code is clean."""
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         code = str(self.text).rstrip()
-        text = Syntax(
-            code, self.lexer_name, theme=self.theme, background_color="default"
-        ).highlight(code)
-        text.rstrip()
+        text = RichText(code)
         # A line longer than the width continues on the next line, cut at the
         # width: cropped, the printed code would miss what did not fit, and
         # wrapped at words, it would lose the spaces where it broke.
@@ -294,7 +293,8 @@ class _LeftHeading(Heading):
 
 
 class AnswerMarkdown(Markdown):
-    """Markdown as the CLI prints answers: plain code blocks, terminal colors."""
+    """Markdown as the CLI prints answers: one color, the terminal's own, with
+    plain code blocks and left-aligned headings."""
 
     elements = {
         **Markdown.elements,
@@ -302,10 +302,6 @@ class AnswerMarkdown(Markdown):
         "code_block": _PlainCodeBlock,
         "heading_open": _LeftHeading,
     }
-
-    def __init__(self, markup: str) -> None:
-        # ansi_dark leaves plain code in the terminal's own foreground color.
-        super().__init__(markup, code_theme="ansi_dark")
 
 
 def _rstrip_line(line: list[Segment]) -> list[Segment]:
