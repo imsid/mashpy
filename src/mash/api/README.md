@@ -263,7 +263,8 @@ after retention deletes the requests. `request_id` stays the companion's.
   changes nothing, whatever the body.
 - `404 POLICY_NOT_FOUND`; `409 SESSION_POLICY_MISMATCH` when the session is
   bound to another policy; `400 INVALID_STRUCTURED_OUTPUT` for a schema that fails
-  validation; `400 INVALID_REQUEST` for a missing field or an unknown one;
+  validation; `400 INVALID_REQUEST` for a missing field or an unknown one, or
+  a `source` other than `user` (only the host posts `workflow` events);
   `400 INVALID_APP_ID` or `INVALID_POLICY_ID` for a malformed id. No event is
   stored on an error.
 - Reads a W3C `traceparent` header (and `tracestate`). A valid one is stored
@@ -281,6 +282,10 @@ after retention deletes the requests. `request_id` stays the companion's.
   `mash.logging.get_event_session_id()`. The H2A relay sets it from the
   companion's request as stored, never from the caller's body.
 - `structured_output` goes to the routed request, whose response carries it.
+- Every event has a `source`: `user` for one posted here, `workflow` for a
+  workflow run's exit event, which the host posts to the run's origin session
+  with id `run:<run_id>:exit`. It is reported with the event and kept on the
+  routed request's board entry, labelled `workflow exit`.
 
 `POST /api/v1/sessions/{session_id}/events` with `interaction_id`
 - An answer: `{event_id, interaction_id, response}` and nothing else, else
@@ -338,6 +343,14 @@ after retention deletes the requests. `request_id` stays the companion's.
   `400 INVALID_REQUEST`), `after_seq` (default `0`), `limit` (default 100, at
   most 500). An app that restarted finds what it was following with
   `status=running,waiting`.
+
+`GET /api/v1/events/stream`
+- Server-Sent Events: every session's new events, in `seq` order, as
+  `event: event.posted` with `id: <seq>` and the event in the shape above, as
+  it was when read. An app sees the events it didn't post this way, such as a
+  workflow run's exit event. A quiet stream gets `: keepalive` comments.
+- Query params: `after_seq` (default `0`), the `seq` of the last event the
+  reader has.
 
 `GET /api/v1/sessions/{session_id}/board`
 - The conversation's board in numbers, from the latest summary on:
@@ -526,10 +539,18 @@ Requests start only from a session's queue. These routes read them.
 - Body fields:
   - `dedup_key` optional string
   - `input` optional JSON object
-  - `session_id` optional; the run executes under this session (e.g. the REPL
-    session) so it is a trace within it. Absent → a fresh per-run session.
+  - `schedule` optional `{every, expires_at}`: the run ticks every `every`
+    seconds (at least 300) until its last step outputs `done: true` or
+    `expires_at` (at most 24 hours away) passes. Absent → one tick.
+    `400 WORKFLOW_SCHEDULE_INVALID` outside the bounds; `400
+    WORKFLOW_DEFINITION_INVALID` when the last step declares no `done`.
+  - `max_attempts` optional, 1 to 5 (default 1): attempts each step gets
+    before its tick fails the run.
+  - `origin_session_id` optional: when the run ends, the host posts its exit
+    event to this session. Agent steps always run in the run's own session.
   - `app_id` and `policy_id`: the app the run acts for and the policy it runs
-    under. Both are required when the workflow has an `AgentStep` or a
+    under. Both are required when the workflow has an `AgentStep`, a
+    `SandboxCodeStep`, or a
     `CodeStep` that declares `agent_ids` (`400 APP_AND_POLICY_REQUIRED`
     otherwise); `400 INVALID_APP_ID` or `INVALID_POLICY_ID` when malformed,
     `404 POLICY_NOT_FOUND` for an unknown policy. The run keeps a snapshot of
@@ -554,14 +575,21 @@ Requests start only from a session's queue. These routes read them.
 - Does not include the run result; call the run detail endpoint for it.
 
 `GET /api/v1/workflow/{workflow_id}/runs/{run_id}`
-- Returns one workflow run with immutable `workflow_input`, `session_id`, `app_id`, `policy_id`, final
-  `result`, and ordered step snapshots.
+- Returns one workflow run with immutable `workflow_input`, `origin_session_id`, `app_id`, `policy_id`,
+  `schedule`, `tick`, `next_tick_at`, `exit_reason`, `max_attempts`, the last
+  tick's `result`, and the step snapshots in tick and step order.
 - Path params:
   - `workflow_id`
   - `run_id`
 
 `POST /api/v1/workflow/{workflow_id}/runs/{run_id}/resume`
 - Resumes a failed step pipeline under the same run id.
+
+`POST /api/v1/workflow/{workflow_id}/runs/{run_id}/cancel`
+- Cancels a run that hasn't ended: a waiting or queued run at once, a tick in
+  flight at its next step boundary. The run's `cancelled` exit event goes to
+  its origin session. A run that already ended is returned as it is.
+- Returns `run_id`, `workflow_id`, `status`, `exit_reason`.
 
 `GET /api/v1/workflow/{workflow_id}/runs/{run_id}/step-events`
 - Returns the persisted step lifecycle audit, including code steps.

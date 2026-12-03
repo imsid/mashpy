@@ -185,6 +185,23 @@ optional `schedule`, `{"every": seconds, "expires_at": epoch seconds}`
 - `cancel_run(workflow_id, run_id)` ends a waiting or queued run at once and
   stops a tick in flight at its next step boundary.
 
+## Exit events
+
+A run started with an `origin_session_id` reports back to that session. When
+the run ends, for any reason, the runner posts an event there through
+`EventService.post_event`:
+
+- `event_id` `run:<run_id>:exit`, so posting it again is a no-op;
+- `source` `workflow` (clients can post only `user`);
+- `message`: one line with the workflow, the exit reason and the last output;
+- `metadata`: `run_id`, `workflow_id`, `exit_reason`, `output`;
+- the run's `app_id` and `policy_id`.
+
+The event queues behind whatever runs in the session and routes like any
+other; the board entry it produces is labelled `workflow exit`. Agent steps
+never run in the origin session: they share `run_session_id(run_id)`, so ticks
+never write to the conversation's board.
+
 Run statuses are `queued`, `running`, `waiting` (between ticks), and the
 terminal `completed`, `failed`, `cancelled`, `expired`. A run that ended has
 an `exit_reason`: `done`, `failed`, `cancelled` or `expired`. `result` holds
@@ -230,10 +247,12 @@ Three tables (in the shared schema baseline `001_baseline.sql`, with
 `workflow_runs.app_id`, `policy_id` and `policy` from
 `022_app_and_policy.sql`, `definition` from
 `029_workflow_run_definition.sql`, and the tick columns from
-`030_workflow_ticks.sql`), owned by the workflow layer:
+`030_workflow_ticks.sql`, and `origin_session_id` from
+`031_workflow_origin_session.sql`), owned by the workflow layer:
 
 - `workflow_runs` — one row per run (status, `workflow_input`, `definition`,
-  `schedule`, `tick`, `next_tick_at`, `exit_reason`, `max_attempts`, `dedup_key`,
+  `schedule`, `tick`, `next_tick_at`, `exit_reason`, `max_attempts`,
+  `origin_session_id`, `dedup_key`,
   `app_id`, `policy_id`, `policy`, `result`, timing, and `recoveries` from
   `011_durable_state.sql`).
 - `workflow_steps` — one row per tick and step, keyed by
@@ -272,6 +291,7 @@ HTTP (via `mash.api`):
 - `GET  /api/v1/workflow/{workflow_id}/runs`
 - `GET  /api/v1/workflow/{workflow_id}/runs/{run_id}`
 - `POST /api/v1/workflow/{workflow_id}/runs/{run_id}/resume`
+- `POST /api/v1/workflow/{workflow_id}/runs/{run_id}/cancel`
 - `GET  /api/v1/workflow/{workflow_id}/runs/{run_id}/step-events`
 - `GET  /api/v1/workflow/{workflow_id}/runs/{run_id}/events` (SSE)
 

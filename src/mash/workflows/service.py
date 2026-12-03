@@ -59,7 +59,7 @@ class WorkflowRun:
     finished_at: float | None = None
     error: str | None = None
     workflow_input: dict[str, Any] | None = None
-    session_id: str | None = None
+    origin_session_id: str | None = None
     app_id: str | None = None
     policy_id: str | None = None
     result: dict[str, Any] | None = None
@@ -243,7 +243,7 @@ class WorkflowService:
         schedule: dict[str, Any] | None = None,
         max_attempts: int = 1,
         dedup_key: str | None = None,
-        session_id: str | None = None,
+        origin_session_id: str | None = None,
         app_id: str | None = None,
         policy_id: str | None = None,
         policy: dict[str, Any] | None = None,
@@ -259,14 +259,15 @@ class WorkflowService:
         makes the run tick until its last step's output says ``done``; without
         one the run ticks once. A scheduled run's last step must declare a
         ``done`` output field. ``max_attempts`` is how many attempts each step
-        gets before its tick, and so the run, fails.
+        gets before its tick, and so the run, fails. When the run ends, the
+        host posts its exit event to ``origin_session_id``, if given.
         """
         resolved_workflow_id = str(workflow_id or "").strip()
         if not resolved_workflow_id:
             raise ValueError("workflow_id is required")
         normalized_dedup_key = _normalize_optional_text(dedup_key)
         normalized_workflow_input = _normalize_workflow_input(workflow_input)
-        normalized_session_id = _normalize_optional_text(session_id)
+        normalized_session_id = _normalize_optional_text(origin_session_id)
         workflow = self._require_workflow(resolved_workflow_id)
         if app_id is not None:
             validate_app_id(app_id)
@@ -317,7 +318,7 @@ class WorkflowService:
             schedule=normalized_schedule,
             max_attempts=max_attempts,
             dedup_key=normalized_dedup_key,
-            session_id=normalized_session_id,
+            origin_session_id=normalized_session_id,
             app_id=app_id,
             policy_id=policy_id,
             policy=snapshot,
@@ -378,6 +379,7 @@ class WorkflowService:
             )
             # A tick the scheduler started meanwhile stops at its next step.
             self._runner.request_cancel(record.run_id)
+            await self._runner.post_exit(record.run_id)
         return await self.get_run(record.workflow_id, record.run_id)
 
     async def _require_run(self, workflow_id: str, run_id: str) -> WorkflowRunRecord:
@@ -658,7 +660,7 @@ def _run_from_record(record: Any) -> WorkflowRun:
         finished_at=record.finished_at,
         error=record.error,
         workflow_input=dict(record.workflow_input),
-        session_id=record.session_id,
+        origin_session_id=record.origin_session_id,
         app_id=record.app_id,
         policy_id=record.policy_id,
         result=record.result,

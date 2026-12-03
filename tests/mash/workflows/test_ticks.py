@@ -333,3 +333,64 @@ class StartRunTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class _Events:
+    def __init__(self) -> None:
+        self.posted: list[tuple[str, Any]] = []
+
+    async def post_event(self, session_id: str, new: Any) -> tuple[Any, bool]:
+        seen = any(new.event_id == event.event_id for _, event in self.posted)
+        if not seen:
+            self.posted.append((session_id, new))
+        return None, not seen
+
+
+class ExitEventTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.host = _Host()
+        self.events = _Events()
+        self.host.get_event_service = lambda: self.events  # type: ignore[attr-defined]
+        self.runner = WorkflowRunner(cast(Any, self.host), runner_id="r")
+
+    async def asyncTearDown(self) -> None:
+        await self.runner.close()
+
+    async def _queue(self, **kw: Any) -> str:
+        run_id = await _queue(self.host, "watch", **kw)
+        run = self.host.store._runs[run_id]
+        run.origin_session_id, run.app_id, run.policy_id = "conv-1", "app-1", "p-1"
+        return run_id
+
+    async def test_an_ended_run_posts_its_exit_event_to_its_origin_session(self) -> None:
+        run_id = await self._queue()
+
+        await _tick(self.runner, self.host, run_id)
+        await self.runner.post_exit(run_id)
+
+        self.assertEqual(len(self.events.posted), 1)
+        session_id, event = self.events.posted[0]
+        self.assertEqual(session_id, "conv-1")
+        self.assertEqual(event.event_id, f"run:{run_id}:exit")
+        self.assertEqual(event.source, "workflow")
+        self.assertEqual((event.app_id, event.policy_id), ("app-1", "p-1"))
+        self.assertEqual(event.metadata["exit_reason"], "done")
+        self.assertEqual(event.metadata["output"]["seen"], 1)
+        self.assertIn("exited: done", event.message)
+
+    async def test_a_waiting_run_posts_nothing(self) -> None:
+        run_id = await self._queue(schedule=SCHEDULE)
+
+        await _tick(self.runner, self.host, run_id)
+
+        self.assertEqual(self.events.posted, [])
+
+    async def test_cancelling_a_waiting_run_posts_a_cancelled_exit(self) -> None:
+        run_id = await self._queue(schedule=SCHEDULE)
+        await _tick(self.runner, self.host, run_id)
+        service = WorkflowService(self.host.registry, cast(Any, self.host), runner_id="r")
+        service._runner = self.runner
+
+        await service.cancel_run("watch", run_id)
+
+        self.assertEqual(self.events.posted[0][1].metadata["exit_reason"], "cancelled")

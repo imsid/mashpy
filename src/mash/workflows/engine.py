@@ -55,6 +55,7 @@ from .runs import run_session_id, runner_run_id_prefix
 from .sandbox_steps import run_sandbox_step
 from .spec import CodeStep, StepContext
 from .store import (
+    RUN_TERMINAL,
     RUN_CANCELLED,
     RUN_COMPLETED,
     RUN_EXPIRED,
@@ -81,6 +82,8 @@ MAX_CONCURRENT_RUNS = 8
 MAX_RECOVERIES = 10
 # The scheduler looks for due ticks at least this often.
 SCHEDULER_MAX_SLEEP_SECONDS = 60.0
+# The last output quoted in an exit event's message, at most.
+EXIT_OUTPUT_CHARS = 2000
 
 
 class RunCancelled(Exception):
@@ -100,7 +103,6 @@ class WorkflowExecutionContext:
     steps: list[RunStep]
     run_id: str
     workflow_input: dict[str, Any]
-    session_id: str | None = None
     app_id: str | None = None
     policy_id: str | None = None
     policy: dict[str, Any] | None = None
@@ -441,7 +443,8 @@ class ForwardPipelineStrategy:
                     workflow_id=wf_id,
                     workflow_run_id=run_id,
                     task_id=step.step_id,
-                    session_id=ctx.session_id or run_session_id(run_id),
+                    # Never the origin session: ticks don't write to its board.
+                    session_id=run_session_id(run_id),
                     app_id=ctx.app_id,  # type: ignore[arg-type]
                     policy_id=ctx.policy_id,  # type: ignore[arg-type]
                     policy=ctx.policy,  # type: ignore[arg-type]
@@ -576,6 +579,7 @@ class WorkflowRunner:
             await _store(self._host).finish_run(
                 run.run_id, status=RUN_FAILED, error=str(exc), finished_at=time.time()
             )
+            await self.post_exit(run.run_id)
             return
         cancelled = asyncio.Event()
         ctx = WorkflowExecutionContext(
@@ -584,7 +588,6 @@ class WorkflowRunner:
             steps=steps,
             run_id=run.run_id,
             workflow_input=dict(run.workflow_input or {}),
-            session_id=run.session_id,
             app_id=run.app_id,
             policy_id=run.policy_id,
             policy=run.policy,
@@ -621,6 +624,7 @@ class WorkflowRunner:
                     ),
                     finished_at=time.time(),
                 )
+                await self.post_exit(run.run_id)
                 continue
             await self.start(run)
         if self._scheduler is None:
@@ -674,6 +678,61 @@ class WorkflowRunner:
             except Exception:
                 # The pipeline recorded the failure on the run.
                 logger.info("workflow run %s failed", ctx.run_id, exc_info=True)
+        await self.post_exit(ctx.run_id)
+
+    async def post_exit(self, run_id: str) -> None:
+        """Post an ended run's exit event to the session that started it.
+
+        The event id is ``run:<run_id>:exit``, so posting it again is a no-op.
+        A run that hasn't ended, has no origin session, or names no app or
+        policy posts nothing. A failed post is logged; the run stays ended.
+        """
+        try:
+            run = await _store(self._host).get_run(run_id)
+            events = getattr(self._host, "get_event_service", lambda: None)()
+            if (
+                run is None
+                or run.status not in RUN_TERMINAL
+                or not run.origin_session_id
+                or not run.app_id
+                or not run.policy_id
+                or events is None
+            ):
+                return
+            from mash.runtime.requests import SOURCE_WORKFLOW
+            from mash.sessions.service import NewEvent
+
+            await events.post_event(
+                run.origin_session_id,
+                NewEvent(
+                    event_id=f"run:{run.run_id}:exit",
+                    app_id=run.app_id,
+                    policy_id=run.policy_id,
+                    message=exit_message(run),
+                    metadata={
+                        "run_id": run.run_id,
+                        "workflow_id": run.workflow_id,
+                        "exit_reason": run.exit_reason,
+                        "output": run.result,
+                    },
+                    source=SOURCE_WORKFLOW,
+                ),
+            )
+        except Exception:
+            logger.warning("posting the exit event of run %s failed", run_id, exc_info=True)
+
+
+def exit_message(run: WorkflowRunRecord) -> str:
+    """One line: the workflow, the exit reason and the last output."""
+    output = json.dumps(run.result or {}, ensure_ascii=False, sort_keys=True)
+    if len(output) > EXIT_OUTPUT_CHARS:
+        output = output[: EXIT_OUTPUT_CHARS - 1] + "…"
+    reason = run.exit_reason or run.status
+    detail = f" Error: {run.error}." if run.error else ""
+    return (
+        f"Workflow '{run.workflow_id}' run {run.run_id} exited: {reason}.{detail} "
+        f"Last output: {output}"
+    )
 
 
 __all__ = [

@@ -298,6 +298,8 @@ class Router:
         }
         if metadata.get("event_session_id"):
             parent["event_session_id"] = metadata["event_session_id"]
+        if metadata.get("source"):
+            parent["source"] = metadata["source"]
         # A cancel that came while the companion classified stops it here,
         # before it starts a request no one would cancel.
         run._check_cancelled()
@@ -365,6 +367,8 @@ class Router:
             "input": workflow_input,
             "status": outcome.get("status"),
         }
+        if self.metadata.get("source"):
+            metadata["source"] = self.metadata["source"]
         await self.runtime.store.append_entry(
             trace_id=str(run.trace_id),
             session_id=run.session_id,

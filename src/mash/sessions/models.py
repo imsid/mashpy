@@ -68,6 +68,11 @@ class EventRecord:
     def app_id(self) -> str:
         return str(self.body.get("app_id") or "")
 
+    @property
+    def source(self) -> str:
+        """Who posted the event: ``user``, or ``workflow`` for a run's exit."""
+        return str(self.body.get("source") or "user")
+
 
 @dataclass(frozen=True)
 class SessionRecord:

@@ -67,7 +67,7 @@ def build_workflow_router() -> APIRouter:
                 workflow_input=body.input,
                 schedule=body.schedule,
                 max_attempts=body.max_attempts,
-                session_id=normalize_optional_text(body.session_id),
+                origin_session_id=normalize_optional_text(body.origin_session_id),
                 app_id=app_id,
                 policy_id=policy_id,
             )
@@ -168,7 +168,7 @@ def build_workflow_router() -> APIRouter:
                 "finished_at": run.finished_at,
                 "error": run.error,
                 "workflow_input": run.workflow_input,
-                "session_id": run.session_id,
+                "origin_session_id": run.origin_session_id,
                 "app_id": run.app_id,
                 "policy_id": run.policy_id,
                 "result": run.result,
@@ -201,6 +201,24 @@ def build_workflow_router() -> APIRouter:
                 "run_id": run.run_id,
                 "workflow_id": run.workflow_id,
                 "status": run.status,
+            }
+        )
+
+    @router.post("/workflow/{workflow_id}/runs/{run_id}/cancel")
+    async def cancel_workflow_run(
+        request: Request,
+        workflow_id: str,
+        run_id: str,
+    ) -> dict[str, Any]:
+        """Cancel a run: at once when it waits, at the next step boundary mid-tick."""
+        workflow_service = get_workflow_service(request)
+        run = await workflow_service.cancel_run(workflow_id.strip(), run_id.strip())
+        return success(
+            {
+                "run_id": run.run_id,
+                "workflow_id": run.workflow_id,
+                "status": run.status,
+                "exit_reason": run.exit_reason,
             }
         )
 

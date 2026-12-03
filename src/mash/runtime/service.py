@@ -212,6 +212,7 @@ class AgentRuntime:
         parent: dict[str, Any] | None = None,
         traceparent: str | None = None,
         tracestate: str | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         return await request_helpers.submit_request(
             self,
@@ -227,6 +228,7 @@ class AgentRuntime:
             parent=parent,
             traceparent=traceparent,
             tracestate=tracestate,
+            source=source,
         )
 
     def describe(self) -> dict[str, Any]:

@@ -44,6 +44,7 @@ from mash.testing.runtime_fixtures import (
 from mash.tools.ask_user import AskUserTool
 from mash.tools.base import ToolResult
 from mash.tools.registry import ToolRegistry
+from mash.workflows.runs import run_session_id
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowSpec
 
 class _ForApp:
@@ -588,7 +589,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     run = await service.start_run(
                         "wf",
                         workflow_input={"target_agent_id": "primary"},
-                        session_id="repl-session-1",
+                        origin_session_id="repl-session-1",
                         app_id="app-7",
                         policy_id="p-1",
                     )
@@ -603,10 +604,10 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(finished.result, {"ok": True})
                     worker = _agent_runtime(host, "worker")
                     sessions = await worker.list_sessions()
-                    # The run executes under the threaded caller session (no
-                    # synthetic workflow:...:run: scheme), tagged by run id.
+                    # Agent steps run in the run's own session, never the
+                    # session that started the run.
                     self.assertEqual(len(sessions), 1)
-                    self.assertEqual(sessions[0]["session_id"], "repl-session-1")
+                    self.assertEqual(sessions[0]["session_id"], run_session_id(run_id))
 
                     run_turns = await worker.memory_store.list_workflow_turns(
                         agent_id="worker", workflow_id="wf"

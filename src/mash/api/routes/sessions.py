@@ -23,6 +23,7 @@ from mash.runtime.client import (
     InvalidInteractionResponseError,
 )
 from mash.runtime.structured_output import serialize_structured_output
+from mash.runtime.requests import SOURCE_USER
 from mash.sessions import (
     REPORTED_STATUSES,
     EventNotFoundError,
@@ -45,7 +46,7 @@ from .common import (
 )
 
 _NEW_EVENT_ONLY = (
-    "app_id", "policy_id", "message", "context", "metadata", "structured_output",
+    "app_id", "policy_id", "message", "context", "metadata", "structured_output", "source",
 )
 _ANSWER_KEYS = {"event_id", "interaction_id", "response"}
 EVENTS_DEFAULT_LIMIT = 100
@@ -147,6 +148,9 @@ def _new_event(body: dict[str, Any], event_id: str, request: Request) -> NewEven
     unknown = set(body) - {"event_id", *_NEW_EVENT_ONLY}
     if unknown:
         raise _invalid(f"unknown fields: {', '.join(sorted(unknown))}")
+    # Only the host posts workflow events, for a run's exit.
+    if body.get("source", SOURCE_USER) != SOURCE_USER:
+        raise _invalid("source must be 'user'; only the host posts other events")
     return NewEvent(
         event_id=event_id,
         app_id=require_app_id(body["app_id"]),
@@ -324,6 +328,33 @@ def build_sessions_router() -> APIRouter:
             limit=_limit(limit),
         )
         return success({"events": events})
+
+    @router.get("/events/stream")
+    async def stream_all_events(
+        request: Request,
+        after_seq: int = Query(default=0, ge=0),
+    ) -> StreamingResponse:
+        """Every session's new events as SSE, ``event.posted`` with its seq as ``id:``.
+
+        The app sees events it didn't post, such as a workflow run's exit
+        event. ``after_seq`` is the seq of the last event the reader has.
+        """
+        service = _service(request)
+
+        async def _generate() -> AsyncIterator[str]:
+            async for event in service.follow_new(after_seq=after_seq):
+                if event is None:
+                    yield ": keepalive\n\n"
+                else:
+                    yield build_runtime_event_sse_payload(
+                        "event.posted", event, seq=event["seq"]
+                    )
+
+        return StreamingResponse(
+            _generate(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+        )
 
     @router.post("/sessions/{session_id}/events/{event_id}/cancel")
     async def cancel_event(request: Request, session_id: str, event_id: str) -> dict[str, Any]:

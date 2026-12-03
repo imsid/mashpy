@@ -149,6 +149,23 @@ class BoardCompactionTests(_BoardTestCase):
         self.assertIn("[entry 1 · inbox · failed]\n<failed_request>", text)
         self.assertIn("[entry 2 · companion · workflow run]\nUser: import\ncompanion: ran", text)
 
+    def test_render_board_labels_a_workflow_exit_and_names_the_workflow_as_speaker(self) -> None:
+        text = render_board(
+            [
+                {
+                    "seq": 3,
+                    "agent_id": "shopper",
+                    "user_message": "Workflow 'watch' run r-1 exited: done.",
+                    "agent_response": "The TV is under $1000.",
+                    "metadata": {"source": "workflow"},
+                }
+            ]
+        )
+        self.assertIn(
+            "[entry 3 · shopper · workflow exit]\nWorkflow: Workflow 'watch' run r-1 exited: done.",
+            text,
+        )
+
 
 class BoardStatsTests(_BoardTestCase):
     """The board in numbers: size, headroom, last summary, share by author."""

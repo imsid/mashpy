@@ -26,6 +26,7 @@ class _Requests:
         self.compactions: list[tuple[str, str, bool]] = []
         self.compact_error: Exception | None = None
         self.store: Any = None
+        self.sources: dict[str, Any] = {}
 
     async def has_request(self, request_id: str) -> bool:
         return request_id in self.existing
@@ -73,6 +74,7 @@ class _Host:
         return {}
 
     async def submit_request(self, *, request_id: str, **kwargs: Any) -> dict:
+        self.requests.sources[request_id] = kwargs.get("source")
         if request_id in self.requests.refuse:
             raise AgentRequestRefusedError("POST request refused (status=400): bad")
         self.requests.submitted.append(request_id)
@@ -175,3 +177,53 @@ class EventServiceTests(unittest.IsolatedAsyncioTestCase):
         await self._until(lambda: self._done(1))
         await service.close()
         self.assertEqual(len(self.requests.compactions), 1)
+
+
+class EventSourceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.requests = _Requests()
+        self.store = EventStore(URL, PolicyStore(URL))
+        self.requests.store = self.store
+
+    async def test_a_workflow_event_runs_with_its_source(self) -> None:
+        service = EventService(_Host(self.requests), self.store)
+        await service.start()
+        new = NewEvent(
+            event_id="run:r-1:exit",
+            app_id="app-1",
+            policy_id="p-1",
+            message="exited",
+            source="workflow",
+        )
+        record, _ = await service.post_event("s-1", new)
+        await service.post_event("s-1", _new("e-2"))
+        for _ in range(500):
+            if len(self.requests.sources) == 2:
+                break
+            await asyncio.sleep(0.01)
+        await service.close()
+
+        self.assertEqual((await service.describe(record))["source"], "workflow")
+        self.assertEqual(
+            self.requests.sources,
+            {
+                event_request_id("s-1", "run:r-1:exit"): "workflow",
+                event_request_id("s-1", "e-2"): "user",
+            },
+        )
+
+    async def test_follow_new_yields_every_sessions_new_events(self) -> None:
+        service = EventService(_Host(self.requests), self.store)
+        await service.start()
+        await service.post_event("s-1", _new("e-1"))
+        followed = service.follow_new(keepalive_seconds=5)
+        first = await anext(followed)
+        pending = asyncio.ensure_future(anext(followed))
+        await asyncio.sleep(0.05)
+        await service.post_event("s-2", _new("e-2"))
+        second = await asyncio.wait_for(pending, 2)
+        await followed.aclose()
+        await service.close()
+
+        self.assertEqual((first["session_id"], first["event_id"]), ("s-1", "e-1"))
+        self.assertEqual((second["session_id"], second["event_id"]), ("s-2", "e-2"))

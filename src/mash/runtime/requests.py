@@ -27,6 +27,11 @@ from .events.types import STARTED_BY_USER, EndStatus, end_status
 from .structured_output import serialize_structured_output
 from ..policies import Policy, validate_policy_id
 
+# Who posted the event a request runs for: the user, or a workflow run's exit.
+SOURCE_USER = "user"
+SOURCE_WORKFLOW = "workflow"
+EVENT_SOURCES = frozenset({SOURCE_USER, SOURCE_WORKFLOW})
+
 if TYPE_CHECKING:
     from .service import AgentRuntime
 
@@ -106,10 +111,17 @@ def parent_request_metadata(parent: Any, *, agent_id: str) -> dict[str, Any]:
         route = parent.get("route")
         if route is not None and not isinstance(route, dict):
             raise ValueError("parent.route must be an object")
+        source = parent.get("source")
+        if source is not None and source not in EVENT_SOURCES:
+            raise ValueError(f"parent.source must be one of {sorted(EVENT_SOURCES)}")
         routed: dict[str, Any] = {
             "parent": normalized,
             "event_session_id": normalized.get("event_session_id"),
         }
+        if source is not None:
+            # Who posted the event, kept on the request's board entry.
+            normalized["source"] = source
+            routed["source"] = source
         if route:
             # The classifier's choice, kept on the request's board entry.
             normalized["route"] = dict(route)
@@ -178,11 +190,14 @@ async def submit_request(
     parent: dict[str, Any] | None = None,
     traceparent: str | None = None,
     tracestate: str | None = None,
+    source: str | None = None,
 ) -> dict[str, Any]:
     """Submit one request. A known ``request_id`` returns the existing request.
 
     ``traceparent``/``tracestate`` are a caller's W3C trace context; the
-    request's spans export under that trace.
+    request's spans export under that trace. ``source`` is who posted the
+    event an event's request runs for (``user`` or ``workflow``); a routed
+    request takes it from its parent.
     """
     if request_id is not None:
         validate_request_id(request_id)
@@ -202,6 +217,8 @@ async def submit_request(
     else:
         # Only an event's request has no parent: its session is the event's.
         request_metadata["event_session_id"] = session_id
+        if source is not None:
+            request_metadata["source"] = source
     if normalized_structured_output is not None:
         request_metadata["structured_output_request"] = normalized_structured_output
     if context is not None and str(context).strip():

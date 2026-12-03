@@ -74,7 +74,8 @@ class WorkflowRunRecord:
     result: dict[str, Any] | None = None
     error: str | None = None
     dedup_key: str | None = None
-    session_id: str | None = None
+    # The session that started the run; its exit event is posted there.
+    origin_session_id: str | None = None
     app_id: str | None = None
     policy_id: str | None = None
     # The policy the run took at start, kept on resume.
@@ -140,7 +141,7 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
             INSERT INTO workflow_runs (
                 run_id, workflow_id, status, workflow_input, definition,
                 schedule, tick, next_tick_at, exit_reason, max_attempts, result,
-                error, dedup_key, session_id, app_id, policy_id, policy,
+                error, dedup_key, origin_session_id, app_id, policy_id, policy,
                 created_at, started_at, finished_at
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                       %s, %s, %s, %s, %s)
@@ -161,7 +162,7 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
                 _json(run.result),
                 run.error,
                 run.dedup_key,
-                run.session_id,
+                run.origin_session_id,
                 run.app_id,
                 run.policy_id,
                 _json(run.policy),
@@ -366,7 +367,7 @@ def _run_from_row(row: dict[str, Any]) -> WorkflowRunRecord:
         result=row.get("result"),
         error=row.get("error"),
         dedup_key=row.get("dedup_key"),
-        session_id=row.get("session_id"),
+        origin_session_id=row.get("origin_session_id"),
         app_id=row.get("app_id"),
         policy_id=row.get("policy_id"),
         policy=row.get("policy"),

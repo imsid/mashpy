@@ -27,6 +27,9 @@ inside a `CodeStep` when its external effects use stable identities.
   `next_tick_at` or expires. A waiting run holds no runner slot. Schedules stay
   within `schedule.py`'s bounds. Steps, step events and agent request ids are
   keyed by tick.
+- A run that ends posts `run:<run_id>:exit` (source `workflow`) to its
+  `origin_session_id`, if it has one. Agent steps always run in
+  `run_session_id(run_id)`, never the origin session.
 - A failing step gets `max_attempts` attempts before its tick fails the run.
   Cancel stops a tick at a step boundary, never mid-step.
 - State threads forward: step *n*'s output merges over `workflow_input` into step

@@ -1339,7 +1339,7 @@ def test_workflow_runs_endpoint_lists_store_runs() -> None:
                 status="completed",
                 workflow_input={"count": 2},
                 result={"summary": "done"},
-                session_id="session-1",
+                origin_session_id="session-1",
                 created_at=1.0,
                 started_at=1.0,
                 finished_at=2.0,
@@ -1362,7 +1362,7 @@ def test_workflow_runs_endpoint_lists_store_runs() -> None:
             assert detail.status_code == 200
             run_detail = detail.json()["data"]
             assert run_detail["workflow_input"] == {"count": 2}
-            assert run_detail["session_id"] == "session-1"
+            assert run_detail["origin_session_id"] == "session-1"
             assert run_detail["result"] == {"summary": "done"}
 
             catalog = client.get("/api/v1/workflow").json()["data"]["workflows"]
