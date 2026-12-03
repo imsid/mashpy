@@ -213,15 +213,22 @@ def _run_workflow_command(
             words.append(args.dedup_key)
         if args.no_follow:
             words.append("--no-follow")
+        if args.every is not None:
+            words.extend(["--every", args.every])
+        if args.lifetime is not None:
+            words.extend(["--for", args.lifetime])
+        if args.attempts is not None:
+            words.extend(["--attempts", str(args.attempts)])
         if args.input is not None:
             raw = args.input
             if raw.startswith("@"):
                 with open(raw[1:], encoding="utf-8") as handle:
                     raw = handle.read()
             words.extend(["--input", raw.strip()])
-    elif args.workflow_command in ("status", "resume"):
+    elif args.workflow_command in ("status", "resume", "cancel"):
         words.extend([args.workflow_id, args.run_id])
     repl = _build_repl(app, client, target)
+    repl.context.interactive = False
     failed = False
     report = repl.renderer.error
 
@@ -472,7 +479,7 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     )
 
     workflow = subparsers.add_parser(
-        "workflow", parents=[common], help="Run, inspect and resume workflow runs"
+        "workflow", parents=[common], help="Run, inspect, resume and cancel workflow runs"
     )
     workflow_subparsers = workflow.add_subparsers(dest="workflow_command", required=True)
     workflow_subparsers.add_parser("list", help="List the workflows you can run")
@@ -487,8 +494,19 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     workflow_run.add_argument(
         "--no-follow", action="store_true", help="Print the run id and exit without following"
     )
+    workflow_run.add_argument(
+        "--every", default=None, help="Tick on a schedule this often (at least 5m): 300, 10m, 1h"
+    )
+    workflow_run.add_argument(
+        "--for", dest="lifetime", default=None,
+        help="With --every: how long the run may keep ticking (at most 24h)",
+    )
+    workflow_run.add_argument(
+        "--attempts", type=int, default=None, help="Tries each step gets (1-5, default 1)"
+    )
     for name, text in (("status", "Show a run's status, steps and result"),
-                       ("resume", "Resume a failed run from its failed step")):
+                       ("resume", "Resume a failed run from its failed step"),
+                       ("cancel", "Cancel a run that hasn't ended")):
         sub = workflow_subparsers.add_parser(name, help=text)
         sub.add_argument("workflow_id")
         sub.add_argument("run_id")

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from datetime import datetime
 
 from rich.markup import escape
 
@@ -32,6 +34,164 @@ def _summary(description: str) -> str:
     paragraph = " ".join(description.strip().split("\n\n")[0].split())
     first = re.split(r"(?<=[.!?])\s+(?=[A-Z`(])", paragraph, maxsplit=1)[0]
     return first
+
+
+RUN_USAGE = (
+    "Usage: /workflow run <workflow_id> [dedup_key] [--every 10m --for 2h] "
+    "[--attempts N] [--no-follow] [--input JSON_OBJECT]"
+)
+_ENDED_RUN_STATUSES = {"completed", "failed", "cancelled", "expired"}
+_DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smh]?)$")
+_UNIT_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600}
+
+
+def _seconds(text: str) -> float | None:
+    """``300``, ``30s``, ``5m`` or ``2h`` in seconds; None if malformed."""
+    match = _DURATION.match(text.strip().lower())
+    if match is None:
+        return None
+    return float(match.group(1)) * _UNIT_SECONDS[match.group(2)]
+
+
+def _duration(seconds: float) -> str:
+    """Seconds as the largest whole unit that fits: ``2h``, ``10m``, ``45s``."""
+    seconds = float(seconds)
+    for unit, size in (("h", 3600), ("m", 60)):
+        if seconds >= size and seconds % size == 0:
+            return f"{int(seconds // size)}{unit}"
+    return f"{seconds:g}s"
+
+
+def _parse_run_args(words: list[str]) -> dict | str:
+    """``/workflow run``'s arguments, or the error to print.
+
+    Everything after ``--input`` is the input JSON, so JSON that holds a flag's
+    name stays input.
+    """
+    if not words or not words[0].strip():
+        return RUN_USAGE
+    remaining = list(words[1:])
+    workflow_input = None
+    if "--input" in remaining:
+        index = remaining.index("--input")
+        raw_input = " ".join(remaining[index + 1 :]).strip()
+        remaining = remaining[:index]
+        if not raw_input:
+            return RUN_USAGE
+        if len(raw_input) >= 2 and raw_input[0] == raw_input[-1] and raw_input[0] in {"'", '"'}:
+            raw_input = raw_input[1:-1]
+        try:
+            workflow_input = json.loads(raw_input)
+        except json.JSONDecodeError as exc:
+            return f"Workflow input must be valid JSON: {exc.msg}"
+        if not isinstance(workflow_input, dict):
+            return "Workflow input must be a JSON object"
+    follow = True
+    values: dict[str, str] = {}
+    positional: list[str] = []
+    tokens = iter(remaining)
+    for token in tokens:
+        if token == "--no-follow":
+            follow = False
+        elif token in ("--every", "--for", "--attempts"):
+            value = next(tokens, None)
+            if value is None:
+                return RUN_USAGE
+            values[token] = value
+        elif token.startswith("--"):
+            return RUN_USAGE
+        else:
+            positional.append(token)
+    if len(positional) > 1:
+        return RUN_USAGE
+    schedule = None
+    lifetime = None
+    if ("--every" in values) != ("--for" in values):
+        return "A scheduled run needs both --every and --for"
+    if "--every" in values:
+        every = _seconds(values["--every"])
+        lifetime = _seconds(values["--for"])
+        if every is None or lifetime is None:
+            return "--every and --for take a duration like 300, 30s, 10m or 2h"
+        schedule = {"every": every, "expires_at": time.time() + lifetime}
+    max_attempts = 1
+    if "--attempts" in values:
+        try:
+            max_attempts = int(values["--attempts"])
+        except ValueError:
+            return "--attempts takes a whole number"
+    return {
+        "workflow_id": words[0].strip(),
+        "dedup_key": (positional[0].strip() or None) if positional else None,
+        "workflow_input": workflow_input,
+        "follow": follow,
+        "schedule": schedule,
+        "lifetime": lifetime,
+        "max_attempts": max_attempts,
+    }
+
+
+def _render_run(ctx, run: dict, workflow_id: str) -> None:
+    """A run's fields, its current tick's steps and its last output."""
+    schedule = run.get("schedule") if isinstance(run.get("schedule"), dict) else None
+    rows = [
+        ["run_id", str(run.get("run_id") or "")],
+        ["workflow_id", str(run.get("workflow_id") or workflow_id)],
+        ["dedup_key", str(run.get("dedup_key") or "")],
+        ["status", str(run.get("status") or "")],
+        ["exit_reason", str(run.get("exit_reason") or "")],
+        # A waiting run's tick is the one it runs next.
+        (
+            ["next_tick", f"{run.get('tick') or 0} at {_clock(run.get('next_tick_at'))}"]
+            if run.get("status") == "waiting"
+            else ["tick", str(run.get("tick") or 0)]
+        ),
+        [
+            "schedule",
+            f"every {_duration(schedule['every'])} until {_clock(schedule['expires_at'])}"
+            if schedule
+            else "one tick",
+        ],
+        ["max_attempts", str(run.get("max_attempts") or 1)],
+        ["origin_session_id", str(run.get("origin_session_id") or "")],
+        ["created_at", _clock(run.get("created_at"))],
+        ["started_at", _clock(run.get("started_at"))],
+        ["finished_at", _clock(run.get("finished_at"))],
+        ["error", str(run.get("error") or "")],
+    ]
+    ctx.renderer.table(["Field", "Value"], rows)
+    steps = [step for step in run.get("steps") or [] if isinstance(step, dict)]
+    if steps:
+        # Only the latest tick's steps: a scheduled run repeats them each tick.
+        tick = max(int(step.get("tick") or 0) for step in steps)
+        if schedule:
+            ctx.renderer.muted(f"Steps of tick {tick}")
+        ctx.renderer.table(
+            ["Step", "Kind", "Status", "Attempt"],
+            [
+                [
+                    str(step.get("step_id") or ""),
+                    str(step.get("kind") or ""),
+                    str(step.get("status") or ""),
+                    str(step.get("attempt") or 1),
+                ]
+                for step in steps
+                if int(step.get("tick") or 0) == tick
+            ],
+        )
+    result = run.get("result")
+    if isinstance(result, dict):
+        ctx.renderer.print(json.dumps(result, ensure_ascii=True, indent=2))
+
+
+def _clock(value) -> str:
+    """An epoch time as local ``YYYY-MM-DD HH:MM:SS``, or empty."""
+    if value in (None, ""):
+        return ""
+    try:
+        return datetime.fromtimestamp(float(value)).strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return str(value)
 
 
 def register(shell) -> None:
@@ -138,64 +298,11 @@ def register(shell) -> None:
             return
 
         if subcommand == "run":
-            if len(args) < 2:
-                ctx.renderer.error(
-                    "Usage: /workflow run <workflow_id> [dedup_key] [--no-follow] [--input JSON_OBJECT]"
-                )
+            parsed = _parse_run_args(args[1:])
+            if isinstance(parsed, str):
+                ctx.renderer.error(parsed)
                 return
-            workflow_id = args[1].strip()
-            dedup_key = None
-            workflow_input = None
-            remaining = list(args[2:])
-            # Before --input, so JSON that holds the word stays input.
-            before_input = (
-                remaining[: remaining.index("--input")]
-                if "--input" in remaining
-                else remaining
-            )
-            follow = "--no-follow" not in before_input
-            if not follow:
-                remaining.remove("--no-follow")
-            input_index = None
-            for index, value in enumerate(remaining):
-                if value == "--input":
-                    input_index = index
-                    break
-            if input_index is not None:
-                if input_index + 1 >= len(remaining):
-                    ctx.renderer.error(
-                        "Usage: /workflow run <workflow_id> [dedup_key] [--no-follow] [--input JSON_OBJECT]"
-                    )
-                    return
-                raw_input = " ".join(remaining[input_index + 1 :]).strip()
-                if (
-                    len(raw_input) >= 2
-                    and raw_input[0] == raw_input[-1]
-                    and raw_input[0] in {"'", '"'}
-                ):
-                    raw_input = raw_input[1:-1]
-                remaining = remaining[:input_index]
-                try:
-                    decoded_input = json.loads(raw_input)
-                except json.JSONDecodeError as exc:
-                    ctx.renderer.error(f"Workflow input must be valid JSON: {exc.msg}")
-                    return
-                if not isinstance(decoded_input, dict):
-                    ctx.renderer.error("Workflow input must be a JSON object")
-                    return
-                workflow_input = decoded_input
-            if len(remaining) > 1:
-                ctx.renderer.error(
-                    "Usage: /workflow run <workflow_id> [dedup_key] [--no-follow] [--input JSON_OBJECT]"
-                )
-                return
-            if remaining:
-                dedup_key = remaining[0].strip() or None
-            if not workflow_id:
-                ctx.renderer.error(
-                    "Usage: /workflow run <workflow_id> [dedup_key] [--no-follow] [--input JSON_OBJECT]"
-                )
-                return
+            workflow_id = parsed["workflow_id"]
             if ctx.on_host:
                 members = _host_workflow_ids(ctx.client.get_host())
                 if workflow_id not in members:
@@ -204,10 +311,18 @@ def register(shell) -> None:
                         "Use /workflow list to see them."
                     )
                     return
+            schedule = parsed["schedule"]
+            # A run the REPL doesn't follow to its end reports back to this
+            # conversation with an exit event; one it follows needn't.
+            follow = parsed["follow"] and schedule is None
+            report_back = ctx.interactive and not follow
             run = ctx.client.run_workflow(
                 workflow_id,
-                dedup_key=dedup_key,
-                workflow_input=workflow_input,
+                dedup_key=parsed["dedup_key"],
+                workflow_input=parsed["workflow_input"],
+                schedule=schedule,
+                max_attempts=parsed["max_attempts"],
+                origin_session_id=ctx.session_id if report_back else None,
                 # A workflow of code steps runs without an app or a policy.
                 app_id=ctx.app_id or None,
                 policy_id=ctx.policy_id or None,
@@ -215,8 +330,15 @@ def register(shell) -> None:
             ctx.renderer.info(f"Workflow: {run.get('workflow_id') or workflow_id}")
             run_id = str(run.get("run_id") or "")
             ctx.renderer.info(f"Run ID: {run_id}")
+            if schedule is not None:
+                ctx.renderer.info(
+                    f"Ticks every {_duration(schedule['every'])} until its last step "
+                    f"says done, or for {_duration(parsed['lifetime'])}"
+                )
             if not run_id or not follow:
                 ctx.renderer.info(f"Status: {run.get('status') or ''}")
+                if report_back:
+                    ctx.renderer.muted("It reports back to this conversation when it ends.")
                 return
 
             for event in ctx.client.stream_workflow_run(workflow_id, run_id):
@@ -249,81 +371,45 @@ def register(shell) -> None:
 
                 if event_name == "workflow.error":
                     error = payload.get("error")
-                    ctx.renderer.error(str(error or "workflow stream failed"))
+                    status = str(payload.get("status") or "")
+                    if status == "cancelled":
+                        ctx.renderer.warn("Workflow status: cancelled")
+                    else:
+                        ctx.renderer.error(str(error or "workflow stream failed"))
                     return
             return
 
-        if subcommand == "status":
-            if len(args) < 3:
-                ctx.renderer.error("Usage: /workflow status <workflow_id> <run_id>")
+        if subcommand in ("status", "resume", "cancel"):
+            # Runs are read by id, so a composed run, which no host lists,
+            # reads like a registered one.
+            ids = [arg.strip() for arg in args[1:3]]
+            if len(ids) < 2 or not all(ids):
+                ctx.renderer.error(f"Usage: /workflow {subcommand} <workflow_id> <run_id>")
                 return
-            workflow_id = args[1].strip()
-            run_id = args[2].strip()
-            if not workflow_id or not run_id:
-                ctx.renderer.error("Usage: /workflow status <workflow_id> <run_id>")
+            workflow_id, run_id = ids
+            if subcommand == "status":
+                _render_run(ctx, ctx.client.get_workflow_run(workflow_id, run_id), workflow_id)
                 return
-            if ctx.on_host:
-                members = _host_workflow_ids(ctx.client.get_host())
-                if workflow_id not in members:
-                    ctx.renderer.error(
-                        f"Workflow '{workflow_id}' is not one of the host's workflows. "
-                        "Use /workflow list to see them."
-                    )
-                    return
-            run = ctx.client.get_workflow_run(workflow_id, run_id)
-            rows = [
-                ["run_id", str(run.get("run_id") or "")],
-                ["workflow_id", str(run.get("workflow_id") or workflow_id)],
-                ["dedup_key", str(run.get("dedup_key") or "")],
-                ["status", str(run.get("status") or "")],
-                ["created_at", str(run.get("created_at") or "")],
-                ["started_at", str(run.get("started_at") or "")],
-                ["finished_at", str(run.get("finished_at") or "")],
-                ["error", str(run.get("error") or "")],
-            ]
-            ctx.renderer.table(["Field", "Value"], rows)
-            steps = run.get("steps")
-            if isinstance(steps, list) and steps:
-                step_rows = [
-                    [
-                        str(step.get("step_id") or ""),
-                        str(step.get("kind") or ""),
-                        str(step.get("status") or ""),
-                    ]
-                    for step in steps
-                    if isinstance(step, dict)
-                ]
-                ctx.renderer.table(["Step", "Kind", "Status"], step_rows)
-            result = run.get("result")
-            if isinstance(result, dict):
-                ctx.renderer.print(json.dumps(result, ensure_ascii=True, indent=2))
+            if subcommand == "resume":
+                run = ctx.client.resume_workflow_run(workflow_id, run_id)
+                ctx.renderer.info(
+                    f"Resumed run {run.get('run_id') or run_id} "
+                    f"(status {run.get('status') or 'unknown'})"
+                )
+                return
+            run = ctx.client.cancel_workflow_run(workflow_id, run_id)
+            status = str(run.get("status") or "unknown")
+            if status == "cancelled":
+                ctx.renderer.info(f"Cancelled run {run.get('run_id') or run_id}")
+            elif status in _ENDED_RUN_STATUSES:
+                ctx.renderer.warn(f"Run {run.get('run_id') or run_id} had already ended ({status})")
+            else:
+                ctx.renderer.info(
+                    f"Cancelling run {run.get('run_id') or run_id}: it stops at its next step"
+                )
             return
 
-        if subcommand == "resume":
-            if len(args) < 3:
-                ctx.renderer.error("Usage: /workflow resume <workflow_id> <run_id>")
-                return
-            workflow_id = args[1].strip()
-            run_id = args[2].strip()
-            if not workflow_id or not run_id:
-                ctx.renderer.error("Usage: /workflow resume <workflow_id> <run_id>")
-                return
-            if ctx.on_host:
-                members = _host_workflow_ids(ctx.client.get_host())
-                if workflow_id not in members:
-                    ctx.renderer.error(
-                        f"Workflow '{workflow_id}' is not one of the host's workflows. "
-                        "Use /workflow list to see them."
-                    )
-                    return
-            run = ctx.client.resume_workflow_run(workflow_id, run_id)
-            ctx.renderer.info(
-                f"Resumed run {run.get('run_id') or run_id} "
-                f"(status {run.get('status') or 'unknown'})"
-            )
-            return
-
-        ctx.renderer.error("Usage: /workflow [list|run|status|resume] ...")
+        ctx.renderer.error("Usage: /workflow [list|run|status|resume|cancel] ...")
 
     def memory_command(ctx, args: list[str]) -> None:
         usage = "Usage: /memory | /memory add <text> | /memory forget <id>"

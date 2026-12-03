@@ -17,6 +17,9 @@ class _FakeClient:
     def __init__(self) -> None:
         self.workflow_runs: list[dict[str, Any]] = []
         self.workflow_status_requests: list[dict[str, str]] = []
+        self.workflow_cancels: list[dict[str, str]] = []
+        self.cancel_status = "cancelled"
+        self.workflow_run_extra: dict[str, Any] = {}
         # The REPL runs the workflows its host lists.
         self.host_workflows: list[str] = ["changelog"]
         self.feedback: list[dict[str, Any]] = []
@@ -104,23 +107,36 @@ class _FakeClient:
         *,
         dedup_key: str | None = None,
         workflow_input: dict[str, Any] | None = None,
+        schedule: dict[str, Any] | None = None,
+        max_attempts: int = 1,
+        origin_session_id: str | None = None,
         app_id: str | None = None,
         policy_id: str | None = None,
     ):
-        self.workflow_runs.append(
-            {
-                "workflow_id": workflow_id,
-                "dedup_key": dedup_key,
-                "workflow_input": workflow_input,
-                "app_id": app_id,
-                "policy_id": policy_id,
-            }
-        )
+        run = {
+            "workflow_id": workflow_id,
+            "dedup_key": dedup_key,
+            "workflow_input": workflow_input,
+            "app_id": app_id,
+            "policy_id": policy_id,
+        }
+        # Only what a test sets, so the plain-run expectations stay short.
+        if schedule is not None:
+            run["schedule"] = schedule
+        if max_attempts != 1:
+            run["max_attempts"] = max_attempts
+        if origin_session_id is not None:
+            run["origin_session_id"] = origin_session_id
+        self.workflow_runs.append(run)
         return {
             "workflow_id": workflow_id,
             "run_id": "mw:host:changelog:abc",
             "status": "queued",
         }
+
+    def cancel_workflow_run(self, workflow_id: str, run_id: str):
+        self.workflow_cancels.append({"workflow_id": workflow_id, "run_id": run_id})
+        return {"workflow_id": workflow_id, "run_id": run_id, "status": self.cancel_status}
 
     def get_workflow_run(self, workflow_id: str, run_id: str):
         self.workflow_status_requests.append({"workflow_id": workflow_id, "run_id": run_id})
@@ -134,6 +150,7 @@ class _FakeClient:
             "finished_at": 3.0,
             "error": None,
             "result": {"digest": "ok"},
+            **self.workflow_run_extra,
         }
 
     def list_session_requests(self, agent_id: str, session_id: str, **filters: Any):
@@ -329,13 +346,16 @@ class DefaultCommandTests(unittest.TestCase):
         lines = [call.args[0] for call in info.call_args_list]
         self.assertIn("Workflow status: completed", lines)
 
-    def test_workflow_status_host_scoped_refuses_unattached(self) -> None:
+    def test_workflow_status_reads_a_run_the_host_does_not_list(self) -> None:
+        # A composed run's workflow is on no host's list; its run still reads.
         shell = self._build_host_shell()
-        with patch.object(shell.context.renderer, "error") as error:
-            _run(shell, "/workflow status changelog mw:host:changelog:abc"
-            )
-        self.assertEqual(_fake(shell).workflow_status_requests, [])
-        self.assertIn("is not one of the host's workflows", error.call_args.args[0])
+        run_id = "mw:host:composed-watch:abc"
+        with patch.object(shell.context.renderer, "table"):
+            _run(shell, f"/workflow status composed-watch {run_id}")
+        self.assertEqual(
+            _fake(shell).workflow_status_requests,
+            [{"workflow_id": "composed-watch", "run_id": run_id}],
+        )
 
     def test_workflow_status_host_scoped_allows_attached(self) -> None:
         shell = self._build_host_shell(host_workflows=["changelog"])
@@ -381,15 +401,88 @@ class DefaultCommandTests(unittest.TestCase):
         shell = self._build_shell()
         with patch.object(shell.context.renderer, "info") as info:
             _run(shell, "/workflow run changelog manual --no-follow --input {\"note\": \"--no-follow\"}")
+        # A run the REPL doesn't follow reports back to its session.
         self.assertEqual(
             _fake(shell).workflow_runs,
             [{"workflow_id": "changelog", "dedup_key": "manual",
-              "workflow_input": {"note": "--no-follow"}, "app_id": "app-1", "policy_id": "p-1"}],
+              "workflow_input": {"note": "--no-follow"}, "app_id": "app-1", "policy_id": "p-1",
+              "origin_session_id": shell.context.session_id}],
         )
         self.assertEqual(
             [call.args[0] for call in info.call_args_list],
             ["Workflow: changelog", "Run ID: mw:host:changelog:abc", "Status: queued"],
         )
+
+    def test_workflow_run_schedules_and_reports_back_without_following(self) -> None:
+        shell = self._build_shell()
+        with patch("mash.cli.slash.deployment.time.time", return_value=1000.0), \
+                patch.object(shell.context.renderer, "info") as info, \
+                patch.object(shell.context.renderer, "muted") as muted:
+            _run(shell, "/workflow run changelog --every 10m --for 2h --attempts 3")
+        self.assertEqual(
+            _fake(shell).workflow_runs,
+            [{"workflow_id": "changelog", "dedup_key": None, "workflow_input": None,
+              "app_id": "app-1", "policy_id": "p-1",
+              "schedule": {"every": 600.0, "expires_at": 8200.0},
+              "max_attempts": 3, "origin_session_id": shell.context.session_id}],
+        )
+        lines = [call.args[0] for call in info.call_args_list]
+        self.assertIn("Ticks every 10m until its last step says done, or for 2h", lines)
+        self.assertNotIn("Workflow step scan started", lines)
+        muted.assert_called_once_with("It reports back to this conversation when it ends.")
+
+    def test_workflow_run_followed_does_not_report_back(self) -> None:
+        shell = self._build_shell()
+        with patch.object(shell.context.renderer, "info"):
+            _run(shell, "/workflow run changelog")
+        self.assertNotIn("origin_session_id", _fake(shell).workflow_runs[0])
+
+    def test_workflow_run_one_shot_does_not_report_back(self) -> None:
+        shell = self._build_shell()
+        shell.context.interactive = False
+        with patch.object(shell.context.renderer, "info"), \
+                patch.object(shell.context.renderer, "muted") as muted:
+            _run(shell, "/workflow run changelog --no-follow")
+        self.assertNotIn("origin_session_id", _fake(shell).workflow_runs[0])
+        muted.assert_not_called()
+
+    def test_workflow_run_needs_both_every_and_for(self) -> None:
+        shell = self._build_shell()
+        with patch.object(shell.context.renderer, "error") as error:
+            _run(shell, "/workflow run changelog --every 10m")
+        error.assert_called_once_with("A scheduled run needs both --every and --for")
+        self.assertEqual(_fake(shell).workflow_runs, [])
+
+    def test_workflow_run_rejects_a_malformed_duration(self) -> None:
+        shell = self._build_shell()
+        with patch.object(shell.context.renderer, "error") as error:
+            _run(shell, "/workflow run changelog --every soon --for 2h")
+        error.assert_called_once_with(
+            "--every and --for take a duration like 300, 30s, 10m or 2h"
+        )
+
+    def test_workflow_cancel_cancels_the_run(self) -> None:
+        shell = self._build_shell()
+        with patch.object(shell.context.renderer, "info") as info:
+            _run(shell, "/workflow cancel changelog run-1")
+        self.assertEqual(
+            _fake(shell).workflow_cancels, [{"workflow_id": "changelog", "run_id": "run-1"}]
+        )
+        info.assert_called_once_with("Cancelled run run-1")
+
+    def test_workflow_cancel_mid_tick_says_it_stops_at_the_next_step(self) -> None:
+        shell = self._build_shell()
+        _fake(shell).cancel_status = "running"
+        with patch.object(shell.context.renderer, "info") as info:
+            _run(shell, "/workflow cancel changelog run-1")
+        info.assert_called_once_with("Cancelling run run-1: it stops at its next step")
+
+    def test_workflow_cancel_of_an_ended_run_warns(self) -> None:
+        shell = self._build_shell()
+        _fake(shell).cancel_status = "completed"
+        with patch.object(shell.context.renderer, "warn") as warn:
+            _run(shell, "/workflow cancel changelog run-1")
+        warn.assert_called_once_with("Run run-1 had already ended (completed)")
 
     def test_workflow_run_renders_its_result(self) -> None:
         shell = self._build_shell()
@@ -444,12 +537,36 @@ class DefaultCommandTests(unittest.TestCase):
         self.assertIn(["status", "completed"], rows)
         self.assertIn('"digest"', print_.call_args.args[0])
 
+    def test_workflow_status_shows_the_schedule_and_the_latest_tick(self) -> None:
+        shell = self._build_shell()
+        _fake(shell).workflow_run_extra = {
+            "status": "waiting",
+            "tick": 1,
+            "next_tick_at": 1600.0,
+            "schedule": {"every": 600.0, "expires_at": 8200.0},
+            "steps": [
+                {"tick": 0, "step_id": "check", "kind": "agent", "status": "completed", "attempt": 1},
+                {"tick": 1, "step_id": "check", "kind": "agent", "status": "completed", "attempt": 2},
+            ],
+        }
+        with patch.object(shell.context.renderer, "table") as table, \
+                patch.object(shell.context.renderer, "muted") as muted, \
+                patch.object(shell.context.renderer, "print"):
+            _run(shell, "/workflow status changelog run-1")
+        fields = dict(table.call_args_list[0].args[1])
+        self.assertEqual(fields["status"], "waiting")
+        self.assertTrue(fields["next_tick"].startswith("1 at "))
+        self.assertTrue(fields["schedule"].startswith("every 10m until "))
+        self.assertEqual(table.call_args_list[1].args[1], [["check", "agent", "completed", "2"]])
+        muted.assert_called_once_with("Steps of tick 1")
+
     def test_workflow_run_usage_error_is_local(self) -> None:
         shell = self._build_shell()
         with patch.object(shell.context.renderer, "error") as error:
             _run(shell, "/workflow run")
         error.assert_called_once_with(
-            "Usage: /workflow run <workflow_id> [dedup_key] [--no-follow] [--input JSON_OBJECT]"
+            "Usage: /workflow run <workflow_id> [dedup_key] [--every 10m --for 2h] "
+            "[--attempts N] [--no-follow] [--input JSON_OBJECT]"
         )
         self.assertEqual(_fake(shell).workflow_runs, [])
 
@@ -457,7 +574,7 @@ class DefaultCommandTests(unittest.TestCase):
         shell = self._build_shell()
         with patch.object(shell.context.renderer, "error") as error:
             _run(shell, "/workflow nope")
-        error.assert_called_once_with("Usage: /workflow [list|run|status|resume] ...")
+        error.assert_called_once_with("Usage: /workflow [list|run|status|resume|cancel] ...")
 
     def test_workflow_without_subcommand_lists_workflows(self) -> None:
         shell = self._build_shell()

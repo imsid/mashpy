@@ -116,9 +116,10 @@ _CODE_BLOCK = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
 ARGUMENT_MENUS: dict[str, tuple[MenuEntry, ...]] = {
     "workflow": (
         ("list", "The workflows you can run"),
-        ("run", "Start a run: run <workflow_id> [--input JSON]"),
+        ("run", "Start a run: run <workflow_id> [--every 10m --for 2h] [--input JSON]"),
         ("status", "A run's status: status <workflow_id> <run_id>"),
         ("resume", "Resume a failed run: resume <workflow_id> <run_id>"),
+        ("cancel", "Cancel a run: cancel <workflow_id> <run_id>"),
     ),
     "memory": (
         ("add", "Pin a fact: add <text>"),

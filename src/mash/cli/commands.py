@@ -29,6 +29,9 @@ class CLIContext:
     # Requests go to the host, through its companion, rather than to one agent.
     on_host: bool = False
     last_request_id: str | None = None
+    # False when one command runs outside a REPL (``mash workflow ...``), so
+    # nothing reads this session afterwards.
+    interactive: bool = True
 
 # A handler is a plain function, which the REPL runs in a worker thread so a
 # slow host call never freezes the input, or a coroutine function, which runs

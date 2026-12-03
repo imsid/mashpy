@@ -479,11 +479,15 @@ class _WorkflowClient:
                  "step_preview": [{"step_id": "export", "kind": "code"}]}]
 
     def run_workflow(
-        self, workflow_id, *, dedup_key=None, workflow_input=None, app_id=None, policy_id=None
+        self, workflow_id, *, dedup_key=None, workflow_input=None, schedule=None,
+        max_attempts=1, origin_session_id=None, app_id=None, policy_id=None
     ):
-        self.runs.append({"workflow_id": workflow_id, "dedup_key": dedup_key,
-                          "workflow_input": workflow_input, "app_id": app_id,
-                          "policy_id": policy_id})
+        run = {"workflow_id": workflow_id, "dedup_key": dedup_key,
+               "workflow_input": workflow_input, "app_id": app_id, "policy_id": policy_id}
+        if schedule is not None or max_attempts != 1 or origin_session_id is not None:
+            run.update(schedule=schedule, max_attempts=max_attempts,
+                       origin_session_id=origin_session_id)
+        self.runs.append(run)
         return {"workflow_id": workflow_id, "run_id": "run-1", "status": "queued"}
 
     def stream_workflow_run(self, workflow_id, run_id):
@@ -548,6 +552,29 @@ def test_workflow_run_no_follow_prints_the_run_id_and_exits(capsys) -> None:
     out = capsys.readouterr().out
     assert "Run ID: run-1" in out and "Status: queued" in out
     assert "not read" not in out
+
+
+def test_workflow_run_schedules_without_reporting_back(capsys) -> None:
+    # Nothing reads a one-shot command's session, so the run posts no exit event.
+    client = _WorkflowClient(events=[{"event": "workflow.error", "data": {"error": "not read"}}])
+    assert _workflow(
+        ["run", "export", "--every", "10m", "--for", "1h", "--attempts", "2"], client
+    ) == 0
+    run = client.runs[0]
+    assert run["schedule"]["every"] == 600.0
+    assert run["max_attempts"] == 2
+    assert run["origin_session_id"] is None
+    out = capsys.readouterr().out
+    assert "Ticks every 10m" in out and "not read" not in out
+
+
+def test_workflow_cancel_runs_the_cancel_command(capsys) -> None:
+    client = _WorkflowClient(events=[])
+    client.cancel_workflow_run = lambda workflow_id, run_id: {
+        "workflow_id": workflow_id, "run_id": run_id, "status": "cancelled"
+    }
+    assert _workflow(["cancel", "export", "run-1"], client) == 0
+    assert "Cancelled run run-1" in capsys.readouterr().out
 
 
 def test_workflow_run_exits_1_when_a_step_fails_or_the_input_is_bad(capsys) -> None:
