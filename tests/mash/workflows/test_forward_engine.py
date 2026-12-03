@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from mash.runtime.host.host import Host
 
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowRegistry, WorkflowSpec
+from mash.workflows.definition import WorkflowDefinition, resolve_steps
 from mash.workflows.engine import FORWARD_PIPELINE_STRATEGY, WorkflowExecutionContext
 from mash.workflows.runs import make_run_id
 from mash.testing.runtime_fixtures import DEFAULT_POLICY
@@ -159,7 +160,10 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
         output = await FORWARD_PIPELINE_STRATEGY.run(
             WorkflowExecutionContext(
                 host=self.host,
-                workflow=self.registry.get(workflow_id),
+                workflow_id=workflow_id,
+                steps=resolve_steps(
+                    WorkflowDefinition.from_spec(self.registry.get(workflow_id)), self.registry
+                ),
                 run_id=run_id,
                 workflow_input=workflow_input,
                 app_id="app-1",

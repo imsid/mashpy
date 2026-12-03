@@ -45,6 +45,8 @@ class WorkflowRunRecord:
     workflow_id: str
     status: str
     workflow_input: dict[str, Any] = field(default_factory=dict)
+    # The WorkflowDefinition the run executes, as JSON.
+    definition: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] | None = None
     error: str | None = None
     dedup_key: str | None = None
@@ -110,10 +112,10 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
         await cursor.execute(
             """
             INSERT INTO workflow_runs (
-                run_id, workflow_id, status, workflow_input, result, error,
-                dedup_key, session_id, app_id, policy_id, policy,
+                run_id, workflow_id, status, workflow_input, definition, result,
+                error, dedup_key, session_id, app_id, policy_id, policy,
                 created_at, started_at, finished_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT DO NOTHING
             RETURNING run_id
             """,
@@ -122,6 +124,7 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
                 run.workflow_id,
                 run.status,
                 _json(run.workflow_input or {}),
+                _json(run.definition or {}),
                 _json(run.result),
                 run.error,
                 run.dedup_key,
@@ -286,6 +289,7 @@ def _run_from_row(row: dict[str, Any]) -> WorkflowRunRecord:
         workflow_id=row["workflow_id"],
         status=row["status"],
         workflow_input=row.get("workflow_input") or {},
+        definition=row.get("definition") or {},
         result=row.get("result"),
         error=row.get("error"),
         dedup_key=row.get("dedup_key"),

@@ -1,9 +1,11 @@
 """Forward-pipeline workflow engine.
 
-Runs a ``WorkflowSpec.steps`` pipeline: step *n*'s output threads into step
-*n+1*'s input (merged over the immutable ``workflow_input``), coerced and
-validated through pydantic models at each boundary. The final step's output is
-the run result.
+Runs the steps of the definition stored on a run: step *n*'s output threads
+into step *n+1*'s input (merged over the immutable ``workflow_input``), coerced
+and validated at each boundary, through a code step's pydantic models or an
+agent step's stored JSON schemas. The final step's output is the run result.
+The registry is read only to look up the Python code steps the definition
+references.
 
 A run's durable state is its rows in the workflow store. Each step records its
 input and output in ``workflow_steps``, so a run that stopped (a host crash, a
@@ -33,8 +35,16 @@ from typing import TYPE_CHECKING, Any
 from mash.runtime.structured_output import serialize_structured_output
 
 from .agents import collect_terminal_payload, post_inline_agent_request
+from .definition import (
+    AgentRunStep,
+    DefinitionError,
+    RunStep,
+    coerce_to_schema,
+    load_definition,
+    resolve_steps,
+)
 from .runs import run_session_id, runner_run_id_prefix
-from .spec import CodeStep, StepContext, StepSpec, WorkflowSpec
+from .spec import CodeStep, StepContext
 from .store import (
     RUN_COMPLETED,
     RUN_FAILED,
@@ -61,10 +71,14 @@ MAX_RECOVERIES = 10
 
 @dataclass(frozen=True)
 class WorkflowExecutionContext:
-    """Inputs the engine needs to execute one workflow run."""
+    """Inputs the engine needs to execute one workflow run.
+
+    ``steps`` come from the definition stored on the run.
+    """
 
     host: "Host"
-    workflow: WorkflowSpec
+    workflow_id: str
+    steps: list[RunStep]
     run_id: str
     workflow_input: dict[str, Any]
     session_id: str | None = None
@@ -133,7 +147,7 @@ async def _record_step(
     *,
     run_id: str,
     workflow_id: str,
-    step: StepSpec,
+    step: RunStep,
     ordinal: int,
     attempt: int,
     status: str,
@@ -201,19 +215,24 @@ async def _run_code_step(
     return out.model_dump(mode="json")
 
 
-def _coerce_input(step: StepSpec, merged: dict[str, Any]) -> dict[str, Any]:
+def _coerce_input(step: RunStep, merged: dict[str, Any]) -> dict[str, Any]:
     """Build the step's input snapshot.
 
-    A pydantic ``input`` model coerces and validates the merged dict; a
-    passthrough (``None``) input forwards it unchanged (agent steps that
-    read ``workflow_input`` directly).
+    A code step's pydantic ``input`` model coerces and validates the merged
+    dict. An agent step's stored input schema does the same; without one the
+    merged dict passes through unchanged (agent steps that read
+    ``workflow_input`` directly).
     """
-    if step.input is None:
+    if isinstance(step, CodeStep):
+        return step.input.model_validate(merged).model_dump(mode="json")
+    if step.input_schema is None:
         return dict(merged)
-    return step.input.model_validate(merged).model_dump(mode="json")
+    return coerce_to_schema(
+        merged, step.input_schema, label=f"workflow step '{step.step_id}' input"
+    )
 
 
-def _extract_agent_output(step: StepSpec, payload: dict[str, Any]) -> dict[str, Any]:
+def _extract_agent_output(step: AgentRunStep, payload: dict[str, Any]) -> dict[str, Any]:
     response = payload.get("response")
     if not isinstance(response, dict):
         raise RuntimeError(
@@ -224,15 +243,13 @@ def _extract_agent_output(step: StepSpec, payload: dict[str, Any]) -> dict[str, 
         raise RuntimeError(
             f"workflow step '{step.step_id}' response structured_output is required"
         )
-    # A JSON-schema output is already shaped by the provider; only a pydantic
-    # output model re-validates.
-    if isinstance(step.output, dict):
-        return dict(structured)
-    return step.output.model_validate(structured).model_dump(mode="json")
+    return coerce_to_schema(
+        structured, step.output_schema, label=f"workflow step '{step.step_id}' output"
+    )
 
 
 def _agent_step_message(
-    step: StepSpec,
+    step: AgentRunStep,
     *,
     workflow_id: str,
     run_id: str,
@@ -252,7 +269,7 @@ def _agent_step_message(
         "workflow_input": dict(workflow_input),
         "input": dict(input_snapshot),
     }
-    skill_name = getattr(step, "skill_name", None)
+    skill_name = step.skill_name
     if skill_name:
         payload["skill_name"] = skill_name
         payload["workflow_task_instructions"] = [
@@ -277,9 +294,8 @@ class ForwardPipelineStrategy:
 
     async def run(self, ctx: WorkflowExecutionContext) -> dict[str, Any]:
         store = _store(ctx.host)
-        workflow = ctx.workflow
         run_id = ctx.run_id
-        wf_id = workflow.workflow_id
+        wf_id = ctx.workflow_id
         session_id = ctx.session_id or run_session_id(run_id)
 
         await store.mark_run_started(run_id, time.time())
@@ -287,7 +303,7 @@ class ForwardPipelineStrategy:
 
         prev_output: dict[str, Any] | None = None
         result: dict[str, Any] = {}
-        for ordinal, step in enumerate(workflow.steps):
+        for ordinal, step in enumerate(ctx.steps):
             existing = recorded.get(step.step_id)
             if existing is not None and existing.status == STEP_COMPLETED:
                 prev_output = dict(existing.output_snapshot or {})
@@ -310,10 +326,10 @@ class ForwardPipelineStrategy:
             }
             try:
                 input_snapshot = _coerce_input(step, merged)
-                if step.kind == "agent":
+                if isinstance(step, AgentRunStep):
                     agent_request_id = await post_inline_agent_request(
                         ctx.host,
-                        agent_id=step.agent_id,  # type: ignore[attr-defined]
+                        agent_id=step.agent_id,
                         message=_agent_step_message(
                             step,
                             workflow_id=wf_id,
@@ -321,7 +337,7 @@ class ForwardPipelineStrategy:
                             workflow_input=ctx.workflow_input,
                             input_snapshot=input_snapshot,
                         ),
-                        structured_output=serialize_structured_output(step.output),
+                        structured_output=serialize_structured_output(step.output_schema),
                         workflow_id=wf_id,
                         workflow_run_id=run_id,
                         task_id=step.step_id,
@@ -349,7 +365,7 @@ class ForwardPipelineStrategy:
                 else:
                     payload = await _with_timeout(
                         collect_terminal_payload(
-                            ctx.host, step.agent_id, agent_request_id  # type: ignore[attr-defined,arg-type]
+                            ctx.host, step.agent_id, agent_request_id  # type: ignore[arg-type]
                         ),
                         step.timeout_s,
                         step.step_id,
@@ -414,14 +430,28 @@ class WorkflowRunner:
     def is_running(self, run_id: str) -> bool:
         return run_id in self._tasks
 
-    def start(self, run: WorkflowRunRecord) -> None:
-        """Run ``run``, whose row is ``queued`` or ``running``, unless it already runs."""
+    async def start(self, run: WorkflowRunRecord) -> None:
+        """Run ``run``, whose row is ``queued`` or ``running``, unless it already runs.
+
+        The steps come from the definition stored on the run. A run whose
+        definition can't be executed (a referenced code step is no longer
+        registered) fails instead.
+        """
         if run.run_id in self._tasks:
             return
-        workflow = self._host.get_workflow_registry().get(run.workflow_id)
+        try:
+            steps = resolve_steps(
+                load_definition(run.definition), self._host.get_workflow_registry()
+            )
+        except DefinitionError as exc:
+            await _store(self._host).finish_run(
+                run.run_id, status=RUN_FAILED, error=str(exc), finished_at=time.time()
+            )
+            return
         ctx = WorkflowExecutionContext(
             host=self._host,
-            workflow=workflow,
+            workflow_id=run.workflow_id,
+            steps=steps,
             run_id=run.run_id,
             workflow_input=dict(run.workflow_input or {}),
             session_id=run.session_id,
@@ -436,19 +466,8 @@ class WorkflowRunner:
     async def recover(self) -> None:
         """Continue this runner's queued and running runs."""
         store = _store(self._host)
-        registry = self._host.get_workflow_registry()
         for run in await store.list_unfinished_runs(runner_run_id_prefix(self._runner_id)):
             if run.run_id in self._tasks:
-                continue
-            try:
-                registry.get(run.workflow_id)
-            except KeyError:
-                await store.finish_run(
-                    run.run_id,
-                    status=RUN_FAILED,
-                    error=f"workflow '{run.workflow_id}' is no longer registered",
-                    finished_at=time.time(),
-                )
                 continue
             if await store.count_recovery(run.run_id) > MAX_RECOVERIES:
                 await store.finish_run(
@@ -461,7 +480,7 @@ class WorkflowRunner:
                     finished_at=time.time(),
                 )
                 continue
-            self.start(run)
+            await self.start(run)
 
     async def close(self) -> None:
         tasks = list(self._tasks.values())

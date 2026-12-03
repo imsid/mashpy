@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from mash.policies import validate_policy_id
 from mash.runtime.requests import validate_app_id, validate_policy_snapshot
 
+from .definition import WorkflowDefinition, schema_for
 from .engine import WorkflowRunner
 from .registry import WorkflowRegistry
 from .runs import make_run_id
@@ -259,6 +260,7 @@ class WorkflowService:
             workflow_id=resolved_workflow_id,
             status=RUN_QUEUED,
             workflow_input=normalized_workflow_input,
+            definition=WorkflowDefinition.from_spec(workflow).model_dump(mode="json"),
             dedup_key=normalized_dedup_key,
             session_id=normalized_session_id,
             app_id=app_id,
@@ -283,7 +285,7 @@ class WorkflowService:
                     created_at=time.time(),
                 ),
             ) from exc
-        self._runner.start(record)
+        await self._runner.start(record)
         return _run_from_record(record)
 
     async def get_run(self, workflow_id: str, run_id: str) -> WorkflowRun:
@@ -335,7 +337,7 @@ class WorkflowService:
             )
         if record.status in RUN_TERMINAL:
             await store.requeue_run(resolved_run_id)
-        self._runner.start(record)
+        await self._runner.start(record)
         return await self.get_run(resolved_workflow_id, resolved_run_id)
 
     async def list_run_step_events(
@@ -500,8 +502,8 @@ class WorkflowService:
                 "ordinal": ordinal,
                 "step_id": step.step_id,
                 "kind": step.kind,
-                "input_schema": _schema_for(step.input),
-                "output_schema": _schema_for(step.output),
+                "input_schema": schema_for(step.input),
+                "output_schema": schema_for(step.output),
                 "timeout_s": step.timeout_s,
             }
             if step.kind == "code":
@@ -514,7 +516,7 @@ class WorkflowService:
             "workflow_id": workflow.workflow_id,
             "mode": "pipeline",
             "metadata": dict(workflow.metadata),
-            "input_schema": _schema_for(workflow.input_model),
+            "input_schema": schema_for(workflow.input_model),
             "steps": steps,
         }
 
@@ -532,14 +534,6 @@ def _normalize_workflow_input(value: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("workflow_input must be a JSON object")
     return dict(value)
-
-
-def _schema_for(value: Any) -> dict[str, Any] | None:
-    if value is None:
-        return None
-    if isinstance(value, dict):
-        return dict(value)
-    return dict(value.model_json_schema())
 
 
 def _run_record_summary(record: Any | None) -> dict[str, Any] | None:

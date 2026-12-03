@@ -58,7 +58,11 @@ def _double_code_step(inp: DoublerInput, _ctx: StepContext) -> DoublerOutput:
 def _hold_runs():
     """Record started workflow runs instead of executing them."""
     started: list[Any] = []
-    holder = patch.object(WorkflowRunner, "start", lambda _runner, run: started.append(run))
+
+    async def _record(_runner: Any, run: Any) -> None:
+        started.append(run)
+
+    holder = patch.object(WorkflowRunner, "start", _record)
     holder.started = started  # type: ignore[attr-defined]
     return holder
 

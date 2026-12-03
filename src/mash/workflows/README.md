@@ -124,6 +124,25 @@ progress in a durable ledger, so a rerun of the step reattaches to the requests
 already started and skips the items already done. Masher's `run-experiment`
 steps work this way.
 
+## The definition on the run
+
+A run stores the definition it executes in `workflow_runs.definition`
+([`definition.py`](./definition.py)). `run_workflow` serializes the registered
+spec onto the run when it starts it:
+
+- an `AgentStep` is stored whole, as data: agent id, skill, input and output
+  JSON schemas, timeout. Its input is coerced against the stored input schema
+  (defaults filled, undeclared fields dropped, then validated) and its output
+  validated against the stored output schema.
+- a `CodeStep` is stored as a reference, `{"kind": "code", "step_id": ...,
+  "workflow_id": ...}`, naming the registered workflow that defines it.
+
+The engine runs every step from this definition, never from the registry, so
+a resume or a recovery after a redeploy runs the steps the run started with.
+The registry is read only to look up the Python code steps the definition
+references. A run whose referenced code step is no longer registered, or that
+has no stored definition, fails when the host starts it.
+
 ## Durability and resume
 
 A run's durable state is its rows in the workflow store. The host runs each
@@ -158,9 +177,10 @@ cancelled at the deadline.
 
 Three tables (in the shared schema baseline `001_baseline.sql`, with
 `workflow_runs.app_id`, `policy_id` and `policy` from
-`022_app_and_policy.sql`), owned by the workflow layer:
+`022_app_and_policy.sql` and `definition` from
+`029_workflow_run_definition.sql`), owned by the workflow layer:
 
-- `workflow_runs` — one row per run (status, `workflow_input`, `dedup_key`,
+- `workflow_runs` — one row per run (status, `workflow_input`, `definition`, `dedup_key`,
   `app_id`, `policy_id`, `policy`, `result`, timing, and `recoveries` from
   `011_durable_state.sql`).
 - `workflow_steps` — one row per step (status, input/output snapshots, attempt,
@@ -214,7 +234,7 @@ An agent step receives a JSON message:
 ```
 
 Each run is a clean slate — there is no cross-run state. The agent must return
-structured output matching the step's `output` schema; that becomes the next
+structured output matching the step's stored output schema; that becomes the next
 step's threaded input.
 
 ## CLI

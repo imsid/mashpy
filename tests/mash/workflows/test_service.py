@@ -92,7 +92,11 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         # Runs are recorded, not executed: the engine is covered elsewhere.
         self.started: list[Any] = []
-        starter = patch.object(WorkflowRunner, "start", lambda _r, run: self.started.append(run))
+
+        async def _record(_runner: Any, run: Any) -> None:
+            self.started.append(run)
+
+        starter = patch.object(WorkflowRunner, "start", _record)
         starter.start()
         self.addCleanup(starter.stop)
 

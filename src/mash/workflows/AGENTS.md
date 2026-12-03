@@ -13,6 +13,11 @@ inside a `CodeStep` when its external effects use stable identities.
   input and `skill_name`).
 - Code that invokes agents declares the statically known dependencies through
   `CodeStep.agent_ids`. Host registration rejects unresolved declarations.
+- A run executes the `WorkflowDefinition` stored on its row, never the
+  registry's current spec. Agent steps are stored whole as data; Python code
+  steps are stored as references (registered workflow id + step id) and are
+  the only thing the engine looks up in the registry. A run whose reference no
+  longer resolves fails at start.
 - State threads forward: step *n*'s output merges over `workflow_input` into step
   *n+1*'s input; the final step's output is the run result.
 - The workflow layer owns its persistence — `workflow_runs`, `workflow_steps`,
@@ -40,6 +45,9 @@ inside a `CodeStep` when its external effects use stable identities.
   together.
 - If the store schema changes, update the migration, `store.py`, `WorkflowService`
   reads, and tests together.
+- If the stored definition's shape changes, update `definition.py`, the
+  engine's step execution, and `tests/mash/workflows/test_definition.py`
+  together.
 - If registration semantics change, update `HostBuilder`/`Host` tests together.
 
 ## Minimal Validation
@@ -49,6 +57,9 @@ inside a `CodeStep` when its external effects use stable identities.
   (`tests/mash/workflows/test_forward_engine.py`).
 - Verify store-backed service reads and `resume_run`
   (`tests/mash/workflows/test_service_store.py`).
+- Verify definition serialization, resolution and schema coercion
+  (`tests/mash/workflows/test_definition.py`), and that recovery runs the
+  stored definition (`tests/mash/workflows/test_runner_identity.py`).
 - Verify API paths for `GET /workflow`, `GET /workflow/{id}`,
   `POST /workflow/{id}/run`,
   `GET /workflow/{id}/runs/{run_id}`, `.../resume`, `.../step-events`,

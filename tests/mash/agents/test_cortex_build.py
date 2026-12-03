@@ -323,7 +323,8 @@ class CortexBuildEngineTests(_CortexBuildFixture):
         output = await FORWARD_PIPELINE_STRATEGY.run(
             WorkflowExecutionContext(
                 host=self.engine_host,  # type: ignore[arg-type]
-                workflow=self.workflow,
+                workflow_id=CORTEX_BUILD_WORKFLOW_ID,
+                steps=list(self.workflow.steps),
                 run_id=run_id,
                 workflow_input={},
                 app_id="app-1",
