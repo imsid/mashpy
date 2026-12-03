@@ -65,6 +65,19 @@ export function StepDetailDrawer({ step, events, workflowId, sessionId, onClose 
             </section>
           ) : null}
 
+          {step.instruction ? (
+            <section>
+              <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-400">Instruction</h3>
+              <p className="whitespace-pre-wrap text-sm text-slate-700">{step.instruction}</p>
+            </section>
+          ) : null}
+          {step.code ? (
+            <section>
+              <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-400">Code</h3>
+              <pre className="overflow-x-auto rounded-md bg-slate-50 p-3 font-mono text-xs text-slate-700">{step.code}</pre>
+            </section>
+          ) : null}
+
           <JsonSection title="Input snapshot" value={step.input_snapshot} empty="Not recorded yet." />
           <JsonSection title="Output snapshot" value={step.output_snapshot} empty="No output recorded." />
 
@@ -73,7 +86,7 @@ export function StepDetailDrawer({ step, events, workflowId, sessionId, onClose 
             {events.length ? (
               <ol className="space-y-2 border-l border-slate-200 pl-4">
                 {events.map((event) => (
-                  <li key={`${event.attempt}-${event.event_type}-${event.seq}`} className="text-sm">
+                  <li key={`${event.tick}-${event.attempt}-${event.event_type}-${event.seq}`} className="text-sm">
                     <div className="flex items-center justify-between gap-3">
                       <span className="font-medium text-slate-700">{event.event_type}</span>
                       <span className="text-xs text-slate-400">{formatTime(event.at)}</span>

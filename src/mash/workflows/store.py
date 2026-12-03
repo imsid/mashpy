@@ -663,7 +663,7 @@ class WorkflowStore:
 
     async def list_runs(
         self,
-        workflow_id: str,
+        workflow_id: str | None,
         *,
         status: str | None = None,
         start_time: float | None = None,
@@ -672,9 +672,13 @@ class WorkflowStore:
         offset: int = 0,
         sort_desc: bool = True,
     ) -> list[WorkflowRunRecord]:
+        """Runs newest (or oldest) first; every workflow's when ``workflow_id`` is None."""
         await self.open()
-        clauses = ["workflow_id = %s"]
-        params: list[Any] = [workflow_id]
+        clauses = ["TRUE"]
+        params: list[Any] = []
+        if workflow_id is not None:
+            clauses.append("workflow_id = %s")
+            params.append(workflow_id)
         if status is not None:
             clauses.append("status = %s")
             params.append(status)

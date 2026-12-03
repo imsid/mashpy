@@ -22,6 +22,7 @@ const NAV = [
   {
     label: 'Activity',
     items: [
+      { to: '/runs', label: 'Runs' },
       { to: '/logs', label: 'Logs' },
       { to: '/thoughts', label: 'Thoughts' },
       { to: '/feedback', label: 'Feedback' },

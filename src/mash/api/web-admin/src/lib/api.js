@@ -192,6 +192,12 @@ export const api = {
     request(`/workflow/${encodeURIComponent(workflowId)}`),
   listWorkflowRuns: (workflowId, params) =>
     request(`/workflow/${encodeURIComponent(workflowId)}/runs`, { params }),
+  listAllWorkflowRuns: (params) => request('/workflow-runs', { params }),
+  cancelWorkflowRun: (workflowId, runId) =>
+    request(
+      `/workflow/${encodeURIComponent(workflowId)}/runs/${encodeURIComponent(runId)}/cancel`,
+      { method: 'POST' },
+    ),
   resumeWorkflowRun: (workflowId, runId) =>
     request(
       `/workflow/${encodeURIComponent(workflowId)}/runs/${encodeURIComponent(runId)}/resume`,

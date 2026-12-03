@@ -32,6 +32,7 @@ from mash.testing.runtime_fixtures import (
     metadata,
     patch_companion_llm,
 )
+from mash.workflows.runs import run_session_id
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowSpec
 from mash.workflows.store import WorkflowRunRecord, WorkflowStepEventRecord
 from mash.workflows.engine import WorkflowRunner
@@ -1325,6 +1326,57 @@ def test_workflow_run_status_endpoint_reads_the_store() -> None:
             assert payload["status"] == "completed"
             assert payload["result"] == {"summary": "done"}
             assert payload["workflow_input"] == {}
+
+
+def test_workflow_runs_endpoint_lists_every_workflows_runs_with_their_definition() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with _build_test_client(root, workflow_enabled=True) as client:
+            host = _runtime_state(client).host
+            store = host.get_workflow_store()
+            composed_id = f"mw:{host.runner_id}:composed-watch:abc"
+            store._runs[composed_id] = WorkflowRunRecord(
+                run_id=composed_id,
+                workflow_id="composed-watch",
+                status="waiting",
+                definition={
+                    "workflow_id": "composed-watch",
+                    "steps": [
+                        {
+                            "kind": "sandbox",
+                            "step_id": "check",
+                            "code": "print('{}')",
+                            "output_schema": {
+                                "type": "object",
+                                "properties": {"done": {"type": "boolean"}},
+                            },
+                        }
+                    ],
+                },
+                schedule={"every": 600.0, "expires_at": 9000.0},
+                tick=2,
+                next_tick_at=3000.0,
+                created_at=2.0,
+            )
+            registered_id = f"mw:{host.runner_id}:changelog:abc"
+            store._runs[registered_id] = WorkflowRunRecord(
+                run_id=registered_id, workflow_id="changelog", status="completed", created_at=1.0
+            )
+
+            payload = client.get("/api/v1/workflow-runs").json()["data"]
+            assert [run["run_id"] for run in payload["runs"]] == [composed_id, registered_id]
+            assert payload["runs"][0]["schedule"] == {"every": 600.0, "expires_at": 9000.0}
+            assert payload["runs"][0]["tick"] == 2
+            waiting = client.get("/api/v1/workflow-runs", params={"status": "waiting"})
+            assert [run["run_id"] for run in waiting.json()["data"]["runs"]] == [composed_id]
+
+            detail = client.get(f"/api/v1/workflow/composed-watch/runs/{composed_id}")
+            assert detail.status_code == 200
+            definition = detail.json()["data"]["definition"]
+            assert definition["workflow_id"] == "composed-watch"
+            assert definition["steps"][0]["kind"] == "sandbox"
+            assert definition["steps"][0]["code"] == "print('{}')"
+            assert detail.json()["data"]["agent_session_id"] == run_session_id(composed_id)
 
 
 def test_workflow_runs_endpoint_lists_store_runs() -> None:

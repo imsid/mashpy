@@ -5,7 +5,7 @@ import { Chip, Mono } from '../Chip.jsx';
 import { CopyId } from '../CopyId.jsx';
 import { Table } from '../Table.jsx';
 import { formatTime } from '../../lib/format.js';
-import { durationSeconds, schemaFields, statusTone } from '../../lib/workflow.js';
+import { durationSeconds, formatEvery, schemaFields, statusTone } from '../../lib/workflow.js';
 
 export function StatusBadge({ status }) {
   const value = String(status || 'unknown');
@@ -200,21 +200,45 @@ function formatStepDuration(step) {
   return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
 }
 
-export function RunTable({ runs, onSelect }) {
+// "every 10m" for a scheduled run, "once" otherwise.
+export function scheduleLabel(run) {
+  return run.schedule ? `every ${formatEvery(run.schedule.every)}` : 'once';
+}
+
+export function RunTable({ runs, onSelect, showWorkflow = false }) {
+  const muted = <span className="text-slate-300">—</span>;
   return (
     <Table
       columns={[
         { key: 'status', header: 'Status', primary: true, render: (run) => <StatusBadge status={run.status} /> },
+        ...(showWorkflow ? [{
+          key: 'workflow_id', header: 'Workflow', primary: true, render: (run) => <Mono>{run.workflow_id}</Mono>,
+        }] : []),
         { key: 'started', header: 'Started', render: (run) => formatTime(run.started_at || run.created_at) },
         { key: 'duration', header: 'Duration', render: (run) => formatStepDuration(run) },
+        {
+          key: 'schedule',
+          header: 'Schedule',
+          // A waiting run's tick is the one it runs next.
+          render: (run) => (
+            <span>
+              {scheduleLabel(run)}
+              {run.status === 'waiting' && run.next_tick_at ? (
+                <span className="block text-xs text-slate-400">
+                  tick {Number(run.tick) || 0} at {formatTime(run.next_tick_at)}
+                </span>
+              ) : null}
+            </span>
+          ),
+        },
         { key: 'run_id', header: 'Run ID', primary: true, render: (run) => <CopyId value={run.run_id} /> },
-        { key: 'dedup_key', header: 'Dedup key', render: (run) => run.dedup_key || <span className="text-slate-300">—</span> },
+        { key: 'dedup_key', header: 'Dedup key', render: (run) => run.dedup_key || muted },
         {
           key: 'error',
           header: 'Error',
           render: (run) => run.error ? (
             <span className="block min-w-0 truncate text-rose-600 sm:max-w-xs" title={run.error}>{run.error}</span>
-          ) : <span className="text-slate-300">—</span>,
+          ) : muted,
         },
       ]}
       rows={runs}

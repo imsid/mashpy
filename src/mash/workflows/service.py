@@ -15,8 +15,10 @@ from mash.policies import validate_policy_id
 from mash.runtime.requests import validate_app_id, validate_policy_snapshot
 
 from .definition import (
+    CodeStepRef,
     DefinitionError,
     WorkflowDefinition,
+    load_definition,
     schema_errors,
     schema_for,
     steps_use_identity,
@@ -72,6 +74,8 @@ class WorkflowRun:
     exit_reason: str | None = None
     max_attempts: int = 1
     steps: list[dict[str, Any]] | None = None
+    # The steps the run stored and executes; only on a single-run read.
+    definition: dict[str, Any] | None = None
 
 
 @dataclass
@@ -210,7 +214,7 @@ class WorkflowService:
 
     async def list_runs(
         self,
-        workflow_id: str,
+        workflow_id: str | None,
         *,
         status: str | None = None,
         start_time: str | None = None,
@@ -219,10 +223,13 @@ class WorkflowService:
         offset: int = 0,
         sort_desc: bool = True,
     ) -> list[WorkflowRun]:
-        resolved_workflow_id = str(workflow_id or "").strip()
-        if not resolved_workflow_id:
-            raise ValueError("workflow_id is required")
-        # A composed workflow isn't registered, but its runs are listed.
+        """Stored runs: one workflow's, or every workflow's when ``workflow_id``
+        is None. A composed workflow isn't registered, but its runs are listed."""
+        resolved_workflow_id = None
+        if workflow_id is not None:
+            resolved_workflow_id = str(workflow_id).strip()
+            if not resolved_workflow_id:
+                raise ValueError("workflow_id is required")
         store = self._workflow_store()
         if store is None:
             return []
@@ -369,6 +376,7 @@ class WorkflowService:
         run = _run_from_record(record)
         steps = await self._workflow_store().get_run_steps(record.run_id)
         run.steps = [_step_to_dict(step) for step in steps]
+        run.definition = self._serialize_run_definition(record.definition)
         return run
 
     async def list_session_runs(self, origin_session_id: str, *, limit: int = 20) -> list[WorkflowRun]:
@@ -582,6 +590,49 @@ class WorkflowService:
             "history_available": history_available,
             "latest_run": _run_record_summary(latest_run),
         }
+
+    def _serialize_run_definition(self, raw: dict[str, Any]) -> dict[str, Any] | None:
+        """The steps a run stored, shaped like a registered definition.
+
+        A code step is a reference; its schemas come from the registry while
+        the step is still registered.
+        """
+        try:
+            definition = load_definition(raw)
+        except DefinitionError:
+            return None
+        steps: list[dict[str, Any]] = []
+        for ordinal, step in enumerate(definition.steps):
+            entry: dict[str, Any] = {"ordinal": ordinal, **step.model_dump()}
+            if isinstance(step, CodeStepRef):
+                code_step = self._registered_code_step(step)
+                if code_step is not None:
+                    entry.update(
+                        input_schema=schema_for(code_step.input),
+                        output_schema=schema_for(code_step.output),
+                        timeout_s=code_step.timeout_s,
+                        agent_ids=list(code_step.agent_ids),
+                    )
+            steps.append(entry)
+        return {
+            "workflow_id": definition.workflow_id,
+            "input_schema": definition.input_schema,
+            "steps": steps,
+        }
+
+    def _registered_code_step(self, ref: CodeStepRef) -> Any | None:
+        try:
+            workflow = self._workflow_registry.get(ref.workflow_id)
+        except KeyError:
+            return None
+        return next(
+            (
+                step
+                for step in workflow.steps
+                if step.kind == "code" and step.step_id == ref.step_id
+            ),
+            None,
+        )
 
     @staticmethod
     def _serialize_workflow_definition(workflow: WorkflowSpec) -> dict[str, Any]:

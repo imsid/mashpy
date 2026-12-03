@@ -35,6 +35,7 @@ export default function App() {
           <Route path="skills/:skillName" element={<SkillDetail />} />
           <Route path="workflows" element={<Workflows />} />
           <Route path="workflows/:workflowId" element={<WorkflowDetail />} />
+          <Route path="runs" element={<WorkflowRuns />} />
           <Route path="workflows/:workflowId/runs" element={<WorkflowRuns />} />
           <Route path="workflows/:workflowId/runs/:runId" element={<WorkflowRunDetail />} />
           <Route path="logs" element={<Logs />} />

@@ -7,6 +7,7 @@ import { FilterBar, FilterField, FilterActions } from '../components/Filters.jsx
 import { Breadcrumbs, RunTable } from '../components/workflows/WorkflowUI.jsx';
 import { api } from '../lib/api.js';
 import { useApi } from '../lib/useApi.js';
+import { RUN_STATUSES } from '../lib/workflow.js';
 
 const PAGE_SIZE = 50;
 
@@ -21,14 +22,18 @@ export default function WorkflowRuns() {
   const offset = Math.max(0, Number.parseInt(params.get('offset') || '0', 10) || 0);
 
   const state = useApi(
-    () => api.listWorkflowRuns(workflowId, {
-      status: status || undefined,
-      start_time: startTime || undefined,
-      end_time: endTime || undefined,
-      limit: PAGE_SIZE,
-      offset,
-      sort_desc: sortDesc,
-    }),
+    () => {
+      const filters = {
+        status: status || undefined,
+        start_time: startTime || undefined,
+        end_time: endTime || undefined,
+        limit: PAGE_SIZE,
+        offset,
+        sort_desc: sortDesc,
+      };
+      // Without a workflow: every workflow's runs, composed ones included.
+      return workflowId ? api.listWorkflowRuns(workflowId, filters) : api.listAllWorkflowRuns(filters);
+    },
     [workflowId, status, startTime, endTime, offset, sortDesc],
   );
 
@@ -44,18 +49,25 @@ export default function WorkflowRuns() {
 
   return (
     <div>
-      <Breadcrumbs items={[
-        { label: 'Workflows', to: '/workflows' },
-        { label: workflowId, to: `/workflows/${encodeURIComponent(workflowId)}` },
-        { label: 'Runs' },
-      ]} />
-      <PageHeader title="Workflow runs" description={`Stored runs for ${workflowId}.`} />
+      {workflowId ? (
+        <Breadcrumbs items={[
+          { label: 'Workflows', to: '/workflows' },
+          { label: workflowId, to: `/workflows/${encodeURIComponent(workflowId)}` },
+          { label: 'Runs' },
+        ]} />
+      ) : null}
+      <PageHeader
+        title="Workflow runs"
+        description={workflowId
+          ? `Stored runs for ${workflowId}.`
+          : 'Stored runs of every workflow, composed ones included.'}
+      />
 
       <FilterBar className="mb-4">
         <FilterField label="Status" width="sm:w-44">
           <Select value={status} onChange={(event) => update({ status: event.target.value })}>
             <option value="">All</option>
-            {['queued', 'running', 'completed', 'failed', 'cancelled'].map((value) => (
+            {RUN_STATUSES.map((value) => (
               <option key={value} value={value}>{value}</option>
             ))}
           </Select>
@@ -82,8 +94,9 @@ export default function WorkflowRuns() {
           <>
             <RunTable
               runs={data.runs}
+              showWorkflow={!workflowId}
               onSelect={(run) => navigate(
-                `/workflows/${encodeURIComponent(workflowId)}/runs/${encodeURIComponent(run.run_id)}`,
+                `/workflows/${encodeURIComponent(run.workflow_id)}/runs/${encodeURIComponent(run.run_id)}`,
               )}
             />
             <div className="mt-4 flex items-center justify-between">
