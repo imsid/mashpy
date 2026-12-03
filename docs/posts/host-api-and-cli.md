@@ -49,7 +49,7 @@ Events in a session run one at a time, in arrival order, each as one request on 
 
 **Sessions.** The [board](shared-board.md), read over HTTP: `GET .../sessions` and `.../sessions/{session_id}` for listings, `.../history` for turns, `.../signals` for per-turn signal payloads with their definitions, and `POST .../compact` to trigger compaction manually. A reasoning endpoint (`GET .../session/{session_id}/trace/{trace_id}/reasoning`) returns the compact step-by-step trace for one turn.
 
-**Workflows.** `GET /workflow` lists definition summaries, `GET /workflow/{workflow_id}` returns a complete definition, `POST /workflow/{workflow_id}/run` starts a run under an `app_id` and a `policy_id`, with an optional `dedup_key` and `input`, `GET .../runs` pages through run summaries, `GET .../runs/{run_id}` returns one run with its result and step snapshots, and `GET .../runs/{run_id}/events` streams step lifecycle events over SSE.
+**Workflows.** `GET /workflow` lists definition summaries, `GET /workflow/{workflow_id}` returns a complete definition, `POST /workflow/{workflow_id}/run` starts a run under an `app_id` and a `policy_id`, with an optional `dedup_key`, `input`, `schedule` and `max_attempts`, `GET .../runs` pages through run summaries, `GET /workflow-runs` lists every workflow's runs and filters by `origin_session_id`, `GET .../runs/{run_id}` returns one run with its stored definition, result and step snapshots, `POST .../runs/{run_id}/cancel` cancels one, and `GET .../runs/{run_id}/events` streams step lifecycle events over SSE.
 
 **Feedback.** Two routes for capturing user notes. `POST /feedback` records a free-form note with its session context, and `GET /feedback` lists notes for an agent, narrowed by a required `after` timestamp and an optional full-text `q` over the message. The runtime store keeps them in a `runtime_feedback` table beside the event log.
 
@@ -91,7 +91,7 @@ The `mash` CLI is built entirely on this client. Nothing in it has a private pat
 | `/retry` | send the last message again as a new event |
 | `/trace [N]` | trace analysis for recent traces |
 | `/feedback <message>` | record a note or bug report for the session |
-| `/workflow list|run|status` | workflow operations |
+| `/workflow list|run|runs|status|resume|cancel` | workflow operations |
 | `/help`, `/clear`, `/exit` | shell basics |
 
 The input stays open while a request runs. A message sent then is posted at once and waits in the session's queue on the host; Up on an empty input takes the last queued one back and cancels its event. Ctrl-C cancels the running event.

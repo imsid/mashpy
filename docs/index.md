@@ -313,14 +313,14 @@ The Slack bot itself posts each message to
 
 ## Architecture
 
-- [**Events and sessions**](posts/events-and-sessions.md): how an app posts work, and how a session orders it
-- [**Companion**](posts/companion.md): the classifier, and routing each message to one agent or workflow
+- [**Events and sessions**](posts/events-and-sessions.md): how an app posts work, how a session orders it, and the events workflow runs post back
+- [**Companion**](posts/companion.md): the classifier, and routing each message to one agent or workflow, composed workflows, and run reports
 - [**Shared board**](posts/shared-board.md): the context every agent in a conversation reads, and its one summary
 - [**Cortex**](posts/cortex.md): memory across sessions, scoped to the app
 - [**Policies: sandbox and browser**](posts/policies-sandbox-browser.md): what agents can use, and the computer they work on
 - [**Durable agent loop**](posts/durable-agent-loop.md): the event log as a request's only state, recovery, and cancel
 - [**Human-in-the-loop**](posts/human-in-the-loop.md): approvals, questions and browser sign-ins on one durable mechanism
-- [**Workflows**](posts/workflows-as-step-pipelines.md): typed step pipelines mixing code steps and agent steps
+- [**Workflows**](posts/workflows-as-step-pipelines.md): typed step pipelines that run once or on a schedule and report back to the conversation
 
 ## Agent Building Blocks
 

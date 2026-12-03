@@ -1,7 +1,7 @@
 ---
 title: Architecture Overview
 description: What Mash is, what it gives an agentic application, and the parts a Slack message passes through, from the event the app posts to the board entry the next agent reads.
-date: 2026-11-28
+date: 2026-12-03
 author: imsid
 tags:
   - product
@@ -80,7 +80,11 @@ A host puts several agents and workflows behind one conversation. A built-in
 companion reads each message and hands it to the agent or workflow that fits
 it, and every agent in the conversation reads what was said before, whichever
 agent said it. Workflows cover the work that should run the same way every
-time, as typed steps in code with agents where they are needed.
+time, as typed steps with agents where they are needed. A workflow can run
+once or repeat on a schedule until its last step says it's done, and it
+reports back to the conversation that started it. The companion can also
+write one from the host's agents when a user asks for something to be
+watched.
 
 ## The pieces
 
@@ -92,6 +96,7 @@ time, as typed steps in code with agents where they are needed.
 | Policy | A named resource that owns a sandbox and a browser and sets what agents may use. | Policy `growth` |
 | Host | The agents and workflows deployed together, which events are posted to. | `analyst`, `researcher`, `weekly-metrics` |
 | Companion | The built-in agent every event to a host starts on. It routes the message. | Picks `analyst` for the churn question |
+| Workflow | An ordered pipeline of typed steps, run once or on a schedule, that reports back to the session that started it. | `weekly-metrics`, and a price watch the companion writes |
 | Board | A conversation's entries, one per request, read by every agent routed in it. | What Bob's request reads before it answers |
 | Cortex | Per-app memory, built from every session of the app. | What Carol's new thread knows a week later |
 
@@ -120,7 +125,7 @@ sequenceDiagram
     An-->>Bot: response
 ```
 
-**The event.** The bot posts Alice's message to
+**Event.** The bot posts Alice's message to
 `POST /api/v1/sessions/slack:C42:1731864100.0001/events` with its `event_id`
 (the Slack message timestamp), `app_id: growth`, `policy_id: growth` and
 the text. The host stores it as a row in the `events`
@@ -130,16 +135,17 @@ event binds the thread to the policy.
 [Events and sessions](events-and-sessions.md) covers the queue, the event
 statuses and the stream.
 
-**The companion.** When the event reaches the front of its session, the host
+**Companion.** When the event reaches the front of its session, the host
 starts it as a request on the companion. The companion runs no agent loop. It
 makes one structured output call whose only field is an enum of the host's
-agent ids, workflow ids, `about` and `unclear`, with the agents' metadata,
-the board and the message as input. It picks `analyst`, starts the analyst's
+agent ids, workflow ids, `compose`, `runs`, `about` and `unclear`, with the
+agents' metadata, the board and the message as input. It picks `analyst`, starts the analyst's
 request in the same session through the host's `/h2a` relay, and ends. The
 event follows the analyst's request from then on.
-[The companion](companion.md) covers routing, workflow routes and recovery.
+[The companion](companion.md) covers routing, workflow routes, composed
+workflows, run reports and recovery.
 
-**The agent process.** Each agent on the host runs as its own subprocess of
+**Agent process.** Each agent on the host runs as its own subprocess of
 the host (`mash agent serve`) on a localhost port. The analyst's request runs
 the think, act, observe loop there: a model call, tool calls, a commit, and
 again until the model answers. Every step appends its output to
@@ -147,7 +153,7 @@ again until the model answers. Every step appends its output to
 it and the request continues from its events.
 [The durable agent loop](durable-agent-loop.md) covers that.
 
-**The approval.** The model calls `run_query`, which has
+**Approval.** The model calls `run_query`, which has
 `requires_approval`. The loop opens an `approval` interaction and waits. The
 event's status becomes `waiting`, the bot renders the prompt from the
 `request.interaction.create` frame, and Alice's click comes back as a post to
@@ -156,14 +162,14 @@ survives restarts for as long as the policy allows.
 [Human-in-the-loop](human-in-the-loop.md) covers approvals, questions and
 browser sign-ins.
 
-**The sandbox.** To build a chart, the analyst calls `run_code`. The call goes
+**Sandbox.** To build a chart, the analyst calls `run_code`. The call goes
 to the host's `/sandbox` relay with the agent's token and the request id, and
 the host runs it in the `growth` policy's sandbox, in the analyst's own
 folder. The model hands Alice a link to the chart the code wrote.
 [Policies: sandbox and browser](policies-sandbox-browser.md) covers what a
 policy controls.
 
-**The board.** When the analyst's request commits, it writes one entry to the
+**Board.** When the analyst's request commits, it writes one entry to the
 conversation's board: Alice's message, the reply, and `analyst` as the author.
 Tool calls and results stay in the request's event log. Bob's message is the
 next event in the thread. The companion reads the board, routes Bob's
@@ -181,10 +187,17 @@ covers how a build runs and how the app edits the result.
 **Workflows.** On Monday the bot posts `@bot run the weekly metrics digest`.
 The companion picks the `weekly-metrics` workflow, fills its input from the
 message with a second structured output call, asks for any required field it
-could not fill, and runs it. A scheduler can also start the same workflow
-directly with `POST /api/v1/workflow/weekly-metrics/run`, under an app and a
-policy and with no session. [Workflows](workflows-as-step-pipelines.md)
-covers the step pipeline.
+could not fill, starts the run and returns. A scheduler can also start the
+same workflow directly with `POST /api/v1/workflow/weekly-metrics/run`, under
+an app and a policy. On Tuesday Carol asks the bot to watch a competitor's
+team plan price every hour today. The companion writes that workflow from
+the host's agents, an agent step that finds the price and a sandbox step that
+compares it, and starts it on a schedule. Each tick runs the steps, and the
+run stops when the last step says it's done or the day ends. When a run
+ends, the host posts an exit event to the thread it came from, and the
+companion turns it into a report for the user.
+[Workflows](workflows-as-step-pipelines.md) covers steps, schedules and exit
+events.
 
 ## The core agent loop
 

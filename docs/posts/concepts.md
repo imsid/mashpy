@@ -63,13 +63,17 @@ To make the spec concrete, here is what a Morning Brief agent looks like, one th
 - **Sandbox**: where it runs the scripts it writes to parse feeds and score topics, and keeps their files for the next morning
 - **Provider**: the model provider of your choice
 
+### Workflow
+
+A fixed sequence of steps that carries out a task the same way every time. Each step takes the previous step's output as its input, and the steps are defined ahead of time, in code or as data, so the control flow is predictable and can be reviewed. A step can be ordinary code, a single model call, or a full agent run, which keeps the model's judgment inside a step with a defined input and output. Workflows run unattended. A schedule, a webhook or a request starts them, and a scheduled workflow can repeat on an interval until a condition is met, such as a price dropping below a threshold, or until a deadline passes. A run can take hours, so durability matters: each step's result is recorded, an interrupted run continues where it stopped, and a step with side effects is written to be safe to run twice. When a run ends, its result goes somewhere a person will see it. In Mash, a workflow is a pipeline of typed steps that can run on a schedule and report back to the conversation that started it.
+
 ### Events
 
 Events let you observe the agent loop while it is running. Each event has a defined schema and is recorded in the database. Common events include tool calls, model invocations, and terminal states. Events are sequential and ordered, which underpins the durable execution model. Mash names its events after the OpenTelemetry spans they start and end, so a request's events read as a trace; see [Durable Agent Loop](durable-agent-loop.md#the-event-log).
 
 ### Host
 
-A host is a set of agents deployed together. It is the bridge between a user application and one or more agents. A host holds agents and workflows, all as equal members, and a router decides for each message which of them handle it. Workflow agents run a deterministic sequence of tasks and return structured output.
+A host is a set of agents deployed together. It is the bridge between a user application and one or more agents. A host holds agents and workflows, all as equal members, and a router decides for each message which of them handle it. Workflows run a fixed sequence of steps and return structured output.
 
 Host is a Mash-only concept for structuring how applications interface with agents. The interaction model between user application, host, and agents is governed by the [H2A Protocol](../rfcs/host-to-agent-protocol.md). Putting agents behind a host means you can add or remove agents without changing the application. Hosts are self-hosted services, accessible over HTTP or via the CLI. The host is also the trust boundary: the application tells it which app and policy each request acts under.
 

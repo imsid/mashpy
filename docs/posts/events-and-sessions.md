@@ -1,7 +1,7 @@
 ---
 title: Events and Sessions
-description: How an application posts work to Mash. Every input is an event in a session, events in a session run one at a time, and the app follows each one on a stream it can resume.
-date: 2026-11-28
+description: How an application posts work to Mash. Every input is an event in a session, events in a session run one at a time, and the app follows each one on a stream it can resume. Workflow runs post their results back as events too.
+date: 2026-12-03
 author: imsid
 tags:
   - architecture
@@ -43,8 +43,10 @@ curl -X POST http://127.0.0.1:8000/api/v1/sessions/slack:C42:1731864100.0001/eve
 }
 ```
 
-`event_id`, `app_id`, `policy_id` and `message` are required. Three
-optional fields shape the request: `context` is prompt text the model sees
+`event_id`, `app_id`, `policy_id` and `message` are required. Every event
+has a `source`, and the API takes only `user`, the default; the host posts
+the other kind itself, as covered below. Three optional fields shape the
+request: `context` is prompt text the model sees
 next to the message, `metadata` is opaque context for code that the model
 never sees, and `structured_output` is a JSON schema the answer must match.
 The response is trimmed above; it also carries open interactions, the
@@ -172,9 +174,41 @@ The other routes read state:
 | `GET /sessions/{sid}/events/{eid}` | the event's status, `request_id`, open interactions, response or error |
 | `GET /sessions/{sid}/events` | the session's events in `seq` order, filtered by `status`, `after_seq`, `limit` |
 | `GET /events` | the same across every session |
+| `GET /events/stream` | every session's new events as they arrive, over SSE |
 
 `GET /events?status=running,waiting` is how a restarted bot
 finds the events it was following.
+
+## Events the host posts
+
+When Carol asks the bot to watch a competitor's price every hour, the
+companion starts a workflow run and the event ends. The run goes on for
+hours, and when it ends the host posts an event to Carol's thread itself:
+
+```json
+{
+  "session_id": "slack:C42:1731950400.0002",
+  "event_id": "run:mw:default:composed-team-price-watch:Xk2…:exit",
+  "source": "workflow",
+  "app_id": "growth",
+  "message": "Workflow 'composed-team-price-watch' run mw:… exited: done. Last output: {\"done\": true, \"price\": 18}"
+}
+```
+
+The event id is built from the run id, so posting it twice is a no-op. It
+takes the run's app and policy, and its metadata holds the run as it ended.
+It queues behind whatever runs in the thread and starts on the companion like
+any event. The companion reads its `source`, writes Carol a report on the run
+instead of routing the message, and the report is the event's response.
+[Companion](companion.md#run-reports) covers the report.
+
+The bot didn't post this event, so it doesn't know the event id ahead of
+time. It follows `GET /events/stream`, which sends each new event in every
+session as an `event.posted` frame with the event's `seq` as its SSE `id:`.
+A frame whose `source` is `workflow` names the thread and the event, and the
+bot follows that event's stream to post the report in the thread. A bot that
+reconnects passes `?after_seq=` with the last `seq` it saw and misses
+nothing.
 
 ## Answering and cancelling
 

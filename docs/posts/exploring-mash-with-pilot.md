@@ -110,7 +110,7 @@ also serves the admin dashboard, with the trace drawer and span tree, at
 |---|---|
 | `/agents`, `/tools` | the host's agents, and their tools and skills |
 | `/trace [N]` | latency analysis of recent requests |
-| `/workflow list\|run\|status` | inspect or run the host's workflows |
+| `/workflow list\|run\|runs\|status\|cancel` | run the host's workflows, and see this conversation's runs |
 | `/new`, `/resume` | a new session, or an earlier one |
 | `/help`, `/clear`, `/exit` | shell basics |
 | `/feedback <message>` | record a note or bug report for the session |

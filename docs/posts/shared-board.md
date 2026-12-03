@@ -24,8 +24,10 @@ read another's tool calls. They share the conversation's board.
 A conversation's board is the session's rows in `memory_turns`, numbered by
 `seq`. Every request the companion routes writes one entry when it commits:
 the user's message, the final reply, and the agent that wrote it as the
-author. A workflow route writes one entry with the run's input and outcome,
-authored by the companion.
+author. A workflow route writes one entry when it starts the run, with the
+run's input and schedule, and the companion writes another when the run
+ends, with the run's exit line and its report. Both are authored by the
+companion.
 
 Tool calls, tool results and thinking stay in each request's event log. The
 board holds what was said. When the researcher needs the numbers behind the

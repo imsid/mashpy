@@ -1,7 +1,7 @@
 ---
 title: Companion
-description: What a host is made of, and how the built-in companion classifies each message and routes it to one agent or workflow, with no model call between the agent and the user.
-date: 2026-11-28
+description: What a host is made of, and how the built-in companion classifies each message and routes it to one agent or workflow, composes workflows, and reports on runs when they end.
+date: 2026-12-03
 author: imsid
 tags:
   - architecture
@@ -13,8 +13,9 @@ tags:
 The team bot's host has two agents and one workflow. Alice's
 `pull last week's churn` belongs to the analyst. Carol's
 `what are competitors charging for a team plan?` belongs to the researcher.
-`run the weekly metrics digest` is a workflow, and `what can you do?` needs no
-agent at all. The Slack bot posts every one of these to the same host and
+`run the weekly metrics digest` is a workflow, and
+`watch their team plan price every hour today` is a workflow nobody has
+written yet. `what can you do?` needs no agent at all. The Slack bot posts every one of these to the same host and
 never names an agent.
 
 Every event to a host starts on the built-in companion, which picks where the
@@ -70,8 +71,11 @@ def classifier_schema(choices: list[str]) -> dict[str, Any]:
 ```
 
 For the team bot the choices are `analyst`, `researcher`, `weekly-metrics`,
-`about` and `unclear`. The model can only answer with one of them, so a route
-always names something the host has.
+`compose`, `runs`, `about` and `unclear`. The model can only answer with one
+of them, so a route always names something the host has. `compose` is for
+work to repeat or watch for over time, or a multi-step job no single agent or
+workflow does. `runs` is for questions about the workflow runs the
+conversation started.
 
 The input has four sections: `AGENTS`, one line per agent with its display
 name and description, then its capabilities and usage guidance; `WORKFLOWS`,
@@ -117,7 +121,9 @@ token. The relay accepts a `conversation` parent only from the companion, only
 in the parent request's session, and only for one of the host's member
 agents. It copies the parent's app and policy onto the routed request. The
 companion cannot reach past the host's members or act for another app or
-policy.
+policy. A routed agent also gets two tools for the conversation's runs,
+`workflow_runs` and `cancel_workflow_run`, which go through the same relay and
+reach only the runs its own session started.
 
 The companion's request ends with `routed` in its response metadata, naming
 the agent and the request. The host's `EventService` sees it and follows the
@@ -158,17 +164,54 @@ to use only values the message or the board states. For
 `run the weekly metrics digest`, `week_start` comes back null, so the
 companion asks: "To run Weekly metrics digest I need week_start: The Monday
 the week starts on, as YYYY-MM-DD". The answer is coerced to the field's JSON
-type. The run starts under the event's app and policy and runs standalone;
-its steps never read or write the board. The companion waits for it, replies
-with the run's status, input and result, and writes one board entry with
-that reply. A failed run's error goes to the user, and nothing retries it.
+type. The companion starts the run through the relay under the event's app
+and policy, with the event's session as the run's origin, and returns at
+once. Its reply says the run started, with its input and schedule, and that
+its result will come back to the conversation. It writes one board entry with
+that reply. The run's steps never read or write the board.
+
+`compose` makes the workflow first. One structured output call writes it from
+the host's agents, its registered code steps, and short sandbox programs: up to
+six steps, a workflow input, an optional schedule (`every_seconds` at least
+300, `expires_in_seconds` at most a day), and `max_attempts`. Schemas come
+back as JSON text and are parsed after the call. The companion checks the
+schedule and the definition with `validate_definition`, against the host's
+agents and code steps, and on a failure calls again once with the error. The
+relay checks the definition again when it starts the run. It asks for any required input still
+missing, starts the run like a workflow route, and writes the same kind of
+board entry, with the definition in its metadata.
+[Workflows](workflows-as-step-pipelines.md#composed-workflows) covers what a
+composed run looks like.
+
+`runs` answers with no model call. It lists the conversation's runs, newest
+first, with each one's status, tick, next tick, last output and error.
+
+## Run reports
+
+A run the companion started reports back to the thread with an exit event
+when it ends. The event's `source` is `workflow`, and the companion doesn't
+classify it. It makes one structured output call with `REPORT_PROMPT`, which
+asks for a few sentences to the user about what the run found, or why it
+failed, expired or was cancelled. The input is the board, which holds the
+user's request and the run's start entry, and the run as it ended, from the
+event's metadata: the workflow, its input, schedule, exit reason, error and
+up to 8,000 characters of its last output.
+
+The companion writes one board entry with the exit line and the report,
+labelled `workflow exit`, and ends with the report as the event's response.
+A run's result never reaches an agent as a user message and never starts
+another run. When Carol replies `ok, what's the annual price?`, that is a
+normal event, and it routes with the report on the board.
 
 ## Recovery
 
 Every step of the companion's request records its output as an event with a
 dedupe key: the board position it read, the classifier's choice, the workflow
-input, each answer. A companion request recovered after a crash reads its
-choice back and makes no second model call.
+input, the composed workflow, each answer, the report. A companion request
+recovered after a crash reads its choices back and makes no second model
+call. A run starts under the dedup key `{request_id}-route`, so a recovered
+request gets back the run it started, and a board entry written again inserts
+nothing.
 
 The routed request's id is a UUID5 of the companion's request id:
 

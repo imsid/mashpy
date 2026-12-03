@@ -336,6 +336,8 @@ step's threaded input.
 ## CLI
 
 - `/workflow list`
-- `/workflow run <workflow_id> [dedup_key] [--input JSON_OBJECT]`
+- `/workflow run <workflow_id> [dedup_key] [--every 10m --for 2h] [--attempts N] [--no-follow] [--input JSON_OBJECT]`
+- `/workflow runs`: this conversation's runs, and the reports of runs that ended
 - `/workflow status <workflow_id> <run_id>`
 - `/workflow resume <workflow_id> <run_id>`
+- `/workflow cancel <workflow_id> <run_id>`
