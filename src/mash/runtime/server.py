@@ -231,6 +231,16 @@ class AgentServer:
                 400, "INVALID_REQUEST", f"source must be one of {sorted(EVENT_SOURCES)}"
             )
 
+        route_to = payload.get("route_to")
+        if route_to is not None and (
+            not isinstance(route_to, str) or not route_to.strip() or parent is not None
+        ):
+            return _json_error(
+                400,
+                "INVALID_REQUEST",
+                "route_to must be an agent id, on a request with no parent",
+            )
+
         app_id = payload.get("app_id")
         policy_id = payload.get("policy_id")
         policy = payload.get("policy")
@@ -277,6 +287,7 @@ class AgentServer:
                 traceparent=traceparent,
                 tracestate=tracestate,
                 source=source,
+                route_to=route_to,
             )
         except RequestIdConflictError as exc:
             return _json_error(409, "REQUEST_ID_CONFLICT", str(exc))

@@ -25,6 +25,10 @@ The companion runs no agent loop. For each message its request:
    - ``about``: ends with the host's agent and workflow descriptions
    - ``unclear``: asks the user to pick an agent, then routes to it
 
+An event that names an agent (``route_to`` in the request metadata) is not
+classified either: the companion routes it to that agent with no model call
+and no board read, ``picked_by`` ``caller``.
+
 A request for a run's exit event (``source`` ``workflow``) is not classified:
 the companion writes a report on the run with one structured output call
 (``chat.end`` 0) from the board and the run as the event left it, writes a
@@ -252,6 +256,13 @@ class Router:
         run = self.run
         if self.access is None or not self.agent_ids:
             raise RuntimeError("the companion routes only to the host's agents, and it has none")
+        # The poster named the agent: route to it; that agent reads the board.
+        route_to = self.metadata.get("route_to")
+        if route_to:
+            if route_to not in self.agent_ids:
+                raise RuntimeError(f"agent '{route_to}' is not one of the host's agents")
+            await self._route_to_agent(str(route_to), "caller")
+            return
         self.events = await self.runtime.runtime_store.list_request_events(run.request_id)
         entries = await self._load_board()
         board = render_board(entries)

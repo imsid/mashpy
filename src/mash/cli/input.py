@@ -3,10 +3,10 @@
 prompt_toolkit provides the editing: multi-line text, Up/Down inside it and
 into history, Shift+arrow selection, the kill ring (Ctrl-W, Ctrl-K, Ctrl-U,
 Ctrl-Y), undo, history suggestions, bracketed paste and Ctrl-X Ctrl-E to edit
-in ``$EDITOR``. This module sets those up and adds four things: Enter submits
+in ``$EDITOR``. This module sets those up and adds five things: Enter submits
 while Alt+Enter, Ctrl-J and ``\\`` Enter add a line; a long paste shows as a
-placeholder; cut text reaches the system clipboard; and ``/`` opens the
-command menu.
+placeholder; cut text reaches the system clipboard; ``/`` opens the command
+menu; and ``@`` at the start of a message opens the menu of the host's agents.
 """
 
 from __future__ import annotations
@@ -127,23 +127,30 @@ class _MenuCompleter(Completer):
     """Offers every entry for the word being typed; FuzzyCompleter filters them.
 
     FuzzyCompleter calls this with the word under the cursor removed, so the
-    text it sees says which menu applies: ``/`` alone is the command menu, and
-    ``/name arg ... `` is that command's argument menu.
+    text it sees says which menu applies: ``/`` alone is the command menu,
+    ``/name arg ... `` is that command's argument menu, and ``@`` alone is the
+    agent menu.
     """
 
     def __init__(
         self,
         commands: Callable[[], Iterable[MenuEntry]],
         arguments: ArgumentMenu | None,
+        agents: Callable[[], Iterable[MenuEntry]],
     ) -> None:
         self._commands = commands
         self._arguments = arguments
+        self._agents = agents
 
     def get_completions(
         self, document: Document, complete_event: CompleteEvent
     ) -> Iterable[Completion]:
         del complete_event
         text = document.text_before_cursor
+        if text == "@":
+            for word, description in self._agents():
+                yield Completion(word, start_position=0, display_meta=description)
+            return
         if "\n" in text or not text.startswith("/"):
             return
         if text == "/":
@@ -160,11 +167,12 @@ class _MenuCompleter(Completer):
 def menu_completer(
     commands: Callable[[], Iterable[MenuEntry]],
     arguments: ArgumentMenu | None = None,
+    agents: Callable[[], Iterable[MenuEntry]] = lambda: (),
 ) -> Completer:
-    """The ``/`` menu: command names with descriptions, then their arguments."""
+    """The ``/`` menu (command names, then their arguments) and the ``@`` agent menu."""
     # The word pattern includes "-" and ".", which ids contain.
     return FuzzyCompleter(
-        _MenuCompleter(commands, arguments), pattern=r"^([a-zA-Z0-9_.\-]*)"
+        _MenuCompleter(commands, arguments, agents), pattern=r"^([a-zA-Z0-9_.\-]*)"
     )
 
 
@@ -206,6 +214,7 @@ class InputLine:
         history: History | Path | None = None,
         commands: Callable[[], Iterable[MenuEntry]] = lambda: (),
         arguments: ArgumentMenu | None = None,
+        agents: Callable[[], Iterable[MenuEntry]] = lambda: (),
         clipboard: Clipboard | None = None,
         key_bindings: KeyBindingsBase | None = None,
         input: Any = None,
@@ -223,7 +232,7 @@ class InputLine:
             history=history or InMemoryHistory(),
             multiline=True,
             prompt_continuation=CONTINUATION,
-            completer=menu_completer(commands, arguments),
+            completer=menu_completer(commands, arguments, agents),
             complete_while_typing=True,
             auto_suggest=AutoSuggestFromHistory(),
             clipboard=clipboard or SystemClipboard(),

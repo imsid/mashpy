@@ -47,6 +47,7 @@ from .common import (
 
 _NEW_EVENT_ONLY = (
     "app_id", "policy_id", "message", "context", "metadata", "structured_output", "source",
+    "agent_id",
 )
 _ANSWER_KEYS = {"event_id", "interaction_id", "response"}
 EVENTS_DEFAULT_LIMIT = 100
@@ -145,6 +146,15 @@ def _new_event(body: dict[str, Any], event_id: str, request: Request) -> NewEven
             raise APIError(
                 code="INVALID_STRUCTURED_OUTPUT", message=str(exc), status_code=400
             ) from exc
+    agent_id = body.get("agent_id")
+    if agent_id is not None:
+        members = state_from_request(request).host.member_agent_ids()
+        if not isinstance(agent_id, str) or agent_id not in members:
+            raise APIError(
+                code="UNKNOWN_AGENT",
+                message=f"agent_id must be one of the host's agents: {', '.join(members)}",
+                status_code=400,
+            )
     unknown = set(body) - {"event_id", *_NEW_EVENT_ONLY}
     if unknown:
         raise _invalid(f"unknown fields: {', '.join(sorted(unknown))}")
@@ -161,6 +171,7 @@ def _new_event(body: dict[str, Any], event_id: str, request: Request) -> NewEven
         structured_output=structured_output,
         traceparent=request.headers.get("traceparent"),
         tracestate=request.headers.get("tracestate"),
+        agent_id=agent_id,
     )
 
 

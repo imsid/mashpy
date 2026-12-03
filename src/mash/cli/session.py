@@ -42,6 +42,7 @@ from .client import MashHostClient, MashHostClientError
 from .command_log import RemoteCommandEventLogger
 from .commands import CLIContext, Command, CommandRegistry, ExitRepl
 from .input import CONTINUATION, PROMPT, InputLine, MenuEntry, history_path
+from .mention import host_agents, split_mention, typed_message
 from .render import (
     Fragments,
     OutputPrinter,
@@ -210,6 +211,9 @@ class Repl:
         self._queued_events: list[str] = []
         # The last message sent, for /retry.
         self._last_message = ""
+        # The host's agents ``(agent_id, display name)``, for ``@agent``:
+        # read when the REPL starts, or when a message first names one.
+        self._agents: list[tuple[str, str]] | None = None
         # The seq of the last session event shown, replayed or as a run's
         # report by /workflow runs; reports after it haven't been shown.
         self.reports_seen_seq = 0
@@ -247,6 +251,7 @@ class Repl:
                 history=self._history or history_path(self.app_name),
                 commands=self._command_menu,
                 arguments=self._argument_menu,
+                agents=lambda: list(self._agents or ()),
                 clipboard=self._clipboard,
                 key_bindings=self._key_bindings(),
                 **self._terminal,
@@ -465,15 +470,32 @@ class Repl:
 
     # --- submitting and following requests --------------------------------
 
+    def host_agents(self) -> list[tuple[str, str]]:
+        """The host's agents, read from the host the first time."""
+        if self._agents is None:
+            self._agents = host_agents(self.client.get_host())
+        return self._agents
+
+    def _split(self, message: str) -> tuple[str | None, str]:
+        """The agent ``@agent message`` names and the message; see ``split_mention``."""
+        if not message.startswith("@"):
+            return None, message
+        return split_mention(message, [agent_id for agent_id, _ in self.host_agents()])
+
     def post_message(self, ctx: CLIContext, message: str) -> tuple[str, str]:
-        """Post a message as an event in the session; ``(event_id, request_id)``."""
+        """Post a message as an event in the session; ``(event_id, request_id)``.
+
+        A message that starts with ``@agent`` goes to that agent.
+        """
+        agent_id, text = self._split(message)
         event_id = str(uuid.uuid4())
         accepted = self.client.post_event(
             ctx.session_id,
             event_id=event_id,
             app_id=ctx.app_id,
             policy_id=ctx.policy_id,
-            message=message,
+            message=text,
+            agent_id=agent_id,
         )
         request_id = str(accepted.get("request_id") or "")
         ctx.last_request_id = request_id or None
@@ -481,7 +503,12 @@ class Repl:
         return event_id, request_id
 
     async def send(self, message: str) -> None:
-        """Post a message now; it waits in the session's queue behind a running one."""
+        """Post a message now; it waits in the session's queue behind a running one.
+
+        An ``@agent`` that is not one of the host's agents is refused here,
+        before the message is shown or posted.
+        """
+        await asyncio.to_thread(self._split, message)
         if self._foreground_task is not None:
             event_id, _ = await asyncio.to_thread(self.post_message, self.context, message)
             self.queue.append(message)
@@ -977,7 +1004,7 @@ class Repl:
             event_id=str(record.get("event_id") or ""),
             started_at=float(record.get("started_at") or record.get("received_at") or 0.0),
         )
-        self.renderer.echo(str(record.get("message") or ""), PROMPT, CONTINUATION)
+        self.renderer.echo(typed_message(record), PROMPT, CONTINUATION)
         try:
             async for frame in self.client.event_events(ctx.session_id, view.event_id):
                 for output in reduce(view, frame, self.now()):
@@ -1015,14 +1042,14 @@ class Repl:
             self.reports_seen_seq = max(self.reports_seen_seq, int(record.get("seq") or 0))
             if view.status == COMPLETED:
                 self.last_answer = answer_text(view)
-            self._last_message = str(record.get("message") or "") or self._last_message
+            self._last_message = typed_message(record) or self._last_message
         if not live:
             return
         first, *queued = live
         for record in queued:
-            self.queue.append(str(record.get("message") or ""))
+            self.queue.append(typed_message(record))
             self._queued_events.append(str(record.get("event_id") or ""))
-        self.renderer.echo(str(first.get("message") or ""), PROMPT, CONTINUATION)
+        self.renderer.echo(typed_message(first), PROMPT, CONTINUATION)
         self._follow_in_foreground(
             RequestView(
                 agent_id=ctx.agent_id,
@@ -1152,6 +1179,8 @@ class Repl:
             await self._run_piped()
             return
         with patch_stdout(raw=True):
+            # The ``@`` menu lists the host's agents; read them in the background.
+            self._spawn(self._preload_agents())
             self._banner()
             if self._resumed:
                 await self._replay()
@@ -1183,6 +1212,11 @@ class Repl:
                         self.renderer.error(f"Error: {exc}")
             finally:
                 await self._shutdown()
+
+    async def _preload_agents(self) -> None:
+        # A host that can't be read now is read again when a message names an agent.
+        with contextlib.suppress(MashHostClientError):
+            await asyncio.to_thread(self.host_agents)
 
     async def _shutdown(self) -> None:
         view = self.foreground

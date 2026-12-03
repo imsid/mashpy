@@ -303,8 +303,13 @@ class MashHostClient:
         policy_id: str,
         message: str,
         structured_output: Any = None,
+        agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Post a new event; its state, with the ``request_id`` it runs as."""
+        """Post a new event; its state, with the ``request_id`` it runs as.
+
+        ``agent_id`` names the host's agent the companion routes it to,
+        without classifying it.
+        """
         json_body: dict[str, Any] = {
             "event_id": event_id,
             "app_id": app_id,
@@ -313,6 +318,8 @@ class MashHostClient:
         }
         if structured_output is not None:
             json_body["structured_output"] = serialize_structured_output(structured_output)
+        if agent_id is not None:
+            json_body["agent_id"] = agent_id
         response = self._request("POST", self._events_path(session_id), json_body=json_body)
         data = response.json()["data"]
         return data if isinstance(data, dict) else {}

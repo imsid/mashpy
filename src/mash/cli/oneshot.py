@@ -25,6 +25,7 @@ from rich.console import Console
 from mash.agents.companion import COMPANION_AGENT_ID
 
 from .client import MashHostClient, MashHostClientError
+from .mention import host_agents, split_mention
 from .render import OutputPrinter, RichRenderer, ToolLine, rich_theme
 from .views import (
     COMPLETED,
@@ -61,6 +62,7 @@ def _submit(
     app_id: str,
     policy_id: str,
     message: str,
+    agent_id: str | None,
 ) -> tuple[str, str]:
     """Post the message as an event; returns (event_id, request_id)."""
     event_id = str(uuid.uuid4())
@@ -70,6 +72,7 @@ def _submit(
         app_id=app_id,
         policy_id=policy_id,
         message=message,
+        agent_id=agent_id,
     )
     return event_id, str(accepted.get("request_id") or "")
 
@@ -81,6 +84,7 @@ async def _run(
     app_id: str,
     policy_id: str,
     message: str,
+    agent_id: str | None,
     json_output: bool,
     stdout: TextIO,
     stderr: TextIO,
@@ -94,6 +98,7 @@ async def _run(
             app_id=app_id,
             policy_id=policy_id,
             message=message,
+            agent_id=agent_id,
         )
     )
     view = RequestView(
@@ -157,9 +162,20 @@ def run_once(
     theme: Mapping[str, str] | None = None,
     tool_lines: Mapping[str, ToolLine] | None = None,
 ) -> int:
-    """Run one request to its end; returns the process exit status."""
+    """Run one request to its end; returns the process exit status.
+
+    A message that starts with ``@agent`` goes to that agent of the host.
+    """
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
+    agent_id = None
+    if message.startswith("@"):
+        try:
+            agents = [agent for agent, _ in host_agents(client.get_host())]
+            agent_id, message = split_mention(message, agents)
+        except (MashHostClientError, ValueError) as exc:
+            stderr.write(f"{exc}\n")
+            return EXIT_FAILED
 
     async def main() -> int:
         task: asyncio.Task[int] = asyncio.ensure_future(
@@ -169,6 +185,7 @@ def run_once(
                 app_id=app_id,
                 policy_id=policy_id,
                 message=message,
+                agent_id=agent_id,
                 json_output=json_output,
                 stdout=stdout,
                 stderr=stderr,

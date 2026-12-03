@@ -191,13 +191,15 @@ async def submit_request(
     traceparent: str | None = None,
     tracestate: str | None = None,
     source: str | None = None,
+    route_to: str | None = None,
 ) -> dict[str, Any]:
     """Submit one request. A known ``request_id`` returns the existing request.
 
     ``traceparent``/``tracestate`` are a caller's W3C trace context; the
     request's spans export under that trace. ``source`` is who posted the
     event an event's request runs for (``user`` or ``workflow``); a routed
-    request takes it from its parent.
+    request takes it from its parent. ``route_to`` is the member agent an
+    event's request routes to without classifying the message.
     """
     if request_id is not None:
         validate_request_id(request_id)
@@ -213,12 +215,16 @@ async def submit_request(
         "policy": snapshot,
     }
     if parent is not None:
+        if route_to is not None:
+            raise ValueError("only an event's request names an agent to route to")
         request_metadata.update(parent_request_metadata(parent, agent_id=self.agent_id))
     else:
         # Only an event's request has no parent: its session is the event's.
         request_metadata["event_session_id"] = session_id
         if source is not None:
             request_metadata["source"] = source
+        if route_to is not None:
+            request_metadata["route_to"] = route_to
     if normalized_structured_output is not None:
         request_metadata["structured_output_request"] = normalized_structured_output
     if context is not None and str(context).strip():

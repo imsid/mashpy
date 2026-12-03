@@ -149,8 +149,8 @@ def test_a_blank_message_is_empty() -> None:
     assert read("   " + ENTER) == ""
 
 
-def _menu(text: str, commands=(), arguments=None) -> list[tuple[str, str]]:
-    completer = menu_completer(lambda: commands, arguments)
+def _menu(text: str, commands=(), arguments=None, agents=()) -> list[tuple[str, str]]:
+    completer = menu_completer(lambda: commands, arguments, lambda: agents)
     return [
         (c.text, str(c.display_meta_text))
         for c in completer.get_completions(Document(text, len(text)), None)
@@ -187,6 +187,25 @@ def test_a_commands_arguments_get_their_own_menu() -> None:
     assert [w for w, _ in _menu("/bg k", COMMANDS, arguments)] == ["kill"]
     assert [w for w, _ in _menu("/bg kill a1", COMMANDS, arguments)] == ["a1b2c3d4"]
     assert _menu("/help ", COMMANDS, arguments) == []
+
+
+AGENTS = [("builder", "Builder"), ("pilot", "Pilot")]
+
+
+def test_at_opens_the_agent_menu_and_narrows_as_the_name_is_typed() -> None:
+    assert _menu("@", agents=AGENTS) == AGENTS
+    assert [name for name, _ in _menu("@pi", agents=AGENTS)] == ["pilot"]
+
+
+def test_at_past_the_start_of_the_message_gets_no_menu() -> None:
+    assert _menu("ask @", agents=AGENTS) == []
+    assert _menu("@pilot fly", agents=AGENTS) == []
+
+
+def test_choosing_an_agent_replaces_the_typed_part_of_its_name() -> None:
+    completer = menu_completer(lambda: (), None, lambda: AGENTS)
+    [choice] = completer.get_completions(Document("@pi", 3), None)
+    assert (choice.text, choice.start_position) == ("pilot", -2)
 
 
 def test_history_is_kept_per_app_under_the_home_directory(tmp_path, monkeypatch) -> None:

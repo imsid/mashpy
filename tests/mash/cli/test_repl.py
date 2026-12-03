@@ -215,6 +215,77 @@ def test_a_submit_that_fails_is_reported() -> None:
     assert "Error: agent is disabled" in run(script, host).output
 
 
+# --- @agent -----------------------------------------------------------------
+
+AGENTS = [
+    {"agent_id": "builder", "metadata": {"display_name": "Builder"}},
+    {"agent_id": "pilot", "metadata": {"display_name": "Pilot"}},
+]
+
+
+def test_an_at_agent_message_goes_to_that_agent() -> None:
+    host = FakeHost()
+    host.agents = AGENTS
+    host.script("r-1", *simple())
+
+    async def script(d: ReplDriver) -> None:
+        await d.say("@pilot fly it")
+
+    d = run(script, host)
+    assert [(s["message"], s["agent_id"]) for s in host.submitted] == [("fly it", "pilot")]
+    assert "› @pilot fly it" in d.output
+
+
+def test_the_at_menu_lists_the_hosts_agents() -> None:
+    host = FakeHost()
+    host.agents = AGENTS
+
+    async def script(d: ReplDriver) -> None:
+        await d.until(lambda: d.repl._agents is not None)
+
+    d = run(script, host)
+    assert d.repl._agents == [("builder", "Builder"), ("pilot", "Pilot")]
+
+
+def test_an_unknown_at_agent_is_refused_before_anything_is_posted() -> None:
+    host = FakeHost()
+    host.agents = AGENTS
+
+    async def script(d: ReplDriver) -> None:
+        d.type("@nobody fly it" + ENTER)
+        await d.until(lambda: "nobody" in d.output)
+
+    out = run(script, host).output
+    assert "Error: '@nobody' is not one of the host's agents: @builder, @pilot" in out
+    assert "› @nobody" not in out
+    assert host.submitted == []
+
+
+def test_a_queued_and_a_retried_at_agent_message_keep_their_agent() -> None:
+    host = FakeHost()
+    host.agents = AGENTS
+    gate = Gate()
+    host.script("r-1", trace("chat.start"), gate, *simple("First."))
+    host.script("r-2", *simple("Second."))
+    host.script("r-3", *simple("Third."))
+
+    async def script(d: ReplDriver) -> None:
+        d.type("one" + ENTER)
+        await d.until(d.repl.running)
+        d.type("@pilot two" + ENTER)
+        await d.until(lambda: d.repl.queue == ["@pilot two"])
+        gate.open()
+        await d.until(lambda: ("companion", "r-2", 0) in host.stream_calls)
+        await d.idle()
+        await d.command("/retry")
+        await d.idle()
+
+    run(script, host)
+    assert [(s["message"], s.get("agent_id")) for s in host.submitted] == [
+        ("one", None), ("two", "pilot"), ("two", "pilot"),
+    ]
+
+
 # --- detail level ----------------------------------------------------------
 
 
@@ -573,6 +644,18 @@ def test_a_resumed_session_replays_every_message_as_it_ran() -> None:
     ]
     assert d.repl.last_answer == "Hello there."
     assert host.submitted[0]["session_id"] == "s-bills"
+
+
+def test_a_replayed_at_agent_message_shows_as_it_was_typed() -> None:
+    host = FakeHost()
+    host.past("s-bills", "fly it", "r-0", *simple("Flown."), agent_id="pilot")
+
+    async def script(d: ReplDriver) -> None:
+        await d.until(lambda: d.repl.last_answer == "Flown.")
+
+    d = run(script, host, target={"session_id": "s-bills", "resumed": True})
+    assert "› @pilot fly it" in d.output
+    assert d.repl._last_message == "@pilot fly it"
 
 
 def test_a_replayed_question_shows_with_the_answer_it_got() -> None:
