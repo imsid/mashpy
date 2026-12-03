@@ -196,7 +196,7 @@ class FakeHost:
 
     def past(
         self, session_id: str, message: str, request_id: str, *frames: Any,
-        status: str = "completed",
+        status: str = "completed", agent_id: str | None = None,
     ) -> None:
         """An event of ``session_id`` from before the REPL came to it; its
         stream replays ``frames``."""
@@ -206,7 +206,8 @@ class FakeHost:
         rows = self.session_events.setdefault(session_id, [])
         rows.append(
             {"event_id": event_id, "request_id": request_id, "seq": len(rows) + 1,
-             "status": status, "message": message, "received_at": 100.0,
+             "status": status, "message": message, "agent_id": agent_id,
+             "received_at": 100.0,
              "started_at": 100.0, "closed_at": 102.0 if status != "running" else None}
         )
 
@@ -223,14 +224,17 @@ class FakeHost:
 
     # --- events -----------------------------------------------------------
 
-    def post_event(self, session_id, *, event_id, app_id, policy_id, message, **_):
+    def post_event(
+        self, session_id, *, event_id, app_id, policy_id, message, agent_id=None, **_
+    ):
         request_id = self._next_id()
         self.events[event_id] = request_id
-        self.submitted.append(
-            {"message": message, "session_id": session_id,
-             "app_id": app_id, "policy_id": policy_id, "request_id": request_id,
-             "event_id": event_id}
-        )
+        submitted = {"message": message, "session_id": session_id,
+                     "app_id": app_id, "policy_id": policy_id, "request_id": request_id,
+                     "event_id": event_id}
+        if agent_id is not None:
+            submitted["agent_id"] = agent_id
+        self.submitted.append(submitted)
         return {"event_id": event_id, "request_id": request_id, "status": "queued"}
 
     def get_event(self, session_id, event_id):

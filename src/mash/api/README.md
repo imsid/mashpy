@@ -137,7 +137,8 @@ Every call names the request it serves, and the host checks it as the sandbox re
   "message": "required non-empty string",
   "context": "optional prompt text",
   "metadata": "optional JSON object, never shown to the model",
-  "structured_output": "optional JSON-schema object"
+  "structured_output": "optional JSON-schema object",
+  "agent_id": "optional: one of the host's agents, to route to without classifying"
 }
 ```
 
@@ -271,8 +272,9 @@ after retention deletes the requests. `request_id` stays the companion's.
   bound to another policy; `400 INVALID_STRUCTURED_OUTPUT` for a schema that fails
   validation; `400 INVALID_REQUEST` for a missing field or an unknown one, or
   a `source` other than `user` (only the host posts `workflow` events);
-  `400 INVALID_APP_ID` or `INVALID_POLICY_ID` for a malformed id. No event is
-  stored on an error.
+  `400 INVALID_APP_ID` or `INVALID_POLICY_ID` for a malformed id;
+  `400 UNKNOWN_AGENT` for an `agent_id` that is not one of the host's agents.
+  No event is stored on an error.
 - Reads a W3C `traceparent` header (and `tracestate`). A valid one is stored
   on the request's `invoke_agent.start`, and the request's spans export inside
   the caller's trace; an invalid one is dropped.
@@ -288,6 +290,10 @@ after retention deletes the requests. `request_id` stays the companion's.
   `mash.logging.get_event_session_id()`. The H2A relay sets it from the
   companion's request as stored, never from the caller's body.
 - `structured_output` goes to the routed request, whose response carries it.
+- `agent_id` names the agent this one message goes to. The companion routes
+  it there with no model call and no board read, `picked_by` `caller`; the
+  next message is classified as usual. The event reports the `agent_id` it
+  was posted with, or `null`.
 - Every event has a `source`: `user` for one posted here, `workflow` for a
   workflow run's exit event, which the host posts to the run's origin session
   with id `run:<run_id>:exit`. It is reported with the event and kept on the

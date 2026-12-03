@@ -87,9 +87,15 @@ class RouteTestCase(unittest.IsolatedAsyncioTestCase):
         self.store = self.host.get_runtime_store()
         self.memory = self.companion.store
 
-    async def _submit(self, message: str, session_id: str = "s-1") -> str:
+    async def _submit(
+        self, message: str, session_id: str = "s-1", route_to: str | None = None
+    ) -> str:
         accepted = await self.host.submit_request(
-            message=message, session_id=session_id, app_id="app-1", policy_id="p-1"
+            message=message,
+            session_id=session_id,
+            app_id="app-1",
+            policy_id="p-1",
+            route_to=route_to,
         )
         return accepted["request_id"]
 
@@ -201,6 +207,35 @@ class AgentRouteTests(RouteTestCase):
         self.assertEqual(
             sum(e.event_type == RuntimeEventType.INVOKE_AGENT_END.value for e in again), 1
         )
+
+
+class NamedAgentTests(RouteTestCase):
+    async def test_a_named_agent_is_routed_to_with_no_model_call(self) -> None:
+        await self._host(RoutingLLMProvider("builder"))
+
+        request_id = await self._submit("fly it", route_to="pilot")
+        data = await self._end(COMPANION_AGENT_ID, request_id)
+        route = data["response"]["metadata"]["routed"]
+        await self._end("pilot", route["request_id"])
+
+        self.assertEqual((route["agent_id"], route["picked_by"]), ("pilot", "caller"))
+        self.assertEqual(route["request_id"], route_module.routed_request_id(request_id))
+        self.assertEqual(self.provider.requests, [])
+        [entry] = await self.memory.read_entries("s-1")
+        self.assertEqual(
+            (entry["agent_id"], entry["user_message"], entry["agent_response"]),
+            ("pilot", "fly it", "flew it"),
+        )
+        self.assertEqual(entry["metadata"]["route"], {"choice": "pilot", "picked_by": "caller"})
+
+    async def test_the_next_message_is_classified_again(self) -> None:
+        await self._host(RoutingLLMProvider("builder"))
+        await self._end(COMPANION_AGENT_ID, await self._submit("fly it", route_to="pilot"))
+
+        _, route = await self._route("and now?")
+
+        self.assertEqual((route["agent_id"], route["picked_by"]), ("builder", "classifier"))
+        self.assertEqual(len(self.provider.requests), 1)
 
 
 class _CountingUnconfiguredLLM(_UnconfiguredLLM):

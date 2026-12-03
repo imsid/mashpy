@@ -76,7 +76,7 @@ Host-facing commands
 - `sessions [common]`: list sessions for the target agent.
 - `history [common] --session-id ID [--limit N]`: show a session's turns, the last N with `--limit`. On a host these are the conversation's board entries, whichever agent wrote them; with `--agent ID`, that agent's own turns.
 - `repl [common] [--session-id ID | --continue | --resume] [--debug]`: start the REPL on the host, for the resolved app and policy. Each message is an event in the REPL's session. Without a session flag it starts a new session. `--continue` goes on in the app's most recent session, `--resume` opens a picker of the app's sessions (first message, turns, time since last activity), and `--session-id` names one. A resumed session prints as it ran: every message replays its event's stream, so routes, tool calls, questions with the answers they got, and answers show as they did live. A message still running in it is followed live, and queued ones wait behind it. `--debug` starts it at the detail level, which Ctrl-O also switches. It needs an app and a policy from the flags or `mash connect`. `repl` and `run` take no `--agent`: to talk to one agent, deploy a host with that agent.
-- `run [common] [MESSAGE] [--session-id ID | --continue] [--json]`: post one event, print its answer and exit. The message is the argument, or stdin when there is none (`git diff | mash run`). The answer goes to stdout as the agent wrote it. Tool and subagent lines go to stderr when stderr is a terminal, so a pipe gets the answer alone. `--json` prints each stream event as one JSON object per line. Without a session flag the event starts a new session. The exit status is 0 when the request completed, 1 when it failed, 2 when it asked for input (an approval, a question, a browser handoff), in which case it is cancelled, and 130 on Ctrl-C, which also cancels it.
+- `run [common] [MESSAGE] [--session-id ID | --continue] [--json]`: post one event, print its answer and exit. The message is the argument, or stdin when there is none (`git diff | mash run`). The answer goes to stdout as the agent wrote it. Tool and subagent lines go to stderr when stderr is a terminal, so a pipe gets the answer alone. `--json` prints each stream event as one JSON object per line. A message that starts with `@agent` goes to that agent, as in the REPL. Without a session flag the event starts a new session. The exit status is 0 when the request completed, 1 when it failed, 2 when it asked for input (an approval, a question, a browser handoff), in which case it is cancelled, and 130 on Ctrl-C, which also cancels it.
 - `workflow list [common]`: list the workflows the target can run.
 - `workflow run [common] WORKFLOW_ID [--input JSON | --input @FILE] [--dedup-key KEY] [--every DURATION --for DURATION] [--attempts N] [--no-follow]`: start a run for the connection's app and policy and follow its steps to the result. `--no-follow` prints the run id and exits. `--every` and `--for` schedule it: it ticks every `DURATION` (at least `5m`) until its last step says done or `--for` (at most `24h`) runs out; a scheduled run is never followed. A duration is seconds or `30s`, `10m`, `2h`. `--attempts` is how many tries each step gets (1 to 5). A workflow of code steps runs without an app or a policy.
 - `workflow status [common] WORKFLOW_ID RUN_ID`: show a run's status, exit reason, tick, schedule, its latest tick's steps and its last output.
@@ -268,6 +268,10 @@ from the library:
   `[pasted 84 lines #1]` and is sent in full.
 - `/` opens the command menu with each command's description, filtered as you
   type.
+- `@` at the start of a message opens the menu of the host's agents.
+  `@pilot fly it` sends `fly it` to `pilot` without the companion classifying
+  it; the next message is classified as usual. A name that is not one of the
+  host's agents is refused before anything is posted.
 - History is kept per app in `~/.mash/history/`.
 
 Shift+Enter is the same key as Enter in most terminals, so it sends. A mouse
@@ -290,7 +294,8 @@ slow or unreachable.
 - `render.py`: the theme, the lines printed for finished output, and the live rows and status bar.
 - `ask.py`: the menu that answers an interaction and picks a session.
 - `sessions.py`: the session picker's rows.
-- `input.py`: the input line: the `prompt_toolkit` session, the Enter and paste bindings, the `/` menu, and the clipboard.
+- `input.py`: the input line: the `prompt_toolkit` session, the Enter and paste bindings, the `/` and `@` menus, and the clipboard.
+- `mention.py`: `@agent message`: the agent a message names, checked against the host's agents.
 - `commands.py` and `slash/`: command context, registration, and built-in commands grouped by purpose. A handler may be a plain function, which runs on a thread, or a coroutine function.
 - `config.py`: saved connection config.
 

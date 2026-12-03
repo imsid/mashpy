@@ -158,6 +158,11 @@ list.
 `unclear` asks the user to pick one of the host's agents with a `choice`
 interaction, then routes to the one picked, with `picked_by` set to `user`.
 
+An event can skip the classifier. Post it with `agent_id` set to one of the
+host's agents and the companion routes it there with no model call, with
+`picked_by` set to `caller`. It covers that one message; the next one is
+classified again. In the CLI, start a message with `@pilot` to do the same.
+
 A workflow choice makes a second structured output call. Its schema is the
 workflow's input schema with every field made nullable, and its prompt says
 to use only values the message or the board states. For

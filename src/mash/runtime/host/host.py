@@ -273,13 +273,16 @@ class Host:
         request_id: str | None = None,
         policy: dict[str, Any] | None = None,
         source: str | None = None,
+        route_to: str | None = None,
     ) -> dict[str, Any]:
         """Submit a request to the host's companion.
 
         ``policy`` is the snapshot to run under; without it the policy is read
         now. A known ``request_id`` returns the existing request. ``source``
-        is who posted the event (``user`` or ``workflow``). Raises
-        ``PolicyNotFoundError`` for an unknown policy.
+        is who posted the event (``user`` or ``workflow``). ``route_to`` is a
+        member agent the poster named: the companion routes to it without
+        classifying the message. Raises ``PolicyNotFoundError`` for an unknown
+        policy.
         """
         from mash.agents.companion import COMPANION_AGENT_ID
 
@@ -298,6 +301,7 @@ class Host:
             traceparent=traceparent,
             tracestate=tracestate,
             source=source,
+            route_to=route_to,
         )
         return {
             "request_id": request_id,

@@ -245,6 +245,38 @@ def test_bad_events_are_refused_and_insert_nothing() -> None:
         assert client.get("/api/v1/sessions/s-1/events").json()["data"]["events"] == []
 
 
+def _companion_route(client: TestClient, request_id: str) -> tuple[dict, list[str]]:
+    """The companion request's ``routed`` metadata and the types of its trace events."""
+    frames = _frames(client, f"/api/v1/agent/companion/request/{request_id}/events")
+    types = [data["event_type"] for name, data in frames if name == "agent.trace"]
+    return frames[-1][1]["response"]["metadata"]["routed"], types
+
+
+def test_an_event_that_names_an_agent_is_routed_to_it_without_classifying() -> None:
+    with _client() as client:
+        assert _post(client, "e-1", agent_id="fast").status_code == 202
+        done = _wait(client, "e-1", {"completed"})
+        assert (done["agent_id"], done["response"]["text"]) == ("fast", "done")
+        routed, types = _companion_route(client, done["request_id"])
+        assert (routed["agent_id"], routed["picked_by"]) == ("fast", "caller")
+        assert "chat.end" not in types and "mash.context_load.end" not in types, types
+        # An event that names no agent is classified, and says it named none.
+        assert _post(client, "e-2").status_code == 202
+        other = _wait(client, "e-2", {"completed"})
+        assert other["agent_id"] is None
+        routed, types = _companion_route(client, other["request_id"])
+        assert routed["picked_by"] == "classifier" and "chat.end" in types, types
+
+
+def test_an_event_that_names_an_unknown_agent_is_refused() -> None:
+    with _client() as client:
+        for agent_id in ("nobody", "companion", 7):
+            resp = _post(client, "e-1", agent_id=agent_id)
+            assert resp.status_code == 400, agent_id
+            assert resp.json()["error"]["code"] == "UNKNOWN_AGENT"
+        assert client.get("/api/v1/sessions/s-1/events").json()["data"]["events"] == []
+
+
 def test_an_answer_goes_to_the_events_request_and_never_inserts() -> None:
     provider = ToolCallingLLMProvider(tool_name="AskUser", arguments={"question": "Which one?"})
     with _client(provider, ask=True) as client:

@@ -627,6 +627,10 @@ loop (`engine/route.py`):
    call. `unclear` opens a `choice` interaction over the host's agents and
    routes to the one picked.
 
+An event posted with an `agent_id` skips all of that but step 3: its request
+metadata carries `route_to`, and the companion submits that agent's request
+with `picked_by` `caller`, with no board read and no model call.
+
 Each step's output is an event with a dedupe key (`route.classify.completed`,
 `route.workflow_input.completed`) and each question's id comes from its place
 in the request, so a recovered request repeats no model call and starts no

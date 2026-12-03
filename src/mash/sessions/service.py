@@ -83,6 +83,9 @@ class NewEvent:
     tracestate: Optional[str] = None
     # Who posted it: "user" through the API, "workflow" for a run's exit event.
     source: str = "user"
+    # The member agent the poster names: the companion routes the message to
+    # it without classifying it.
+    agent_id: Optional[str] = None
 
     def body(self) -> dict[str, Any]:
         stored: dict[str, Any] = {
@@ -90,7 +93,9 @@ class NewEvent:
             "message": self.message,
             "source": self.source,
         }
-        for key in ("context", "metadata", "structured_output", "traceparent", "tracestate"):
+        for key in (
+            "context", "metadata", "structured_output", "traceparent", "tracestate", "agent_id"
+        ):
             value = getattr(self, key)
             if value is not None:
                 stored[key] = value
@@ -289,6 +294,7 @@ class EventService:
             "app_id": record.app_id,
             "source": record.source,
             "message": str(record.body.get("message") or ""),
+            "agent_id": record.body.get("agent_id"),
             "interactions": interactions,
             "response": record.response,
             "error": record.error,
@@ -652,6 +658,7 @@ class EventService:
             traceparent=body.get("traceparent"),
             tracestate=body.get("tracestate"),
             source=record.source,
+            route_to=body.get("agent_id"),
         )
 
     async def _close(

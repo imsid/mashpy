@@ -70,6 +70,24 @@ def test_the_answer_is_printed_as_is_and_nothing_else_reaches_stdout() -> None:
     ]
 
 
+def test_an_at_agent_message_goes_to_that_agent() -> None:
+    host = FakeHost()
+    host.agents = [{"agent_id": "pilot", "metadata": {"display_name": "Pilot"}}]
+    _answer(host)
+    code, _, _ = _run(host, message="@pilot fly it")
+    assert code == EXIT_OK
+    assert [(s["message"], s["agent_id"]) for s in host.submitted] == [("fly it", "pilot")]
+
+
+def test_an_unknown_at_agent_fails_before_anything_is_posted() -> None:
+    host = FakeHost()
+    host.agents = [{"agent_id": "pilot", "metadata": None}]
+    code, out, err = _run(host, message="@nobody fly it")
+    assert (code, out) == (EXIT_FAILED, "")
+    assert err == "'@nobody' is not one of the host's agents: @pilot\n"
+    assert host.submitted == []
+
+
 def test_progress_goes_to_stderr_when_it_is_a_terminal() -> None:
     host = FakeHost()
     _answer(host)
