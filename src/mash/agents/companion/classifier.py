@@ -1,14 +1,18 @@
 """What the companion asks its model, and the text it answers with itself.
 
 The classifier is one structured output call whose only field is an enum: the
-host's agent ids, its workflow ids, ``about`` and ``unclear``. A route to a
-workflow makes a second call whose schema is the workflow's input schema.
-``about`` is answered from the host's descriptions with no model call.
+host's agent ids, its workflow ids, ``compose``, ``runs``, ``about`` and
+``unclear``. A route to a workflow makes a second call whose schema is the
+workflow's input schema. ``compose`` makes a second call that writes a
+workflow from the host's agents and code steps. ``about`` and ``runs`` are
+answered with no model call.
 """
 
 from __future__ import annotations
 
 import json
+import re
+import time
 from typing import Any, Iterable, Optional
 
 from mash.runtime.host.directory import AgentMetadata
@@ -16,6 +20,8 @@ from mash.runtime.structured_output import normalize_structured_output_schema
 
 ABOUT = "about"
 UNCLEAR = "unclear"
+COMPOSE = "compose"
+RUNS = "runs"
 
 CLASSIFIER_PROMPT = """You route each user message in a conversation to the one agent or workflow
 that handles it. You get the host's agents and workflows with their
@@ -27,6 +33,11 @@ Answer with one route:
   an earlier entry, such as a question about its answer or a change to it,
   goes to the agent that wrote that entry.
 - a workflow id: the message asks for exactly what the workflow does.
+- compose: the message asks for work to repeat or watch for over time
+  ("monitor", "notify me when", "check every hour"), or for a multi-step job
+  the agents can do together, that no single agent or workflow does alone.
+- runs: the message asks about the workflow runs this conversation started:
+  their status, progress or results so far.
 - about: the message asks what you, the agents or the workflows can do.
 - unclear: no agent or workflow fits, or more than one fits equally well.
 """
@@ -38,8 +49,8 @@ states. Leave a field null when neither gives it; do not guess.
 
 
 def route_choices(agent_ids: Iterable[str], workflow_ids: Iterable[str]) -> list[str]:
-    """The enum: agent ids, workflow ids, ``about`` and ``unclear``."""
-    return list(dict.fromkeys([*agent_ids, *workflow_ids, ABOUT, UNCLEAR]))
+    """The enum: agent ids, workflow ids, ``compose``, ``runs``, ``about`` and ``unclear``."""
+    return list(dict.fromkeys([*agent_ids, *workflow_ids, COMPOSE, RUNS, ABOUT, UNCLEAR]))
 
 
 def classifier_schema(choices: list[str]) -> dict[str, Any]:
@@ -174,7 +185,291 @@ def field_question(workflow: Any, name: str, description: str) -> str:
 def coerce_answer(workflow: Any, name: str, answer: str) -> Any:
     """The user's answer to a field question, as the field's JSON type."""
     prop = (_input_schema(workflow).get("properties") or {}).get(name) or {}
-    kind = prop.get("type")
+    return _coerce(prop.get("type"), answer)
+
+
+# --- started runs ---------------------------------------------------------------
+
+
+def started_reply(name: str, workflow_id: str, run: dict[str, Any], workflow_input: dict[str, Any]) -> str:
+    """A run the companion started, as the user sees it and its board entry records it."""
+    lines = [
+        f"Started {name} ({workflow_id}) as run {run.get('run_id')}.",
+        f"Input: {json.dumps(workflow_input, ensure_ascii=False, default=str)}",
+    ]
+    schedule = run.get("schedule")
+    if schedule:
+        lines.append(
+            f"It checks every {_duration(schedule.get('every'))} until it's done or "
+            f"{_when(schedule.get('expires_at'))}."
+        )
+    lines.append("Its result will come back to this conversation when it ends.")
+    return "\n\n".join(lines)
+
+
+def refused_reply(name: str, workflow_id: str, error: Any) -> str:
+    if not isinstance(error, str):
+        error = json.dumps(error, ensure_ascii=False, default=str)
+    return f"I could not start {name} ({workflow_id}): {error}"
+
+
+def runs_text(runs: list[dict[str, Any]]) -> str:
+    """This conversation's runs, newest first, with no model call."""
+    if not runs:
+        return "This conversation hasn't started any workflow runs."
+    lines = ["Workflow runs in this conversation, newest first:"]
+    for run in runs:
+        status = str(run.get("status") or "")
+        head = f"- {run.get('workflow_id')} ({run.get('run_id')}): {status}"
+        if run.get("exit_reason") and run.get("exit_reason") not in (status, "done"):
+            head += f", {run.get('exit_reason')}"
+        head += f", tick {int(run.get('tick') or 0)}"
+        if status == "waiting" and run.get("next_tick_at"):
+            head += f", next tick {_when(run.get('next_tick_at'))}"
+        lines.append(head)
+        if run.get("result") is not None:
+            lines.append(
+                f"  Last output: {json.dumps(run.get('result'), ensure_ascii=False, default=str)}"
+            )
+        if run.get("error"):
+            lines.append(f"  Error: {run.get('error')}")
+    return "\n".join(lines)
+
+
+def _duration(seconds: Any) -> str:
+    value = float(seconds or 0)
+    if value >= 3600 and value % 3600 == 0:
+        return f"{int(value // 3600)} hour(s)"
+    if value >= 60:
+        return f"{round(value / 60)} minute(s)"
+    return f"{int(value)} second(s)"
+
+
+def _when(epoch: Any) -> str:
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(float(epoch or 0)))
+
+
+# --- compose ---------------------------------------------------------------------
+
+COMPOSE_PROMPT = """You write a workflow for the user's message from the host's agents and code
+steps. A workflow is an ordered list of steps; each step's output feeds the
+next step's input, merged over the workflow input. The last step's output is
+the run's result.
+
+Step kinds:
+- agent: one run of a host agent. Give agent_id, an instruction saying what the
+  step must find or produce, and output_schema. Agent steps run unattended:
+  they observe and report. They never buy, send, book or change anything, and
+  can't ask the user anything; that happens after the run, in the conversation.
+- sandbox: a short Python 3 program (standard library only) that reads the
+  step input as one JSON object on stdin and prints one JSON object on stdout.
+  Use it for deterministic checks: comparing a number, picking the lowest
+  price. Give code and output_schema.
+- code: one of the host's registered code steps, named in code_ref.
+
+Schemas (input_schema, output_schema, and the workflow's input_schema) are JSON
+Schema objects written as JSON text, with "type": "object" and "properties".
+An empty input_schema passes the whole input through.
+
+Schedule: for work to repeat or watch for, set every_seconds (at least 300)
+and expires_in_seconds (at most 86400); the run repeats until its last step
+outputs "done": true or it expires. Then the last step's output_schema must
+have a boolean "done" property. For a one-time job leave both null; the run
+goes once.
+
+Workflow input: put what the user gave in input_schema and input (JSON text of
+an object). Leave a value null when the user didn't give it; don't guess.
+max_attempts is how many times a failing step is tried, 1 to 5.
+name is a short lowercase slug for the workflow, such as "tv-price-watch".
+"""
+
+COMPOSE_MAX_STEPS = 6
+_SLUG = re.compile(r"[^a-z0-9-]+")
+
+
+def code_step_refs(workflows: list[Any]) -> dict[str, Any]:
+    """The registered code steps a composed workflow may use, by ``workflow_id/step_id``."""
+    from mash.workflows.spec import CodeStep
+
+    refs: dict[str, Any] = {}
+    for workflow in workflows:
+        for step in workflow.steps:
+            if isinstance(step, CodeStep):
+                refs[f"{workflow.workflow_id}/{step.step_id}"] = step
+    return refs
+
+
+def compose_schema(agent_ids: list[str], refs: list[str]) -> dict[str, Any]:
+    nullable_number = {"anyOf": [{"type": "number"}, {"type": "null"}]}
+    step = {
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string", "enum": ["agent", "sandbox", "code"]},
+            "step_id": {"type": "string"},
+            "agent_id": {"type": "string", "enum": [*agent_ids, ""]},
+            "code_ref": {"type": "string", "enum": [*refs, ""]},
+            "instruction": {"type": "string"},
+            "code": {"type": "string"},
+            "input_schema": {"type": "string"},
+            "output_schema": {"type": "string"},
+        },
+        "required": [
+            "kind", "step_id", "agent_id", "code_ref", "instruction", "code",
+            "input_schema", "output_schema",
+        ],
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "steps": {"type": "array", "items": step},
+            "input_schema": {"type": "string"},
+            "input": {"type": "string"},
+            "every_seconds": nullable_number,
+            "expires_in_seconds": nullable_number,
+            "max_attempts": {"type": "integer"},
+        },
+        "required": [
+            "name", "steps", "input_schema", "input", "every_seconds",
+            "expires_in_seconds", "max_attempts",
+        ],
+        "additionalProperties": False,
+    }
+
+
+def compose_input(
+    *,
+    agents: list[tuple[str, Optional[AgentMetadata]]],
+    refs: dict[str, Any],
+    board: str,
+    message: str,
+    error: str | None = None,
+) -> str:
+    sections = ["AGENTS", *_agent_lines(agents)]
+    if refs:
+        sections += ["", "CODE STEPS"]
+        for ref, step in refs.items():
+            sections.append(
+                f"- {ref}: input {json.dumps(step.input.model_json_schema())} "
+                f"output {json.dumps(step.output.model_json_schema())}"
+            )
+    sections += ["", "BOARD", board or "(no entries yet)", "", "MESSAGE", message]
+    if error:
+        sections += ["", "YOUR LAST WORKFLOW WAS REFUSED", error, "Fix it."]
+    return "\n".join(sections)
+
+
+class ComposeError(ValueError):
+    """The compose call's output isn't a workflow that can run."""
+
+
+def composed_plan(output: dict[str, Any], refs: dict[str, Any], *, now: float) -> dict[str, Any]:
+    """The compose call's output as a definition, input, schedule and attempts.
+
+    Raises :class:`ComposeError` for output that can't be read as a workflow.
+    """
+    steps_out = list(output.get("steps") or [])
+    if not steps_out:
+        raise ComposeError("the workflow has no steps")
+    if len(steps_out) > COMPOSE_MAX_STEPS:
+        raise ComposeError(f"the workflow has more than {COMPOSE_MAX_STEPS} steps")
+    steps: list[dict[str, Any]] = []
+    for index, raw in enumerate(steps_out):
+        kind = raw.get("kind")
+        step_id = str(raw.get("step_id") or f"step-{index + 1}").strip()
+        input_schema = _schema_text(raw.get("input_schema"), f"step '{step_id}' input_schema")
+        output_schema = _schema_text(raw.get("output_schema"), f"step '{step_id}' output_schema")
+        if kind == "code":
+            ref = str(raw.get("code_ref") or "")
+            if ref not in refs:
+                raise ComposeError(f"step '{step_id}' names no registered code step")
+            workflow_id, ref_step = ref.split("/", 1)
+            steps.append({"kind": "code", "step_id": ref_step, "workflow_id": workflow_id})
+        elif kind == "agent":
+            if output_schema is None:
+                raise ComposeError(f"step '{step_id}' needs an output_schema")
+            steps.append(
+                {
+                    "kind": "agent",
+                    "step_id": step_id,
+                    "agent_id": str(raw.get("agent_id") or ""),
+                    "instruction": str(raw.get("instruction") or "").strip() or None,
+                    "input_schema": input_schema,
+                    "output_schema": output_schema,
+                }
+            )
+        elif kind == "sandbox":
+            if output_schema is None:
+                raise ComposeError(f"step '{step_id}' needs an output_schema")
+            steps.append(
+                {
+                    "kind": "sandbox",
+                    "step_id": step_id,
+                    "code": str(raw.get("code") or ""),
+                    "input_schema": input_schema,
+                    "output_schema": output_schema,
+                }
+            )
+        else:
+            raise ComposeError(f"step '{step_id}' has an unknown kind")
+    slug = _SLUG.sub("-", str(output.get("name") or "").lower()).strip("-")[:55]
+    definition = {
+        "workflow_id": f"composed-{slug}" if slug else "composed",
+        "input_schema": _schema_text(output.get("input_schema"), "input_schema"),
+        "steps": steps,
+    }
+    try:
+        values = json.loads(str(output.get("input") or "{}"))
+    except json.JSONDecodeError as exc:
+        raise ComposeError(f"input is not JSON: {exc.msg}") from exc
+    if not isinstance(values, dict):
+        raise ComposeError("input must be a JSON object")
+    every = output.get("every_seconds")
+    schedule = None
+    if every is not None:
+        expires_in = output.get("expires_in_seconds") or 24 * 60 * 60
+        schedule = {"every": float(every), "expires_at": now + float(expires_in)}
+    attempts = output.get("max_attempts")
+    max_attempts = min(5, max(1, int(attempts))) if isinstance(attempts, int) else 1
+    return {
+        "definition": definition,
+        "input": values,
+        "schedule": schedule,
+        "max_attempts": max_attempts,
+    }
+
+
+def _schema_text(text: Any, label: str) -> Optional[dict[str, Any]]:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        schema = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ComposeError(f"{label} is not JSON: {exc.msg}") from exc
+    if not isinstance(schema, dict):
+        raise ComposeError(f"{label} must be a JSON object")
+    return schema
+
+
+def schema_missing_fields(schema: Optional[dict[str, Any]], values: dict[str, Any]) -> list[tuple[str, str]]:
+    """A composed input schema's required fields with no value: name and description."""
+    properties = (schema or {}).get("properties") or {}
+    return [
+        (name, str((properties.get(name) or {}).get("description") or name))
+        for name in (schema or {}).get("required") or []
+        if values.get(name) is None
+    ]
+
+
+def coerce_schema_answer(schema: Optional[dict[str, Any]], name: str, answer: str) -> Any:
+    """The user's answer to a composed workflow's field question, as its JSON type."""
+    prop = ((schema or {}).get("properties") or {}).get(name) or {}
+    return _coerce(prop.get("type"), answer)
+
+
+def _coerce(kind: Any, answer: str) -> Any:
     text = answer.strip()
     if kind in ("integer", "number", "boolean", "array", "object"):
         try:
@@ -184,29 +479,77 @@ def coerce_answer(workflow: Any, name: str, answer: str) -> Any:
     return text
 
 
-def workflow_reply(workflow: Any, workflow_input: dict[str, Any], run: dict[str, Any]) -> str:
-    """The run as the user sees it and as its board entry records it."""
-    name, _ = _workflow_name(workflow)
-    status = str(run.get("status") or "failed")
+# --- run reports --------------------------------------------------------------
+
+REPORT_PROMPT = """A workflow run this conversation started has ended. Tell the user what it
+found. You get the conversation's board, where the run's start and the user's
+request usually are, and the run as it ended: its workflow, input, schedule,
+exit reason, error and last output.
+
+Write the report to the user, in a few sentences: the result that answers
+what they asked for. When the run failed, expired or was cancelled, say so
+and why, and what it found before it ended, if anything. Use only what the
+run and the board say; don't guess beyond them.
+"""
+
+# The most characters of the run's output a report call reads.
+REPORT_OUTPUT_CHARS = 8000
+
+
+def report_schema() -> dict[str, Any]:
+    """The report call's schema: the text the user reads."""
+    return {
+        "type": "object",
+        "properties": {"report": {"type": "string"}},
+        "required": ["report"],
+        "additionalProperties": False,
+    }
+
+
+def report_input(*, name: str, exit_event: dict[str, Any], board: str) -> str:
+    """The report call's input: the board and the run as its exit event left it."""
+    output = json.dumps(exit_event.get("output") or {}, ensure_ascii=False, sort_keys=True)
+    if len(output) > REPORT_OUTPUT_CHARS:
+        output = output[: REPORT_OUTPUT_CHARS - 1] + "…"
+    schedule = exit_event.get("schedule")
     lines = [
-        f"Ran {name} ({workflow.workflow_id}): {status}.",
-        f"Input: {json.dumps(workflow_input, ensure_ascii=False, default=str)}",
+        f"Workflow: {name} ({exit_event.get('workflow_id')})",
+        f"Run: {exit_event.get('run_id')}",
+        f"Input: {json.dumps(exit_event.get('input') or {}, ensure_ascii=False, sort_keys=True)}",
+        (
+            f"Schedule: every {_duration(schedule.get('every'))} until "
+            f"{_when(schedule.get('expires_at'))}"
+            if isinstance(schedule, dict)
+            else "Schedule: one tick"
+        ),
+        f"Exit reason: {exit_event.get('exit_reason') or exit_event.get('status')}",
     ]
-    if status == "completed":
-        lines.append(f"Result: {json.dumps(run.get('result'), ensure_ascii=False, default=str)}")
-    elif run.get("error"):
-        error = run.get("error")
-        if not isinstance(error, str):
-            error = json.dumps(error, ensure_ascii=False, default=str)
-        lines.append(f"Error: {error}")
-    # Blank lines between, so each line stays its own when rendered as markdown.
-    return "\n\n".join(lines)
+    if exit_event.get("error"):
+        lines.append(f"Error: {exit_event['error']}")
+    lines.append(f"Last output: {output}")
+    return "\n".join(["BOARD", board or "(no entries yet)", "", "RUN", *lines])
 
 
 __all__ = [
     "ABOUT",
     "CLASSIFIER_PROMPT",
+    "COMPOSE",
+    "COMPOSE_PROMPT",
+    "ComposeError",
+    "REPORT_PROMPT",
+    "RUNS",
     "UNCLEAR",
+    "code_step_refs",
+    "coerce_schema_answer",
+    "compose_input",
+    "compose_schema",
+    "composed_plan",
+    "refused_reply",
+    "report_input",
+    "report_schema",
+    "runs_text",
+    "schema_missing_fields",
+    "started_reply",
     "WORKFLOW_INPUT_PROMPT",
     "about_text",
     "classifier_input",
@@ -218,5 +561,4 @@ __all__ = [
     "unclear_prompt",
     "workflow_input_message",
     "workflow_input_schema",
-    "workflow_reply",
 ]

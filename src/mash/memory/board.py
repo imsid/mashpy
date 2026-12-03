@@ -19,7 +19,7 @@ from ..core.llm import LLMProvider
 from ..core.llm.types import LLMContentBlock, LLMMessage, LLMRequest
 from ..logging import bound_session_id, bound_trace_id
 from .failed_turns import format_failed_request, is_failed_turn
-from .store import BOARD_SUMMARY, WORKFLOW_RESULT, MemoryStore
+from .store import BOARD_SUMMARY, WORKFLOW_REPORT, WORKFLOW_RESULT, MemoryStore
 
 BOARD_COMPACTION_PROMPT = """You summarize a conversation board for the agents that read it next.
 Each entry is numbered and names the agent that wrote it.
@@ -68,16 +68,24 @@ def entry_tokens(
 
 
 def board_label(entry: Dict[str, Any]) -> str:
-    """An entry's label: its number and its author."""
+    """An entry's label: its number, its author, and what it is."""
     meta = entry.get("metadata") or {}
     seq, author = entry.get("seq"), entry.get("agent_id")
     if meta.get("type") == BOARD_SUMMARY:
         return f"[entry {seq} · {author} · summary of the entries before it]"
+    tags = []
     if meta.get("type") == WORKFLOW_RESULT:
-        return f"[entry {seq} · {author} · workflow run]"
+        tags.append("workflow run")
+    if is_workflow_exit(entry):
+        tags.append("workflow exit")
     if is_failed_turn(entry):
-        return f"[entry {seq} · {author} · failed]"
-    return f"[entry {seq} · {author}]"
+        tags.append("failed")
+    return "[" + " · ".join([f"entry {seq}", str(author), *tags]) + "]"
+
+
+def is_workflow_exit(entry: Dict[str, Any]) -> bool:
+    """Whether the entry answers a workflow run's exit event, not the user."""
+    return (entry.get("metadata") or {}).get("source") == "workflow"
 
 
 def render_board(entries: List[Dict[str, Any]]) -> str:
@@ -90,7 +98,8 @@ def render_board(entries: List[Dict[str, Any]]) -> str:
         if is_failed_turn(entry):
             lines.append(format_failed_request(user_text, meta))
         elif user_text and meta.get("type") != BOARD_SUMMARY:
-            lines.append(f"User: {user_text}")
+            speaker = "Workflow" if is_workflow_exit(entry) else "User"
+            lines.append(f"{speaker}: {user_text}")
         reply = str(entry.get("agent_response") or "")
         if reply:
             author = "Summary" if meta.get("type") == BOARD_SUMMARY else str(entry.get("agent_id"))
@@ -100,11 +109,11 @@ def render_board(entries: List[Dict[str, Any]]) -> str:
 
 
 def entry_kind(entry: Dict[str, Any]) -> str:
-    """``summary``, ``workflow``, ``failed`` or ``turn``."""
+    """``summary``, ``workflow`` (a run started or reported on), ``failed`` or ``turn``."""
     kind = (entry.get("metadata") or {}).get("type")
     if kind == BOARD_SUMMARY:
         return "summary"
-    if kind == WORKFLOW_RESULT:
+    if kind in (WORKFLOW_RESULT, WORKFLOW_REPORT):
         return "workflow"
     if is_failed_turn(entry):
         return "failed"
@@ -257,6 +266,7 @@ __all__ = [
     "BOARD_COMPACTION_PROMPT",
     "CHARS_PER_TOKEN",
     "board_label",
+    "is_workflow_exit",
     "board_stats",
     "compact_board",
     "entry_author",

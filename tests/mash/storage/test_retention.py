@@ -118,8 +118,9 @@ class RetentionPurgeTests(unittest.IsolatedAsyncioTestCase):
     def _run(self, name: str, status: str, finished_at: float | None) -> str:
         run_id = f"{self.tag}-{name}"
         self._sql(
-            "INSERT INTO workflow_runs (run_id, workflow_id, status, created_at, finished_at) "
-            "VALUES (%s, 'wf', %s, %s, %s)",
+            "INSERT INTO workflow_runs "
+            "(run_id, workflow_id, status, definition, created_at, finished_at) "
+            "VALUES (%s, 'wf', %s, '{}', %s, %s)",
             (run_id, status, OLD, finished_at),
         )
         self._sql(

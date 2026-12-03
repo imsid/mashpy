@@ -8,7 +8,14 @@ from typing import Any
 from conftest import build_test_stores
 from mash.core.llm import LLMProvider
 from mash.core.llm.types import LLMContentBlock, LLMRequest, LLMResponse, LLMTokenUsage
-from mash.memory.board import board_stats, compact_board, entry_tokens, render_board
+from mash.memory.board import (
+    board_stats,
+    compact_board,
+    entry_author,
+    entry_kind,
+    entry_tokens,
+    render_board,
+)
 
 SESSION = "conv-1"
 
@@ -149,6 +156,23 @@ class BoardCompactionTests(_BoardTestCase):
         self.assertIn("[entry 1 · inbox · failed]\n<failed_request>", text)
         self.assertIn("[entry 2 · companion · workflow run]\nUser: import\ncompanion: ran", text)
 
+    def test_render_board_labels_a_workflow_exit_and_names_the_workflow_as_speaker(self) -> None:
+        text = render_board(
+            [
+                {
+                    "seq": 3,
+                    "agent_id": "shopper",
+                    "user_message": "Workflow 'watch' run r-1 exited: done.",
+                    "agent_response": "The TV is under $1000.",
+                    "metadata": {"source": "workflow"},
+                }
+            ]
+        )
+        self.assertIn(
+            "[entry 3 · shopper · workflow exit]\nWorkflow: Workflow 'watch' run r-1 exited: done.",
+            text,
+        )
+
 
 class BoardStatsTests(_BoardTestCase):
     """The board in numbers: size, headroom, last summary, share by author."""
@@ -208,3 +232,22 @@ class BoardStatsTests(_BoardTestCase):
         await self._entry("e1", "inbox", 10)
         stats = await self._stats(threshold=0)
         self.assertIsNone(stats["headroom"])
+
+
+class WorkflowEntryTests(unittest.TestCase):
+    def test_a_run_report_is_a_workflow_entry_its_workflow_wrote(self) -> None:
+        report = {
+            "seq": 4,
+            "agent_id": "companion",
+            "user_message": "Workflow 'import' run r-1 exited: done. Last output: {}",
+            "agent_response": "Imported 12 rows.",
+            "metadata": {"type": "workflow_report", "workflow_id": "import", "source": "workflow"},
+        }
+        self.assertEqual(entry_kind(report), "workflow")
+        self.assertEqual(entry_author(report), "import")
+        self.assertEqual(
+            render_board([report]),
+            "[entry 4 · companion · workflow exit]\n"
+            "Workflow: Workflow 'import' run r-1 exited: done. Last output: {}\n"
+            "companion: Imported 12 rows.",
+        )

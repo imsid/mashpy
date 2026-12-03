@@ -228,6 +228,21 @@ class WorkflowStoreTests(unittest.IsolatedAsyncioTestCase):
         completed = await self.store.list_runs(self.workflow_id, status=RUN_COMPLETED)
         self.assertFalse(any(r.run_id == self.run_id for r in completed))
 
+    async def test_list_runs_without_a_workflow_lists_every_workflows_runs(self) -> None:
+        await self.store.create_run(self._run(created_at=time.time()))
+        other_run_id = f"mw:test:other-{uuid.uuid4().hex[:8]}:{uuid.uuid4().hex}"
+        self.extra_run_ids.append(other_run_id)
+        await self.store.create_run(
+            self._run(
+                run_id=other_run_id,
+                workflow_id=other_run_id.split(":")[2],
+                created_at=time.time() + 1,
+            )
+        )
+        runs = await self.store.list_runs(None, limit=200)
+        ids = [r.run_id for r in runs]
+        self.assertLess(ids.index(other_run_id), ids.index(self.run_id))
+
     async def test_get_latest_runs_returns_newest_run_per_workflow(self) -> None:
         await self.store.create_run(self._run(created_at=1.0))
         newer_run_id = f"mw:test:{self.workflow_id}:{uuid.uuid4().hex}"

@@ -32,6 +32,7 @@ from mash.testing.runtime_fixtures import (
     metadata,
     patch_companion_llm,
 )
+from mash.workflows.runs import run_session_id
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowSpec
 from mash.workflows.store import WorkflowRunRecord, WorkflowStepEventRecord
 from mash.workflows.engine import WorkflowRunner
@@ -58,7 +59,11 @@ def _double_code_step(inp: DoublerInput, _ctx: StepContext) -> DoublerOutput:
 def _hold_runs():
     """Record started workflow runs instead of executing them."""
     started: list[Any] = []
-    holder = patch.object(WorkflowRunner, "start", lambda _runner, run: started.append(run))
+
+    async def _record(_runner: Any, run: Any) -> None:
+        started.append(run)
+
+    holder = patch.object(WorkflowRunner, "start", _record)
     holder.started = started  # type: ignore[attr-defined]
     return holder
 
@@ -1091,7 +1096,7 @@ def test_workflow_routes_list_and_run_registered_workflows() -> None:
                     "description": "",
                     "mode": "pipeline",
                     "step_count": 1,
-                    "step_kinds": {"code": 0, "agent": 1},
+                    "step_kinds": {"code": 0, "agent": 1, "sandbox": 0},
                     "step_preview": [
                         {
                             "ordinal": 0,
@@ -1118,6 +1123,7 @@ def test_workflow_routes_list_and_run_registered_workflows() -> None:
                     "output_schema": {"type": "object"},
                     "timeout_s": None,
                     "agent_id": "changelog-agent",
+                    "instruction": None,
                     "skill_name": None,
                 }
             ]
@@ -1322,6 +1328,60 @@ def test_workflow_run_status_endpoint_reads_the_store() -> None:
             assert payload["workflow_input"] == {}
 
 
+def test_workflow_runs_endpoint_lists_every_workflows_runs_with_their_definition() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        with _build_test_client(root, workflow_enabled=True) as client:
+            host = _runtime_state(client).host
+            store = host.get_workflow_store()
+            composed_id = f"mw:{host.runner_id}:composed-watch:abc"
+            store._runs[composed_id] = WorkflowRunRecord(
+                run_id=composed_id,
+                workflow_id="composed-watch",
+                status="waiting",
+                definition={
+                    "workflow_id": "composed-watch",
+                    "steps": [
+                        {
+                            "kind": "sandbox",
+                            "step_id": "check",
+                            "code": "print('{}')",
+                            "output_schema": {
+                                "type": "object",
+                                "properties": {"done": {"type": "boolean"}},
+                            },
+                        }
+                    ],
+                },
+                schedule={"every": 600.0, "expires_at": 9000.0},
+                tick=2,
+                next_tick_at=3000.0,
+                created_at=2.0,
+            )
+            registered_id = f"mw:{host.runner_id}:changelog:abc"
+            store._runs[registered_id] = WorkflowRunRecord(
+                run_id=registered_id, workflow_id="changelog", status="completed", created_at=1.0
+            )
+
+            payload = client.get("/api/v1/workflow-runs").json()["data"]
+            assert [run["run_id"] for run in payload["runs"]] == [composed_id, registered_id]
+            assert payload["runs"][0]["schedule"] == {"every": 600.0, "expires_at": 9000.0}
+            assert payload["runs"][0]["tick"] == 2
+            waiting = client.get("/api/v1/workflow-runs", params={"status": "waiting"})
+            assert [run["run_id"] for run in waiting.json()["data"]["runs"]] == [composed_id]
+            store._runs[registered_id].origin_session_id = "s-9"
+            mine = client.get("/api/v1/workflow-runs", params={"origin_session_id": "s-9"})
+            assert [run["run_id"] for run in mine.json()["data"]["runs"]] == [registered_id]
+
+            detail = client.get(f"/api/v1/workflow/composed-watch/runs/{composed_id}")
+            assert detail.status_code == 200
+            definition = detail.json()["data"]["definition"]
+            assert definition["workflow_id"] == "composed-watch"
+            assert definition["steps"][0]["kind"] == "sandbox"
+            assert definition["steps"][0]["code"] == "print('{}')"
+            assert detail.json()["data"]["agent_session_id"] == run_session_id(composed_id)
+
+
 def test_workflow_runs_endpoint_lists_store_runs() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1334,7 +1394,7 @@ def test_workflow_runs_endpoint_lists_store_runs() -> None:
                 status="completed",
                 workflow_input={"count": 2},
                 result={"summary": "done"},
-                session_id="session-1",
+                origin_session_id="session-1",
                 created_at=1.0,
                 started_at=1.0,
                 finished_at=2.0,
@@ -1357,7 +1417,7 @@ def test_workflow_runs_endpoint_lists_store_runs() -> None:
             assert detail.status_code == 200
             run_detail = detail.json()["data"]
             assert run_detail["workflow_input"] == {"count": 2}
-            assert run_detail["session_id"] == "session-1"
+            assert run_detail["origin_session_id"] == "session-1"
             assert run_detail["result"] == {"summary": "done"}
 
             catalog = client.get("/api/v1/workflow").json()["data"]["workflows"]
@@ -1367,6 +1427,7 @@ def test_workflow_runs_endpoint_lists_store_runs() -> None:
             assert changelog["latest_run"] == {
                 "run_id": run_id,
                 "status": "completed",
+                "exit_reason": None,
                 "created_at": 1.0,
                 "started_at": 1.0,
                 "finished_at": 2.0,

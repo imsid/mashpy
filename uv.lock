@@ -835,7 +835,7 @@ wheels = [
 
 [[package]]
 name = "mashpy"
-version = "0.38.1"
+version = "0.44.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
@@ -843,6 +843,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "google-genai" },
     { name = "httpx" },
+    { name = "jsonschema" },
     { name = "mcp" },
     { name = "openai" },
     { name = "prompt-toolkit" },
@@ -883,6 +884,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "google-genai", specifier = ">=0.1.0" },
     { name = "httpx", specifier = ">=0.28.0" },
+    { name = "jsonschema", specifier = ">=4.0" },
     { name = "mcp", specifier = ">=1.24,<2" },
     { name = "openai", specifier = ">=1.57.4" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'otel'", specifier = ">=1.45" },

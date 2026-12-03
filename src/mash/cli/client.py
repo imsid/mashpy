@@ -775,17 +775,25 @@ class MashHostClient:
         *,
         dedup_key: str | None = None,
         workflow_input: dict[str, Any] | None = None,
-        session_id: str | None = None,
+        schedule: dict[str, Any] | None = None,
+        max_attempts: int = 1,
+        origin_session_id: str | None = None,
         app_id: str | None = None,
         policy_id: str | None = None,
     ) -> dict[str, Any]:
+        """Start a run. ``schedule`` is ``{"every", "expires_at"}``; a run with
+        ``origin_session_id`` posts its exit event to that session."""
         body: dict[str, Any] = {}
+        if max_attempts != 1:
+            body["max_attempts"] = max_attempts
         if dedup_key is not None:
             body["dedup_key"] = dedup_key
         if workflow_input is not None:
             body["input"] = workflow_input
-        if session_id is not None:
-            body["session_id"] = session_id
+        if schedule is not None:
+            body["schedule"] = schedule
+        if origin_session_id is not None:
+            body["origin_session_id"] = origin_session_id
         if app_id is not None:
             body["app_id"] = app_id
         if policy_id is not None:
@@ -810,6 +818,16 @@ class MashHostClient:
         runs = response.json()["data"].get("runs")
         return runs if isinstance(runs, list) else []
 
+    def list_session_runs(self, session_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        """The runs ``session_id`` started, every workflow's, newest first."""
+        response = self._request(
+            "GET",
+            "/api/v1/workflow-runs",
+            query={"origin_session_id": session_id, "limit": limit},
+        )
+        runs = response.json()["data"].get("runs")
+        return [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else []
+
     def get_workflow_run(self, workflow_id: str, run_id: str) -> dict[str, Any]:
         response = self._request(
             "GET",
@@ -822,6 +840,15 @@ class MashHostClient:
         response = self._request(
             "POST",
             f"/api/v1/workflow/{quote(workflow_id, safe='')}/runs/{quote(run_id, safe='')}/resume",
+        )
+        data = response.json()["data"]
+        return data if isinstance(data, dict) else {}
+
+    def cancel_workflow_run(self, workflow_id: str, run_id: str) -> dict[str, Any]:
+        """Cancel a run: at once when it waits, at its next step mid-tick."""
+        response = self._request(
+            "POST",
+            f"/api/v1/workflow/{quote(workflow_id, safe='')}/runs/{quote(run_id, safe='')}/cancel",
         )
         data = response.json()["data"]
         return data if isinstance(data, dict) else {}

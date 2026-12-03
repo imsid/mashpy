@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from conftest import _TestWorkflowStore
 from mash.workflows import CodeStep, StepContext, WorkflowRegistry, WorkflowSpec
+from mash.workflows.definition import WorkflowDefinition
 from mash.workflows.engine import MAX_RECOVERIES, WorkflowRunner
 from mash.workflows.runs import (
     DEFAULT_RUNNER_ID,
@@ -79,6 +80,10 @@ class _Host:
         return self.store
 
 
+def _definition(host: _Host) -> dict[str, Any]:
+    return WorkflowDefinition.from_spec(host.registry.get("wf")).model_dump(mode="json")
+
+
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def _queue(self, host: _Host, runner_id: str, *, status: str = RUN_QUEUED) -> str:
         run_id = make_run_id(runner_id, "wf")
@@ -88,6 +93,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 workflow_id="wf",
                 status=status,
                 workflow_input={"n": 1},
+                definition=_definition(host),
                 created_at=1.0,
             )
         )
@@ -136,11 +142,45 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.status, RUN_FAILED)
         self.assertIn("recoveries", run.error)
 
-    async def test_a_run_of_an_unregistered_workflow_fails(self) -> None:
+    async def test_a_run_executes_its_stored_definition_not_the_registry(self) -> None:
+        host = _Host()
+        run_id = make_run_id("blue", "composed")
+        # "composed" is not registered; its one step references wf's code step.
+        await host.store.create_run(
+            WorkflowRunRecord(
+                run_id=run_id,
+                workflow_id="composed",
+                status=RUN_QUEUED,
+                workflow_input={"n": 3},
+                definition={
+                    "workflow_id": "composed",
+                    "steps": [{"kind": "code", "step_id": "only", "workflow_id": "wf"}],
+                },
+                created_at=1.0,
+            )
+        )
+
+        await self._recover(host, "blue")
+
+        run = await host.store.get_run(run_id)
+        self.assertEqual(host.ran, [run_id])
+        self.assertEqual(run.status, RUN_COMPLETED)
+        self.assertEqual(run.result, {"n": 3})
+
+    async def test_a_run_whose_code_step_is_no_longer_registered_fails(self) -> None:
         host = _Host()
         run_id = make_run_id("blue", "gone")
         await host.store.create_run(
-            WorkflowRunRecord(run_id=run_id, workflow_id="gone", status=RUN_QUEUED, created_at=1.0)
+            WorkflowRunRecord(
+                run_id=run_id,
+                workflow_id="gone",
+                status=RUN_QUEUED,
+                definition={
+                    "workflow_id": "gone",
+                    "steps": [{"kind": "code", "step_id": "only", "workflow_id": "gone"}],
+                },
+                created_at=1.0,
+            )
         )
 
         await self._recover(host, "blue")
@@ -148,6 +188,20 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         run = await host.store.get_run(run_id)
         self.assertEqual(run.status, RUN_FAILED)
         self.assertIn("no longer registered", run.error)
+
+    async def test_a_run_without_a_stored_definition_fails(self) -> None:
+        host = _Host()
+        run_id = make_run_id("blue", "wf")
+        await host.store.create_run(
+            WorkflowRunRecord(run_id=run_id, workflow_id="wf", status=RUN_QUEUED, created_at=1.0)
+        )
+
+        await self._recover(host, "blue")
+
+        run = await host.store.get_run(run_id)
+        self.assertEqual(host.ran, [])
+        self.assertEqual(run.status, RUN_FAILED)
+        self.assertIn("no valid stored definition", run.error)
 
 
 if __name__ == "__main__":  # pragma: no cover

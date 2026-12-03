@@ -652,7 +652,7 @@
       },
       {
         "name": "workflow",
-        "help": "Run, inspect and resume workflow runs",
+        "help": "Run, inspect, resume and cancel workflow runs",
         "args": [
           {
             "flags": [
@@ -764,6 +764,39 @@
                 "required": false,
                 "default": false,
                 "choices": null
+              },
+              {
+                "flags": [
+                  "--every"
+                ],
+                "name": "every",
+                "help": "Tick on a schedule this often (at least 5m): 300, 10m, 1h",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--for"
+                ],
+                "name": "lifetime",
+                "help": "With --every: how long the run may keep ticking (at most 24h)",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--attempts"
+                ],
+                "name": "attempts",
+                "help": "Tries each step gets (1-5, default 1)",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
               }
             ],
             "subcommands": []
@@ -800,6 +833,35 @@
           {
             "name": "resume",
             "help": "Resume a failed run from its failed step",
+            "args": [
+              {
+                "flags": [
+                  "workflow_id"
+                ],
+                "name": "workflow_id",
+                "help": "",
+                "positional": true,
+                "required": true,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "run_id"
+                ],
+                "name": "run_id",
+                "help": "",
+                "positional": true,
+                "required": true,
+                "default": null,
+                "choices": null
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "name": "cancel",
+            "help": "Cancel a run that hasn't ended",
             "args": [
               {
                 "flags": [

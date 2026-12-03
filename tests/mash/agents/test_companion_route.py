@@ -6,6 +6,7 @@ All with a scripted classifier: no real model is called.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import tempfile
 import unittest
@@ -17,7 +18,12 @@ from pydantic import BaseModel, Field
 
 from mash.agents.companion import COMPANION_AGENT_ID
 from mash.agents.companion.spec import _UnconfiguredLLM
-from mash.agents.companion.classifier import CLASSIFIER_PROMPT, WORKFLOW_INPUT_PROMPT
+from mash.agents.companion.classifier import (
+    CLASSIFIER_PROMPT,
+    COMPOSE_PROMPT,
+    REPORT_PROMPT,
+    WORKFLOW_INPUT_PROMPT,
+)
 from mash.runtime import HostBuilder
 from mash.runtime.engine import route as route_module
 from mash.runtime.engine.loop import RequestRun
@@ -62,7 +68,6 @@ class RouteTestCase(unittest.IsolatedAsyncioTestCase):
         for target in (
             patch.dict(os.environ, {"MASH_DATA_DIR": tmp.name, "MASH_DATABASE_URL": ""}),
             patch_companion_llm(provider),
-            patch.object(route_module, "WORKFLOW_POLL_SECONDS", 0.02),
         ):
             target.start()
             self.addCleanup(target.stop)
@@ -103,6 +108,24 @@ class RouteTestCase(unittest.IsolatedAsyncioTestCase):
                 return dict(opened[-1].payload)
             await asyncio.sleep(0.01)
         self.fail("no interaction opened")
+
+    async def _ended_run(self, run_id: str) -> Any:
+        service = self.host.get_workflow_service()
+        for _ in range(500):
+            run = await service.get_run_by_id(run_id)
+            if run.status in ("completed", "failed", "cancelled", "expired"):
+                return run
+            await asyncio.sleep(0.01)
+        self.fail("the run never ended")
+
+    async def _exit_event(self, run_id: str, session_id: str = "s-1") -> Any:
+        events = self.host.get_event_service()
+        for _ in range(500):
+            record = await events.store.get_event(session_id, f"run:{run_id}:exit")
+            if record is not None and record.status == "completed":
+                return record
+            await asyncio.sleep(0.01)
+        self.fail("no exit event closed")
 
     async def _route(self, message: str, session_id: str = "s-1") -> tuple[str, dict[str, Any]]:
         request_id = await self._submit(message, session_id)
@@ -147,7 +170,8 @@ class AgentRouteTests(RouteTestCase):
         self.assertEqual(request.tools, [])
         schema = request.provider_options["structured_output"]
         self.assertEqual(
-            schema["properties"]["route"]["enum"], ["builder", "pilot", "about", "unclear"]
+            schema["properties"]["route"]["enum"],
+            ["builder", "pilot", "compose", "runs", "about", "unclear"],
         )
         text = request.messages[0].content[0].data["text"]
         self.assertIn("- builder | Research: Research specialist", text)
@@ -242,9 +266,13 @@ class AnswersTests(RouteTestCase):
 
 
 class WorkflowRouteTests(RouteTestCase):
-    async def test_a_workflow_runs_standalone_after_the_user_fills_a_missing_field(self) -> None:
+    async def test_a_workflow_route_starts_the_run_and_its_exit_comes_back(self) -> None:
         await self._host(
-            RoutingLLMProvider("import", workflow_input={"csv_path": None, "dry_run": True}),
+            RoutingLLMProvider(
+                "import",
+                workflow_input={"csv_path": None, "dry_run": True},
+                report="Imported 12 rows from /data/cc.csv.",
+            ),
             workflows=True,
         )
         request_id = await self._submit("import my statement")
@@ -257,33 +285,63 @@ class WorkflowRouteTests(RouteTestCase):
         )
         data = await self._end(COMPANION_AGENT_ID, request_id)
 
-        # The second call's schema is the workflow's input, every field nullable.
         input_call = self.provider.requests[1]
         self.assertEqual(input_call.system, WORKFLOW_INPUT_PROMPT)
-        schema = input_call.provider_options["structured_output"]
-        self.assertEqual(sorted(schema["properties"]), ["csv_path", "dry_run"])
         text = data["response"]["text"]
-        self.assertIn("Ran Import (import): completed.", text)
+        run_id = data["response"]["metadata"]["workflow_run"]["run_id"]
+        self.assertIn(f"Started Import (import) as run {run_id}.", text)
         self.assertIn('"csv_path": "/data/cc.csv"', text)
-        self.assertIn('"rows": 12', text)
-        run = data["response"]["metadata"]["workflow_run"]
-        self.assertEqual(run["status"], "completed")
-        stored = await self.host.get_workflow_service().get_run("import", run["run_id"])
-        self.assertEqual((stored.app_id, stored.policy_id), ("app-1", "p-1"))
-        # One board entry for the run: its input and outcome, by the companion.
-        [entry] = await self.memory.read_entries("s-1")
-        self.assertEqual(entry["agent_id"], COMPANION_AGENT_ID)
-        self.assertEqual(entry["agent_response"], text)
-        self.assertEqual(entry["metadata"]["type"], "workflow_result")
+        # The run reports to the conversation that started it.
+        run = await self._ended_run(run_id)
+        self.assertEqual((run.status, run.exit_reason), ("completed", "done"))
+        self.assertEqual((run.origin_session_id, run.app_id, run.policy_id), ("s-1", "app-1", "p-1"))
+        exit_event = await self._exit_event(run_id)
+        self.assertEqual(exit_event.source, "workflow")
+        # The companion reports on the exit, with no classifier call.
+        self.assertEqual(exit_event.response["text"], "Imported 12 rows from /data/cc.csv.")
+        [report_call] = [r for r in self.provider.requests if r.system == REPORT_PROMPT]
+        report_text = report_call.messages[0].content[0].data["text"]
+        self.assertIn(f"Started Import (import) as run {run_id}.", report_text)
+        self.assertIn('Input: {"csv_path": "/data/cc.csv", "dry_run": true}', report_text)
+        self.assertIn("Exit reason: done", report_text)
+        self.assertIn('"rows": 12', report_text)
         self.assertEqual(
-            entry["metadata"]["input"], {"csv_path": "/data/cc.csv", "dry_run": True}
+            [r.system for r in self.provider.requests].count(CLASSIFIER_PROMPT), 1
         )
-        # The workflow's steps never touch the board.
-        self.assertEqual(
-            {e["session_id"] for e in await self.memory.read_entries("s-1")}, {"s-1"}
+        entries = await self.memory.read_entries("s-1")
+        self.assertEqual([e["agent_id"] for e in entries], [COMPANION_AGENT_ID, COMPANION_AGENT_ID])
+        started, reported = entries
+        self.assertEqual(started["agent_response"], text)
+        self.assertEqual(started["metadata"]["type"], "workflow_result")
+        self.assertEqual(reported["metadata"]["type"], "workflow_report")
+        self.assertEqual(reported["metadata"]["source"], "workflow")
+        self.assertEqual(reported["metadata"]["run_id"], run_id)
+        self.assertIn('"rows": 12', reported["user_message"])
+        self.assertEqual(reported["agent_response"], "Imported 12 rows from /data/cc.csv.")
+
+    async def test_a_run_started_outside_the_companion_is_reported_from_its_exit(self) -> None:
+        # A run the CLI started names this session but left no start entry.
+        await self._host(RoutingLLMProvider("builder", report="It loaded 12 rows."), workflows=True)
+        started = await self.host.get_workflow_service().start_run(
+            "import",
+            workflow_input={"csv_path": "/x.csv"},
+            origin_session_id="s-1",
+            app_id="app-1",
+            policy_id="p-1",
         )
 
-    async def test_a_refused_input_is_the_outcome_and_nothing_retries_it(self) -> None:
+        exit_event = await self._exit_event(started.run_id)
+
+        self.assertEqual(exit_event.response["text"], "It loaded 12 rows.")
+        [report_call] = [r for r in self.provider.requests if r.system == REPORT_PROMPT]
+        report_text = report_call.messages[0].content[0].data["text"]
+        self.assertIn("(no entries yet)", report_text)
+        self.assertIn("Workflow: Import (import)", report_text)
+        self.assertNotIn(CLASSIFIER_PROMPT, [r.system for r in self.provider.requests])
+        [entry] = await self.memory.read_entries("s-1")
+        self.assertEqual(entry["metadata"]["type"], "workflow_report")
+
+    async def test_a_refused_input_is_the_answer_and_nothing_starts(self) -> None:
         await self._host(
             RoutingLLMProvider("import", workflow_input={"csv_path": 5, "dry_run": "nope"}),
             workflows=True,
@@ -291,9 +349,99 @@ class WorkflowRouteTests(RouteTestCase):
 
         data = await self._end(COMPANION_AGENT_ID, await self._submit("import it"))
 
-        self.assertIn("Ran Import (import): failed.", data["response"]["text"])
-        [entry] = await self.memory.read_entries("s-1")
-        self.assertEqual(entry["metadata"]["status"], "failed")
+        self.assertIn("I could not start Import (import):", data["response"]["text"])
+        self.assertEqual(await self.memory.read_entries("s-1"), [])
+
+
+_COMPOSED = {
+    "name": "Statement Import",
+    "steps": [
+        {
+            "kind": "code",
+            "step_id": "load",
+            "agent_id": "",
+            "code_ref": "import/load",
+            "instruction": "",
+            "code": "",
+            "input_schema": "",
+            "output_schema": "",
+        }
+    ],
+    "input_schema": json.dumps(
+        {
+            "type": "object",
+            "properties": {"csv_path": {"type": "string", "description": "The CSV file."}},
+            "required": ["csv_path"],
+        }
+    ),
+    "input": json.dumps({"csv_path": None}),
+    "every_seconds": None,
+    "expires_in_seconds": None,
+    "max_attempts": 2,
+}
+
+
+class ComposeRouteTests(RouteTestCase):
+    async def test_compose_writes_a_workflow_asks_for_input_and_starts_it(self) -> None:
+        await self._host(
+            RoutingLLMProvider("compose", compose=[_COMPOSED]),
+            workflows=True,
+        )
+        request_id = await self._submit("load my statement every so often")
+
+        opened = await self._interaction(request_id)
+        self.assertEqual(opened["prompt"], "To run this I need csv_path: The CSV file.")
+        await self.host.get_client(COMPANION_AGENT_ID).post_interaction(
+            request_id, interaction_id=opened["interaction_id"], response="/data/a.csv"
+        )
+        data = await self._end(COMPANION_AGENT_ID, request_id)
+
+        compose_call = self.provider.requests[1]
+        self.assertEqual(compose_call.system, COMPOSE_PROMPT)
+        self.assertIn("- import/load: input", compose_call.messages[0].content[0].data["text"])
+        run_id = data["response"]["metadata"]["workflow_run"]["run_id"]
+        self.assertIn("Started composed-statement-import", data["response"]["text"])
+        run = await self._ended_run(run_id)
+        self.assertEqual(run.workflow_id, "composed-statement-import")
+        self.assertEqual((run.status, run.max_attempts), ("completed", 2))
+        self.assertEqual(run.result, {"rows": 11})
+        await self._exit_event(run_id)
+
+    async def test_a_refused_workflow_is_retried_once_with_its_error(self) -> None:
+        broken = {**_COMPOSED, "steps": [{**_COMPOSED["steps"][0], "code_ref": ""}]}
+        await self._host(
+            RoutingLLMProvider("compose", compose=[broken, broken]), workflows=True
+        )
+
+        data = await self._end(COMPANION_AGENT_ID, await self._submit("do the thing"))
+
+        self.assertIn("I couldn't build a workflow for that:", data["response"]["text"])
+        self.assertIn("names no registered code step", data["response"]["text"])
+        retry = self.provider.requests[2]
+        self.assertIn("YOUR LAST WORKFLOW WAS REFUSED", retry.messages[0].content[0].data["text"])
+        self.assertEqual(len(self.provider.requests), 3)
+
+
+class RunsRouteTests(RouteTestCase):
+    async def test_runs_lists_this_conversations_runs_with_no_model_call(self) -> None:
+        await self._host(
+            RoutingLLMProvider(lambda m: "runs" if "runs" in m else "builder"), workflows=True
+        )
+        started = await self.host.get_workflow_service().start_run(
+            "import",
+            workflow_input={"csv_path": "/x.csv"},
+            origin_session_id="s-1",
+            app_id="app-1",
+            policy_id="p-1",
+        )
+
+        data = await self._end(COMPANION_AGENT_ID, await self._submit("how are my runs?"))
+
+        self.assertIn(f"- import ({started.run_id}):", data["response"]["text"])
+        # One call for the message, the classifier's; the run's own exit event
+        # makes the report call.
+        asked = [r for r in self.provider.requests if self.provider.message_of(r) == "how are my runs?"]
+        self.assertEqual(len(asked), 1)
 
 
 class RelayTests(RouteTestCase):
@@ -322,6 +470,36 @@ class RelayTests(RouteTestCase):
 
         self.assertEqual(await submit("builder", "s-1"), 403)
         self.assertEqual(await submit(COMPANION_AGENT_ID, "elsewhere"), 403)
+
+    async def test_a_routed_agent_lists_and_cancels_only_its_sessions_runs(self) -> None:
+        await self._host(RoutingLLMProvider("builder"), workflows=True)
+        _, route = await self._route("build it")
+        service = self.host.get_workflow_service()
+        mine = await service.start_run(
+            "import", workflow_input={"csv_path": "/a"}, origin_session_id="s-1",
+            app_id="app-1", policy_id="p-1",
+        )
+        other = await service.start_run(
+            "import", workflow_input={"csv_path": "/b"}, origin_session_id="s-2",
+            app_id="app-1", policy_id="p-1",
+        )
+        relay_url = await self.host._agent_provider._ensure_relay()
+        headers = {"Authorization": f"Bearer {derive_agent_token(DEFAULT_LOCAL_SECRET, 'builder')}"}
+        async with httpx.AsyncClient(base_url=f"{relay_url}/h2a", headers=headers) as http:
+            listed = await http.get("/runs", params={"parent_request_id": route["request_id"]})
+            refused = await http.post(
+                f"/runs/{other.run_id}/cancel",
+                json={"parent": {"request_id": route["request_id"]}},
+            )
+            composed = await http.post(
+                "/workflow-runs",
+                json={"parent": {"request_id": route["request_id"]}, "definition": {}},
+            )
+
+        self.assertEqual([r["run_id"] for r in listed.json()["runs"]], [mine.run_id])
+        self.assertEqual(refused.status_code, 404)
+        # Only the companion composes.
+        self.assertEqual(composed.status_code, 403)
 
 
 if __name__ == "__main__":

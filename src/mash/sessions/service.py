@@ -81,9 +81,15 @@ class NewEvent:
     # The poster's W3C trace headers, so the request joins the caller's trace.
     traceparent: Optional[str] = None
     tracestate: Optional[str] = None
+    # Who posted it: "user" through the API, "workflow" for a run's exit event.
+    source: str = "user"
 
     def body(self) -> dict[str, Any]:
-        stored: dict[str, Any] = {"app_id": self.app_id, "message": self.message}
+        stored: dict[str, Any] = {
+            "app_id": self.app_id,
+            "message": self.message,
+            "source": self.source,
+        }
         for key in ("context", "metadata", "structured_output", "traceparent", "tracestate"):
             value = getattr(self, key)
             if value is not None:
@@ -99,6 +105,8 @@ class EventService:
         # Each session's change signal, set and replaced when one of its
         # events changes status, so every stream waiting on it wakes.
         self._changes: dict[str, asyncio.Event] = {}
+        # Set and replaced when any session gets a new event.
+        self._new_event = asyncio.Event()
         # Events cancelled before their request was submitted.
         self._cancelling: set[tuple[str, str]] = set()
         self._dequeue_locks: dict[str, asyncio.Lock] = {}
@@ -153,6 +161,8 @@ class EventService:
         )
         if created:
             self._changed(session_id)
+            self._new_event.set()
+            self._new_event = asyncio.Event()
             await self.dequeue(session_id)
             record = await self._store.get_event(session_id, new.event_id) or record
         return record, created
@@ -277,6 +287,7 @@ class EventService:
             "seq": record.seq,
             "status": status,
             "app_id": record.app_id,
+            "source": record.source,
             "message": str(record.body.get("message") or ""),
             "interactions": interactions,
             "response": record.response,
@@ -314,6 +325,29 @@ class EventService:
             for interaction_id in pending_interactions(events)
             if interaction_id in opened
         ]
+
+    async def follow_new(
+        self, *, after_seq: int = 0, keepalive_seconds: float = KEEPALIVE_SECONDS
+    ) -> AsyncIterator[dict[str, Any] | None]:
+        """Every session's new events, in seq order, as they arrive; None is a keepalive.
+
+        It starts after ``after_seq``, so a reader that reconnects with the last
+        seq it saw misses nothing. Events are reported as they were when read.
+        """
+        cursor = after_seq
+        while True:
+            # Taken before the read, so an event posted after it still wakes it.
+            arrived = self._new_event
+            page = await self._store.list_events(after_seq=cursor, limit=100)
+            for record in page:
+                cursor = record.seq
+                yield await self.describe(record)
+            if len(page) == 100:
+                continue
+            try:
+                await asyncio.wait_for(arrived.wait(), keepalive_seconds)
+            except asyncio.TimeoutError:
+                yield None
 
     async def list_events(
         self,
@@ -617,6 +651,7 @@ class EventService:
             request_id=str(record.request_id),
             traceparent=body.get("traceparent"),
             tracestate=body.get("tracestate"),
+            source=record.source,
         )
 
     async def _close(

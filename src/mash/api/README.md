@@ -43,12 +43,18 @@ The companion's process starts the request it routes a message to here, and star
 - Forwards to the agent's client and returns `202` with the accepted payload.
 
 `POST /h2a/workflow/{workflow_id}/run`
-- Body: `{parent: {request_id}, input, dedup_key?}`. Sent by the companion, with its token, for a workflow route; its dedup key is `{request_id}-route`.
-- The parent request must belong to the caller, and the workflow must be in the host snapshot stored with it. The run acts for the parent request's app and policy. `dedup_key` must begin with the parent request id; a key that names a queued or running run returns that run with `200` instead of starting another.
-- Returns `{run_id, workflow_id, status, result, error}` with `202`. An input the workflow's `input_model` refuses is `422 INVALID_INPUT` with the validation errors in `error.details`.
+- Body: `{parent: {request_id}, input, dedup_key?, schedule?, max_attempts?}`. Sent by the companion, with its token, for a workflow route; its dedup key is `{request_id}-route`.
+- The parent request must belong to the caller, and the workflow must be one of the host's members. The run acts for the parent request's app and policy and reports to its session: its exit event goes there. `dedup_key` must begin with the parent request id; a key that names an active run returns that run with `200` instead of starting another.
+- Returns `{run_id, workflow_id, status, exit_reason, tick, next_tick_at, schedule, created_at, result, error}` with `202`. An input the workflow's `input_model` refuses is `422 INVALID_INPUT` with the validation errors in `error.details`; a definition or schedule the host refuses is `400`.
 
-`GET /h2a/workflow/{workflow_id}/runs/{run_id}?parent_request_id=`
-- The run's `{run_id, workflow_id, status, result, error}`, when the parent request belongs to the caller and the run acts for the parent's app and policy; `403` otherwise.
+`POST /h2a/workflow-runs`
+- Body: `{parent: {request_id}, definition, input, dedup_key?, schedule?, max_attempts?}`: a workflow the companion composed. Only the companion may call it (`403` otherwise). The definition runs without being registered; the host checks it as it checks a registered one (`400 INVALID_DEFINITION`). Otherwise as above.
+
+`GET /h2a/runs?parent_request_id=`
+- The runs the parent request's session started, for its app and policy, newest first, as `{runs: [...]}`. Routed agents' `workflow_runs` tool and the companion's `runs` route read it.
+
+`POST /h2a/runs/{run_id}/cancel`
+- Body: `{parent: {request_id}}`. Cancels one of the parent request's session's runs; `404 RUN_NOT_FOUND` for any other run.
 
 ## Sandbox Relay
 
@@ -263,7 +269,8 @@ after retention deletes the requests. `request_id` stays the companion's.
   changes nothing, whatever the body.
 - `404 POLICY_NOT_FOUND`; `409 SESSION_POLICY_MISMATCH` when the session is
   bound to another policy; `400 INVALID_STRUCTURED_OUTPUT` for a schema that fails
-  validation; `400 INVALID_REQUEST` for a missing field or an unknown one;
+  validation; `400 INVALID_REQUEST` for a missing field or an unknown one, or
+  a `source` other than `user` (only the host posts `workflow` events);
   `400 INVALID_APP_ID` or `INVALID_POLICY_ID` for a malformed id. No event is
   stored on an error.
 - Reads a W3C `traceparent` header (and `tracestate`). A valid one is stored
@@ -281,6 +288,10 @@ after retention deletes the requests. `request_id` stays the companion's.
   `mash.logging.get_event_session_id()`. The H2A relay sets it from the
   companion's request as stored, never from the caller's body.
 - `structured_output` goes to the routed request, whose response carries it.
+- Every event has a `source`: `user` for one posted here, `workflow` for a
+  workflow run's exit event, which the host posts to the run's origin session
+  with id `run:<run_id>:exit`. It is reported with the event and kept on the
+  routed request's board entry, labelled `workflow exit`.
 
 `POST /api/v1/sessions/{session_id}/events` with `interaction_id`
 - An answer: `{event_id, interaction_id, response}` and nothing else, else
@@ -338,6 +349,14 @@ after retention deletes the requests. `request_id` stays the companion's.
   `400 INVALID_REQUEST`), `after_seq` (default `0`), `limit` (default 100, at
   most 500). An app that restarted finds what it was following with
   `status=running,waiting`.
+
+`GET /api/v1/events/stream`
+- Server-Sent Events: every session's new events, in `seq` order, as
+  `event: event.posted` with `id: <seq>` and the event in the shape above, as
+  it was when read. An app sees the events it didn't post this way, such as a
+  workflow run's exit event. A quiet stream gets `: keepalive` comments.
+- Query params: `after_seq` (default `0`), the `seq` of the last event the
+  reader has.
 
 `GET /api/v1/sessions/{session_id}/board`
 - The conversation's board in numbers, from the latest summary on:
@@ -526,10 +545,18 @@ Requests start only from a session's queue. These routes read them.
 - Body fields:
   - `dedup_key` optional string
   - `input` optional JSON object
-  - `session_id` optional; the run executes under this session (e.g. the REPL
-    session) so it is a trace within it. Absent → a fresh per-run session.
+  - `schedule` optional `{every, expires_at}`: the run ticks every `every`
+    seconds (at least 300) until its last step outputs `done: true` or
+    `expires_at` (at most 24 hours away) passes. Absent → one tick.
+    `400 WORKFLOW_SCHEDULE_INVALID` outside the bounds; `400
+    WORKFLOW_DEFINITION_INVALID` when the last step declares no `done`.
+  - `max_attempts` optional, 1 to 5 (default 1): attempts each step gets
+    before its tick fails the run.
+  - `origin_session_id` optional: when the run ends, the host posts its exit
+    event to this session. Agent steps always run in the run's own session.
   - `app_id` and `policy_id`: the app the run acts for and the policy it runs
-    under. Both are required when the workflow has an `AgentStep` or a
+    under. Both are required when the workflow has an `AgentStep`, a
+    `SandboxCodeStep`, or a
     `CodeStep` that declares `agent_ids` (`400 APP_AND_POLICY_REQUIRED`
     otherwise); `400 INVALID_APP_ID` or `INVALID_POLICY_ID` when malformed,
     `404 POLICY_NOT_FOUND` for an unknown policy. The run keeps a snapshot of
@@ -551,17 +578,34 @@ Requests start only from a session's queue. These routes read them.
   - `offset` optional, default `0`
   - `sort_desc` optional, default `true`
 - Returns `workflow_id`, summary `runs`, and `limit`, `offset`, and `has_more`.
+  A summary has the run's id, workflow, dedup key, status, exit reason, tick,
+  next tick, schedule, origin session, times and error.
 - Does not include the run result; call the run detail endpoint for it.
 
+`GET /api/v1/workflow-runs`
+- Lists run summaries across every workflow, composed ones included, in the
+  same shape as the per-workflow list (without `workflow_id` at the top).
+- Query params: the per-workflow list's, and `origin_session_id` optional,
+  which keeps the runs that session started.
+
 `GET /api/v1/workflow/{workflow_id}/runs/{run_id}`
-- Returns one workflow run with immutable `workflow_input`, `session_id`, `app_id`, `policy_id`, final
-  `result`, and ordered step snapshots.
+- Returns one workflow run with immutable `workflow_input`, `origin_session_id`, `app_id`, `policy_id`,
+  `schedule`, `tick`, `next_tick_at`, `exit_reason`, `max_attempts`, the last
+  tick's `result`, the step snapshots in tick and step order, the stored
+  `definition` it runs (code steps as references, with their schemas while
+  still registered) and `agent_session_id`, the session its agent steps share.
 - Path params:
   - `workflow_id`
   - `run_id`
 
 `POST /api/v1/workflow/{workflow_id}/runs/{run_id}/resume`
 - Resumes a failed step pipeline under the same run id.
+
+`POST /api/v1/workflow/{workflow_id}/runs/{run_id}/cancel`
+- Cancels a run that hasn't ended: a waiting or queued run at once, a tick in
+  flight at its next step boundary. The run's `cancelled` exit event goes to
+  its origin session. A run that already ended is returned as it is.
+- Returns `run_id`, `workflow_id`, `status`, `exit_reason`.
 
 `GET /api/v1/workflow/{workflow_id}/runs/{run_id}/step-events`
 - Returns the persisted step lifecycle audit, including code steps.

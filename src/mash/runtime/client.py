@@ -58,6 +58,7 @@ class AgentClientLike(Protocol):
         policy: Optional[Dict[str, Any]] = None,
         traceparent: Optional[str] = None,
         tracestate: Optional[str] = None,
+        source: Optional[str] = None,
         timeout: float = 30.0,
     ) -> str: ...
 
@@ -316,9 +317,14 @@ class AgentClient:
         policy: Optional[Dict[str, Any]] = None,
         traceparent: Optional[str] = None,
         tracestate: Optional[str] = None,
+        source: Optional[str] = None,
         timeout: float = 30.0,
     ) -> str:
-        """Submit a request. Resubmitting a known ``request_id`` returns it again."""
+        """Submit a request. Resubmitting a known ``request_id`` returns it again.
+
+        ``source`` is who posted the event an event's request runs for:
+        ``user`` or ``workflow``.
+        """
         payload: Dict[str, Any] = {
             "message": message,
             "session_id": session_id,
@@ -335,6 +341,8 @@ class AgentClient:
             payload["context"] = context
         if parent is not None:
             payload["parent"] = dict(parent)
+        if source is not None:
+            payload["source"] = source
         for key, value in (("app_id", app_id), ("policy_id", policy_id), ("policy", policy)):
             if value is not None:
                 payload[key] = value
@@ -541,6 +549,10 @@ class WorkflowInputError(AgentClientError):
         super().__init__("workflow input validation failed")
 
 
+class WorkflowDefinitionRefusedError(AgentClientError):
+    """The host refused a composed workflow's definition."""
+
+
 class WorkflowRelayClient:
     """An agent process's calls to the host relay's workflow routes."""
 
@@ -595,25 +607,80 @@ class WorkflowRelayClient:
             raise self._error("POST workflow run", response)
         return response.json()
 
-    async def get_workflow_run(
+    async def post_composed_run(
         self,
-        workflow_id: str,
-        run_id: str,
+        definition: Dict[str, Any],
         *,
         parent_request_id: str,
-        timeout: float = 10.0,
+        workflow_input: Dict[str, Any],
+        schedule: Optional[Dict[str, Any]] = None,
+        max_attempts: int = 1,
+        dedup_key: Optional[str] = None,
+        timeout: float = 30.0,
     ) -> dict[str, Any]:
-        """The run's ``status``, ``result`` and ``error``."""
+        """Start a composed workflow for the parent request; a known ``dedup_key`` returns its run.
+
+        Raises ``WorkflowInputError`` for input the definition refuses and
+        ``WorkflowDefinitionRefusedError`` for a definition the host refuses.
+        """
+        payload: Dict[str, Any] = {
+            "parent": {"request_id": parent_request_id},
+            "definition": dict(definition),
+            "input": dict(workflow_input),
+            "max_attempts": max_attempts,
+        }
+        if schedule is not None:
+            payload["schedule"] = dict(schedule)
+        if dedup_key is not None:
+            payload["dedup_key"] = dedup_key
+        try:
+            response = await self._session().post(
+                f"{self.base_url}/workflow-runs", json=payload, timeout=timeout
+            )
+        except httpx.HTTPError as exc:
+            raise AgentUnavailableError(f"POST composed run failed: {exc}") from exc
+        if response.status_code == 422:
+            try:
+                error = response.json().get("error") or {}
+            except ValueError:
+                error = {}
+            raise WorkflowInputError(list(error.get("details") or []))
+        if response.status_code == 400:
+            raise WorkflowDefinitionRefusedError(AgentClient._extract_message(response))
+        if response.status_code not in (200, 202):
+            raise self._error("POST composed run", response)
+        return response.json()
+
+    async def list_session_runs(
+        self, *, parent_request_id: str, timeout: float = 10.0
+    ) -> list[dict[str, Any]]:
+        """The runs the parent request's session started, newest first."""
         try:
             response = await self._session().get(
-                f"{self.base_url}/workflow/{workflow_id}/runs/{run_id}",
+                f"{self.base_url}/runs",
                 params={"parent_request_id": parent_request_id},
                 timeout=timeout,
             )
         except httpx.HTTPError as exc:
-            raise AgentUnavailableError(f"GET workflow run failed: {exc}") from exc
+            raise AgentUnavailableError(f"GET session runs failed: {exc}") from exc
         if response.status_code != 200:
-            raise self._error("GET workflow run", response)
+            raise self._error("GET session runs", response)
+        return list(response.json().get("runs") or [])
+
+    async def cancel_session_run(
+        self, run_id: str, *, parent_request_id: str, timeout: float = 10.0
+    ) -> dict[str, Any]:
+        """Cancel one of the parent request's session's runs."""
+        try:
+            response = await self._session().post(
+                f"{self.base_url}/runs/{run_id}/cancel",
+                json={"parent": {"request_id": parent_request_id}},
+                timeout=timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise AgentUnavailableError(f"POST cancel run failed: {exc}") from exc
+        if response.status_code != 200:
+            raise self._error("POST cancel run", response)
         return response.json()
 
     async def close(self) -> None:
@@ -629,6 +696,7 @@ __all__ = [
     "AgentUnavailableError",
     "AgentRequestRefusedError",
     "SessionPolicyConflictError",
+    "WorkflowDefinitionRefusedError",
     "WorkflowInputError",
     "WorkflowRelayClient",
 ]

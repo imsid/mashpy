@@ -44,6 +44,7 @@ from mash.testing.runtime_fixtures import (
 from mash.tools.ask_user import AskUserTool
 from mash.tools.base import ToolResult
 from mash.tools.registry import ToolRegistry
+from mash.workflows.runs import run_session_id
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowSpec
 
 class _ForApp:
@@ -548,7 +549,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(listed), 1)
                     self.assertIn("changelog", {item["workflow_id"] for item in listed})
 
-                    run = await workflow_service.run_workflow("changelog", app_id="app-1", policy_id="p-1")
+                    run = await workflow_service.start_run("changelog", app_id="app-1", policy_id="p-1")
                     self.assertEqual(run.status, "queued")
                     self.assertTrue(run.run_id.startswith(f"mw:{host.runner_id}:changelog:"))
                 finally:
@@ -585,10 +586,10 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await host.start()
                 try:
                     service = host.get_workflow_service()
-                    run = await service.run_workflow(
+                    run = await service.start_run(
                         "wf",
                         workflow_input={"target_agent_id": "primary"},
-                        session_id="repl-session-1",
+                        origin_session_id="repl-session-1",
                         app_id="app-7",
                         policy_id="p-1",
                     )
@@ -603,10 +604,10 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(finished.result, {"ok": True})
                     worker = _agent_runtime(host, "worker")
                     sessions = await worker.list_sessions()
-                    # The run executes under the threaded caller session (no
-                    # synthetic workflow:...:run: scheme), tagged by run id.
+                    # Agent steps run in the run's own session, never the
+                    # session that started the run.
                     self.assertEqual(len(sessions), 1)
-                    self.assertEqual(sessions[0]["session_id"], "repl-session-1")
+                    self.assertEqual(sessions[0]["session_id"], run_session_id(run_id))
 
                     run_turns = await worker.memory_store.list_workflow_turns(
                         agent_id="worker", workflow_id="wf"
@@ -625,11 +626,11 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     # The step submits under a request id fixed by run and step.
                     self.assertEqual(
-                        {e.request_id for e in events}, {f"{run_id}-task"}
+                        {e.request_id for e in events}, {f"{run_id}-t0-task"}
                     )
                     # ... for the run's app, under its policy.
                     identity = await worker.runtime_store.get_request_identity(
-                        f"{run_id}-task"
+                        f"{run_id}-t0-task"
                     )
                     self.assertEqual(
                         (identity.app_id, identity.policy_id, identity.policy),

@@ -18,6 +18,7 @@ from .errors import SessionPolicyMismatchError
 from .events import PostgresRuntimeStore
 from ..otel.context import normalize_trace_context
 from .requests import (
+    EVENT_SOURCES,
     RequestIdConflictError,
     parent_request_metadata,
     validate_app_id,
@@ -224,6 +225,12 @@ class AgentServer:
             except ValueError as exc:
                 return _json_error(400, "INVALID_PARENT", str(exc))
 
+        source = payload.get("source")
+        if source is not None and source not in EVENT_SOURCES:
+            return _json_error(
+                400, "INVALID_REQUEST", f"source must be one of {sorted(EVENT_SOURCES)}"
+            )
+
         app_id = payload.get("app_id")
         policy_id = payload.get("policy_id")
         policy = payload.get("policy")
@@ -269,6 +276,7 @@ class AgentServer:
                 policy=policy,
                 traceparent=traceparent,
                 tracestate=tracestate,
+                source=source,
             )
         except RequestIdConflictError as exc:
             return _json_error(409, "REQUEST_ID_CONFLICT", str(exc))

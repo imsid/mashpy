@@ -168,6 +168,46 @@ class SharedToolsTests(unittest.IsolatedAsyncioTestCase):
                     await runtime.shutdown()
 
 
+class _GatedTool(_CountingTool):
+    name = "buy"
+    requires_approval = True
+
+
+class _PersonToolsSpec(_Spec):
+    def build_tools(self) -> ToolRegistry:
+        from mash.tools.ask_user import AskUserTool
+
+        tools = super().build_tools()
+        tools.register(_GatedTool())
+        tools.register(AskUserTool())
+        return tools
+
+
+class AutoModeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_workflow_request_gets_no_tool_that_needs_a_person(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"MASH_DATA_DIR": tmp}):
+                runtime_store, memory_store = build_test_stores()
+                runtime = AgentRuntime.from_spec(
+                    _PersonToolsSpec(),
+                    session_id="host-session",
+                    runtime_store=runtime_store,
+                    memory_store=memory_store,
+                )
+                try:
+                    watched = runtime.build_turn_agent(session_id="s-1", trace_id="t-1")
+                    auto = runtime.build_turn_agent(
+                        session_id="s-1", trace_id="t-2", parent_kind="workflow"
+                    )
+                    self.assertTrue({"buy", "AskUser", "count"} <= set(watched.tools.list_tools()))
+                    self.assertNotIn("buy", auto.tools)
+                    self.assertNotIn("AskUser", auto.tools)
+                    self.assertIn("count", auto.tools)
+                    self.assertIn("buy", runtime.agent.tools)
+                finally:
+                    await runtime.shutdown()
+
+
 def test_registry_copy_shares_tools_but_not_registrations() -> None:
     tool = _CountingTool()
     base = ToolRegistry()

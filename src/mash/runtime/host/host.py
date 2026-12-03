@@ -272,11 +272,13 @@ class Host:
         tracestate: str | None = None,
         request_id: str | None = None,
         policy: dict[str, Any] | None = None,
+        source: str | None = None,
     ) -> dict[str, Any]:
         """Submit a request to the host's companion.
 
         ``policy`` is the snapshot to run under; without it the policy is read
-        now. A known ``request_id`` returns the existing request. Raises
+        now. A known ``request_id`` returns the existing request. ``source``
+        is who posted the event (``user`` or ``workflow``). Raises
         ``PolicyNotFoundError`` for an unknown policy.
         """
         from mash.agents.companion import COMPANION_AGENT_ID
@@ -295,6 +297,7 @@ class Host:
             request_id=request_id,
             traceparent=traceparent,
             tracestate=tracestate,
+            source=source,
         )
         return {
             "request_id": request_id,

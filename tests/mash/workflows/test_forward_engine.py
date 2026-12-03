@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from mash.runtime.host.host import Host
 
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowRegistry, WorkflowSpec
+from mash.workflows.definition import WorkflowDefinition, resolve_steps
 from mash.workflows.engine import FORWARD_PIPELINE_STRATEGY, WorkflowExecutionContext
 from mash.workflows.runs import make_run_id
 from mash.testing.runtime_fixtures import DEFAULT_POLICY
@@ -159,7 +160,10 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
         output = await FORWARD_PIPELINE_STRATEGY.run(
             WorkflowExecutionContext(
                 host=self.host,
-                workflow=self.registry.get(workflow_id),
+                workflow_id=workflow_id,
+                steps=resolve_steps(
+                    WorkflowDefinition.from_spec(self.registry.get(workflow_id)), self.registry
+                ),
                 run_id=run_id,
                 workflow_input=workflow_input,
                 app_id="app-1",
@@ -296,7 +300,7 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
                 kind="agent",
                 status=STEP_RUNNING,
                 attempt=1,
-                agent_request_id=f"{run_id}-write",
+                agent_request_id=f"{run_id}-t0-write",
             )
         )
         with patch("mash.workflows.engine.post_inline_agent_request", _fake_post), patch(
@@ -304,7 +308,7 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self._execute("pipe-crash", {"n": 1}, run_id=run_id)
 
-        self.assertEqual(submitted, [f"{run_id}-write"])
+        self.assertEqual(submitted, [f"{run_id}-t0-write"])
         steps = {step.step_id: step for step in await self.store.get_run_steps(run_id)}
         self.assertEqual(steps["write"].attempt, 1)
         self.assertEqual(steps["write"].status, STEP_COMPLETED)

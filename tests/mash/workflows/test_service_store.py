@@ -6,7 +6,7 @@ import os
 import time
 import unittest
 import uuid
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import patch
 
 from pydantic import BaseModel
@@ -108,8 +108,12 @@ class WorkflowServiceStoreTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         self.started: list[str] = []
+
+        async def _record(_runner: Any, run: Any) -> None:
+            self.started.append(run.run_id)
+
         starter = patch.object(
-            WorkflowRunner, "start", lambda _r, run: self.started.append(run.run_id)
+            WorkflowRunner, "start", _record
         )
         starter.start()
         self.addCleanup(starter.stop)

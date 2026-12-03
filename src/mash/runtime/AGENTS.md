@@ -4,6 +4,8 @@
 - `AgentSpec` remains the runtime contract for building agents.
 - `HostBuilder` builds one `Host`, the unit of deploy, from the agents and workflows the app registers; the built-in companion routes every event among the host's members with a classifier and runs no agent loop.
 - `AgentRuntime` is the per-agent execution core.
+- A request whose parent kind is `workflow` runs in auto mode: its turn agent
+  has no approval-gated tool, no `AskUser` and no `browser_handoff`.
 - `AgentServer` is the per-agent HTTP/SSE adapter.
 - `Host` owns agent registration, the member list, and lifecycle.
 - `host_id` is internal: new per build, shared with agent processes through `MASH_HOST_ID`, stamped on what the host writes. Clients never send it, and no session binding, lookup or filter depends on it.

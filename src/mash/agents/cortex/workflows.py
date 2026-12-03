@@ -243,6 +243,7 @@ def _build_curate(context: CortexRuntimeContext):
             app_id=inp.app_id,
             policy_id=ctx.policy_id,
             policy=ctx.policy,
+            tick=ctx.tick,
             attempt=ctx.attempt,
         )
         payload = await collect_terminal_payload(host, CORTEX_AGENT_ID, request_id)

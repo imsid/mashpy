@@ -63,6 +63,10 @@ class _FakeHost:
     def get_workflow_store(self) -> Any:
         return self._store
 
+    def get_registered_agent_spec(self, agent_id: str) -> Any:
+        # Every agent a test's workflow names is on this host.
+        return object()
+
     async def read_policy(self, policy_id: str) -> dict[str, Any]:
         if policy_id != "p-1":
             raise PolicyNotFoundError(policy_id)
@@ -92,7 +96,11 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         # Runs are recorded, not executed: the engine is covered elsewhere.
         self.started: list[Any] = []
-        starter = patch.object(WorkflowRunner, "start", lambda _r, run: self.started.append(run))
+
+        async def _record(_runner: Any, run: Any) -> None:
+            self.started.append(run)
+
+        starter = patch.object(WorkflowRunner, "start", _record)
         starter.start()
         self.addCleanup(starter.stop)
 
@@ -125,7 +133,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(serialized[0]["description"], "Runs one worker.")
         self.assertEqual(serialized[0]["mode"], "pipeline")
         self.assertEqual(serialized[0]["step_count"], 1)
-        self.assertEqual(serialized[0]["step_kinds"], {"code": 0, "agent": 1})
+        self.assertEqual(serialized[0]["step_kinds"], {"code": 0, "agent": 1, "sandbox": 0})
         self.assertEqual(serialized[0]["step_preview"][0]["step_id"], "s1")
         self.assertFalse(serialized[0]["history_available"])
         self.assertIsNone(serialized[0]["latest_run"])
@@ -165,7 +173,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
             WorkflowSpec(workflow_id="wf", steps=[_agent_step("s1", "worker")])
         )
 
-        run = await service.run_workflow(
+        run = await service.start_run(
             "wf", dedup_key="manual", workflow_input={"n": 1}, app_id="app-1", policy_id="p-1"
         )
 
@@ -186,7 +194,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         service, _ = self._stored_service(
             WorkflowSpec(workflow_id="wf", steps=[_agent_step("s1", "worker")])
         )
-        run = await service.run_workflow("wf", app_id="app-1", policy_id="p-1")
+        run = await service.start_run("wf", app_id="app-1", policy_id="p-1")
 
         fetched = await service.get_run("wf", run.run_id)
         events = await service.stream_run_events("wf", run.run_id)
@@ -198,7 +206,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         service, store = self._stored_service(
             WorkflowSpec(workflow_id="wf", steps=[_agent_step("s1", "worker")])
         )
-        run = await service.run_workflow("wf", app_id="app-1", policy_id="p-1")
+        run = await service.start_run("wf", app_id="app-1", policy_id="p-1")
         events = await service.stream_run_events("wf", run.run_id)
 
         async def _progress() -> None:
@@ -232,7 +240,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         service, _ = self._stored_service(
             WorkflowSpec(workflow_id="wf", steps=[_agent_step("s1", "worker")])
         )
-        run = await service.run_workflow("wf", app_id="app-1", policy_id="p-1")
+        run = await service.start_run("wf", app_id="app-1", policy_id="p-1")
         events = await service.stream_run_events("wf", run.run_id, keepalive_seconds=0.05)
 
         first = await asyncio.wait_for(events.__anext__(), timeout=2.0)
@@ -246,18 +254,18 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         )
         for identity in ({}, {"app_id": "app-1"}, {"policy_id": "p-1"}):
             with self.assertRaises(WorkflowIdentityRequiredError):
-                await service.run_workflow("wf", **identity)
+                await service.start_run("wf", **identity)
         with self.assertRaises(ValueError):
-            await service.run_workflow("wf", app_id="has space", policy_id="p-1")
+            await service.start_run("wf", app_id="has space", policy_id="p-1")
         with self.assertRaises(PolicyNotFoundError):
-            await service.run_workflow("wf", app_id="app-1", policy_id="nope")
+            await service.start_run("wf", app_id="app-1", policy_id="nope")
         self.assertEqual(self.started, [])
 
     async def test_a_given_snapshot_is_kept_rather_than_read(self) -> None:
         service, store = self._stored_service(
             WorkflowSpec(workflow_id="wf", steps=[_agent_step("s1", "worker")])
         )
-        run = await service.run_workflow(
+        run = await service.start_run(
             "wf", app_id="app-1", policy_id="p-1", policy=DEFAULT_POLICY
         )
         self.assertEqual((await store.get_run(run.run_id)).policy, DEFAULT_POLICY)
@@ -269,7 +277,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
                 steps=[CodeStep(step_id="double", run=_double, input=TriggerInput, output=StepOutput)],
             )
         )
-        run = await service.run_workflow("wf", workflow_input={"count": 1})
+        run = await service.start_run("wf", workflow_input={"count": 1})
         self.assertIsNone(run.app_id)
         self.assertIsNone(run.policy_id)
 
@@ -278,7 +286,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
             WorkflowSpec(workflow_id="wf", steps=[_agent_step("s1", "worker")])
         )
         with self.assertRaises(ValueError):
-            await service.run_workflow("wf", workflow_input=[1, 2, 3])  # type: ignore[arg-type]
+            await service.start_run("wf", workflow_input=[1, 2, 3])  # type: ignore[arg-type]
 
     async def test_run_workflow_validates_declared_input_before_storing(self) -> None:
         service, store = self._stored_service(
@@ -296,7 +304,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         with self.assertRaises(WorkflowInputValidationError) as raised:
-            await service.run_workflow("wf", workflow_input={"count": "bad"})
+            await service.start_run("wf", workflow_input={"count": "bad"})
         self.assertEqual(self.started, [])
         self.assertEqual(await store.list_runs("wf"), [])
         self.assertEqual(raised.exception.workflow_id, "wf")
@@ -306,14 +314,14 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         service, store = self._stored_service(
             WorkflowSpec(workflow_id="wf", steps=[_agent_step("s1", "worker")])
         )
-        first = await service.run_workflow("wf", dedup_key="manual", app_id="app-1", policy_id="p-1")
+        first = await service.start_run("wf", dedup_key="manual", app_id="app-1", policy_id="p-1")
 
         with self.assertRaises(DuplicateWorkflowRunError) as raised:
-            await service.run_workflow("wf", dedup_key="manual", app_id="app-1", policy_id="p-1")
+            await service.start_run("wf", dedup_key="manual", app_id="app-1", policy_id="p-1")
         self.assertEqual(raised.exception.existing_run.run_id, first.run_id)
 
         await store.finish_run(first.run_id, status="completed", finished_at=2.0)
-        second = await service.run_workflow("wf", dedup_key="manual", app_id="app-1", policy_id="p-1")
+        second = await service.start_run("wf", dedup_key="manual", app_id="app-1", policy_id="p-1")
         self.assertNotEqual(second.run_id, first.run_id)
 
     async def test_run_unknown_to_the_store_is_not_found(self) -> None:
@@ -325,10 +333,12 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(WorkflowNotFoundError):
             await service.stream_run_events("wf", "mw:runner-1:wf:missing")
 
-    async def test_unknown_workflow_is_rejected(self) -> None:
+    async def test_an_unknown_workflow_cannot_start_but_lists_no_runs(self) -> None:
         service = self._service(WorkflowSpec(workflow_id="wf", steps=[_agent_step("s1", "worker")]))
         with self.assertRaises(WorkflowNotFoundError):
-            await service.list_runs("missing")
+            await service.start_run("missing", app_id="app-1", policy_id="p-1")
+        # A composed workflow isn't registered, so listing by id never requires it.
+        self.assertEqual(await service.list_runs("missing"), [])
 
 
 class WorkflowIdHelperTests(unittest.TestCase):

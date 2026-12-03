@@ -9,7 +9,7 @@ import unittest
 
 from pydantic import BaseModel
 
-from mash.workflows import CodeStep, StepContext, WorkflowSpec
+from mash.workflows import CodeStep, StepContext
 from mash.workflows.engine import WorkflowExecutionContext, _run_code_step
 
 
@@ -36,10 +36,10 @@ def _boom(_inp: In, _ctx: StepContext) -> Out:
 
 
 def _context(step: CodeStep) -> WorkflowExecutionContext:
-    workflow = WorkflowSpec(workflow_id="wf-thread", input_model=In, steps=[step])
     return WorkflowExecutionContext(
         host=object(),  # type: ignore[arg-type]
-        workflow=workflow,
+        workflow_id="wf-thread",
+        steps=[step],
         run_id="run-1",
         workflow_input={},
     )

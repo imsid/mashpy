@@ -1080,9 +1080,11 @@ def build_test_stores(
 class _TestWorkflowStore:
     """Minimal in-memory WorkflowStore for tests against the fake database URL."""
 
+    _ACTIVE = ("queued", "running", "waiting")
+
     def __init__(self, _database_url: str) -> None:
         self._runs: dict[str, Any] = {}
-        self._steps: dict[tuple[str, str], Any] = {}
+        self._steps: dict[tuple[str, int, str], Any] = {}
         self._events: list[Any] = []
         self._recoveries: dict[str, int] = {}
         self._run_waiters: dict[str, set[asyncio.Event]] = {}
@@ -1115,7 +1117,7 @@ class _TestWorkflowStore:
                 if (
                     existing.workflow_id == run.workflow_id
                     and existing.dedup_key == run.dedup_key
-                    and existing.status in ("queued", "running")
+                    and existing.status in self._ACTIVE
                 ):
                     raise RunDeduplicatedError(existing.run_id)
         self._runs.setdefault(run.run_id, run)
@@ -1128,6 +1130,25 @@ class _TestWorkflowStore:
         ]
         return sorted(runs, key=lambda run: (run.created_at, run.run_id))
 
+    async def list_due_runs(self, run_id_prefix: str, now: float):
+        runs = [
+            run
+            for run in self._runs.values()
+            if run.status == "waiting"
+            and run.next_tick_at is not None
+            and run.next_tick_at <= now
+            and run.run_id.startswith(run_id_prefix)
+        ]
+        return sorted(runs, key=lambda run: (run.next_tick_at, run.run_id))
+
+    async def next_tick_due_at(self, run_id_prefix: str):
+        due = [
+            run.next_tick_at
+            for run in self._runs.values()
+            if run.status == "waiting" and run.run_id.startswith(run_id_prefix)
+        ]
+        return min(due) if due else None
+
     async def count_recovery(self, run_id: str) -> int:
         self._recoveries[run_id] = self._recoveries.get(run_id, 0) + 1
         return self._recoveries[run_id]
@@ -1136,39 +1157,64 @@ class _TestWorkflowStore:
         run = self._runs.get(run_id)
         if run is not None:
             run.status = "queued"
-            run.result = None
             run.error = None
             run.finished_at = None
+            run.exit_reason = None
 
-    async def mark_run_started(self, run_id: str, started_at: float) -> None:
+    async def mark_run_started(self, run_id: str, started_at: float) -> bool:
         run = self._runs.get(run_id)
-        if run is not None:
-            run.status = "running"
-            run.started_at = run.started_at or started_at
-
-    async def finish_run(self, run_id: str, *, status: str, result=None, error=None, finished_at: float) -> None:
-        run = self._runs.get(run_id)
-        if run is not None:
-            run.status = status
-            run.result = result
-            run.error = error
-            run.finished_at = finished_at
+        if run is None or run.status not in self._ACTIVE:
+            return False
+        run.status = "running"
+        run.started_at = run.started_at or started_at
+        run.next_tick_at = None
         self._wake_run(run_id)
+        return True
+
+    async def mark_run_waiting(self, run_id: str, *, tick: int, next_tick_at: float, result) -> bool:
+        run = self._runs.get(run_id)
+        if run is None or run.status != "running":
+            return False
+        run.status = "waiting"
+        run.tick = tick
+        run.next_tick_at = next_tick_at
+        run.result = result
+        self._wake_run(run_id)
+        return True
+
+    async def finish_run(self, run_id: str, *, status: str, result=None, error=None, finished_at: float) -> bool:
+        from mash.workflows.store import EXIT_REASONS
+
+        run = self._runs.get(run_id)
+        if run is None or run.status not in self._ACTIVE:
+            return False
+        run.status = status
+        run.exit_reason = EXIT_REASONS[status]
+        if result is not None:
+            run.result = result
+        run.error = error
+        run.finished_at = finished_at
+        run.next_tick_at = None
+        self._wake_run(run_id)
+        return True
 
     async def upsert_step(self, step: Any) -> None:
-        self._steps[(step.run_id, step.step_id)] = step
+        self._steps[(step.run_id, step.tick, step.step_id)] = step
 
-    async def append_step_event(self, *, run_id, workflow_id, step_id, event_type, at, attempt=1, payload=None) -> int:
+    async def append_step_event(self, *, run_id, workflow_id, step_id, event_type, at, tick=0, attempt=1, payload=None) -> int:
         for existing in self._events:
-            if (existing.run_id, existing.step_id, existing.attempt, existing.event_type) == (
-                run_id, step_id, attempt, event_type
+            if (existing.run_id, existing.tick, existing.step_id, existing.attempt, existing.event_type) == (
+                run_id, tick, step_id, attempt, event_type
             ):
                 return existing.seq
-        seq = sum(1 for e in self._events if e.run_id == run_id and e.step_id == step_id) + 1
+        seq = sum(
+            1 for e in self._events if e.run_id == run_id and e.tick == tick and e.step_id == step_id
+        ) + 1
         self._events.append(
             WorkflowStepEventRecord(
                 run_id=run_id, workflow_id=workflow_id, step_id=step_id,
                 attempt=attempt, event_type=event_type, seq=seq, at=at, payload=payload or {},
+                tick=tick,
             )
         )
         self._wake_run(run_id)
@@ -1191,24 +1237,36 @@ class _TestWorkflowStore:
                 )
         return latest
 
-    async def list_runs(self, workflow_id: str, *, status=None, start_time=None, end_time=None, limit=50, offset=0, sort_desc=True):
+    async def list_runs(self, workflow_id: str | None, *, status=None, start_time=None, end_time=None, limit=50, offset=0, sort_desc=True, origin_session_id=None):
         del start_time, end_time
-        runs = [r for r in self._runs.values() if r.workflow_id == workflow_id]
+        runs = [
+            r for r in self._runs.values()
+            if (workflow_id is None or r.workflow_id == workflow_id)
+            and (origin_session_id is None or r.origin_session_id == origin_session_id)
+        ]
         if status is not None:
             runs = [r for r in runs if r.status == status]
         runs.sort(key=lambda r: r.created_at, reverse=sort_desc)
         return runs[offset : offset + limit]
 
-    async def get_run_steps(self, run_id: str):
-        steps = [s for (rid, _), s in self._steps.items() if rid == run_id]
-        steps.sort(key=lambda s: s.ordinal)
+    async def list_session_runs(self, origin_session_id: str, *, limit: int = 20):
+        runs = [r for r in self._runs.values() if r.origin_session_id == origin_session_id]
+        runs.sort(key=lambda r: (r.created_at, r.run_id), reverse=True)
+        return runs[:limit]
+
+    async def get_run_steps(self, run_id: str, *, tick=None):
+        steps = [
+            s for (rid, t, _), s in self._steps.items()
+            if rid == run_id and (tick is None or t == tick)
+        ]
+        steps.sort(key=lambda s: (s.tick, s.ordinal))
         return steps
 
     async def list_step_events(self, run_id: str, *, step_id=None, after_seq=0):
         events = [e for e in self._events if e.run_id == run_id]
         if step_id is not None:
             events = [e for e in events if e.step_id == step_id and e.seq > after_seq]
-        events.sort(key=lambda e: (e.at, e.step_id, e.seq))
+        events.sort(key=lambda e: (e.at, e.tick, e.step_id, e.seq))
         return events
 
 

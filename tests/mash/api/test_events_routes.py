@@ -233,7 +233,12 @@ def test_bad_events_are_refused_and_insert_nothing() -> None:
         bad_schema = _post(client, "e-3", structured_output=["not", "a", "schema"])
         assert bad_schema.status_code == 400
         assert bad_schema.json()["error"]["code"] == "INVALID_STRUCTURED_OUTPUT"
-        for body in ({"message": ""}, {"app_id": "has space"}, {"surprise": 1}):
+        for body in (
+            {"message": ""},
+            {"app_id": "has space"},
+            {"surprise": 1},
+            {"source": "workflow"},
+        ):
             assert _post(client, "e-4", **body).status_code == 400, body
         bad_id = client.post("/api/v1/sessions/s-1/events", json={"event_id": "has space"})
         assert bad_id.status_code == 400
