@@ -1095,7 +1095,7 @@ def test_workflow_routes_list_and_run_registered_workflows() -> None:
                     "description": "",
                     "mode": "pipeline",
                     "step_count": 1,
-                    "step_kinds": {"code": 0, "agent": 1},
+                    "step_kinds": {"code": 0, "agent": 1, "sandbox": 0},
                     "step_preview": [
                         {
                             "ordinal": 0,
@@ -1122,6 +1122,7 @@ def test_workflow_routes_list_and_run_registered_workflows() -> None:
                     "output_schema": {"type": "object"},
                     "timeout_s": None,
                     "agent_id": "changelog-agent",
+                    "instruction": None,
                     "skill_name": None,
                 }
             ]

@@ -13,11 +13,16 @@ from pydantic import ValidationError
 from mash.policies import validate_policy_id
 from mash.runtime.requests import validate_app_id, validate_policy_snapshot
 
-from .definition import WorkflowDefinition, output_fields, resolve_steps, schema_for
+from .definition import (
+    DefinitionError,
+    WorkflowDefinition,
+    schema_for,
+    validate_definition,
+)
 from .engine import WorkflowRunner
 from .registry import WorkflowRegistry
 from .runs import make_run_id
-from .schedule import WorkflowScheduleError, validate_schedule
+from .schedule import validate_schedule
 from .spec import WorkflowSpec
 from .store import (
     RUN_CANCELLED,
@@ -98,8 +103,8 @@ class WorkflowIdentityRequiredError(ValueError):
     def __init__(self, workflow_id: str) -> None:
         self.workflow_id = workflow_id
         super().__init__(
-            f"workflow '{workflow_id}' submits agent requests, so a run requires "
-            "an app_id and a policy_id"
+            f"workflow '{workflow_id}' submits agent requests or uses the sandbox, "
+            "so a run requires an app_id and a policy_id"
         )
 
 
@@ -110,6 +115,14 @@ class WorkflowResumeNotSupportedError(RuntimeError):
         self.run_id = run_id
         self.status = status
         super().__init__(message)
+
+
+class WorkflowDefinitionError(ValueError):
+    """Raised when a workflow's definition can't run, as asked."""
+
+    def __init__(self, workflow_id: str, message: str) -> None:
+        self.workflow_id = workflow_id
+        super().__init__(f"workflow '{workflow_id}' can't run: {message}")
 
 
 class DuplicateWorkflowRunError(RuntimeError):
@@ -151,6 +164,10 @@ class WorkflowService:
 
     async def close(self) -> None:
         await self._runner.close()
+
+    def _has_agent(self, agent_id: str) -> bool:
+        getter = getattr(self._host, "get_registered_agent_spec", None)
+        return callable(getter) and getter(agent_id) is not None
 
     def _workflow_store(self) -> Any | None:
         getter = getattr(self._host, "get_workflow_store", None)
@@ -268,13 +285,15 @@ class WorkflowService:
         now = time.time()
         normalized_schedule = validate_schedule(schedule, now=now)
         definition = WorkflowDefinition.from_spec(workflow)
-        if normalized_schedule is not None:
-            last = resolve_steps(definition, self._workflow_registry)[-1]
-            if "done" not in output_fields(last):
-                raise WorkflowScheduleError(
-                    f"workflow '{resolved_workflow_id}' can't run on a schedule: its last "
-                    f"step '{last.step_id}' has no 'done' output field"
-                )
+        try:
+            validate_definition(
+                definition,
+                self._workflow_registry,
+                has_agent=self._has_agent,
+                scheduled=normalized_schedule is not None,
+            )
+        except DefinitionError as exc:
+            raise WorkflowDefinitionError(resolved_workflow_id, str(exc)) from exc
         if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
             raise ValueError("max_attempts must be an integer")
         if not 1 <= max_attempts <= MAX_STEP_ATTEMPTS:
@@ -546,6 +565,7 @@ class WorkflowService:
         description = str(metadata.get("description") or "").strip()
         code_count = sum(1 for step in workflow.steps if step.kind == "code")
         agent_count = sum(1 for step in workflow.steps if step.kind == "agent")
+        sandbox_count = sum(1 for step in workflow.steps if step.kind == "sandbox")
         step_preview = []
         for ordinal, step in enumerate(workflow.steps[:4]):
             entry: dict[str, Any] = {
@@ -562,7 +582,7 @@ class WorkflowService:
             "description": description,
             "mode": "pipeline",
             "step_count": len(workflow.steps),
-            "step_kinds": {"code": code_count, "agent": agent_count},
+            "step_kinds": {"code": code_count, "agent": agent_count, "sandbox": sandbox_count},
             "step_preview": step_preview,
             "history_available": history_available,
             "latest_run": _run_record_summary(latest_run),
@@ -584,7 +604,10 @@ class WorkflowService:
                 entry["agent_ids"] = list(getattr(step, "agent_ids", ()))
             if step.kind == "agent":
                 entry["agent_id"] = getattr(step, "agent_id", None)
+                entry["instruction"] = getattr(step, "instruction", None)
                 entry["skill_name"] = getattr(step, "skill_name", None)
+            if step.kind == "sandbox":
+                entry["code"] = getattr(step, "code", None)
             steps.append(entry)
         return {
             "workflow_id": workflow.workflow_id,

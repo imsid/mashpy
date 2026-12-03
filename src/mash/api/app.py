@@ -69,6 +69,7 @@ from mash.sandbox.provider import DockerSandboxProvider
 from mash.storage.retention import Retention, retention_days
 from mash.workflows import (
     DuplicateWorkflowRunError,
+    WorkflowDefinitionError,
     WorkflowInputValidationError,
     WorkflowNotFoundError,
     WorkflowIdentityRequiredError,
@@ -367,6 +368,17 @@ def create_app(host: Host, *, config: MashHostConfig | None = None) -> FastAPI:
             status_code=400,
             content=error_payload(
                 "APP_AND_POLICY_REQUIRED", str(exc), {"workflow_id": exc.workflow_id}
+            ),
+        )
+
+    @app.exception_handler(WorkflowDefinitionError)
+    async def _workflow_definition_handler(
+        _: Request, exc: WorkflowDefinitionError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=400,
+            content=error_payload(
+                "WORKFLOW_DEFINITION_INVALID", str(exc), {"workflow_id": exc.workflow_id}
             ),
         )
 

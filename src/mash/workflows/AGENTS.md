@@ -8,9 +8,13 @@ inside a `CodeStep` when its external effects use stable identities.
 ## What Must Stay True
 - A `WorkflowSpec` supplies `steps` (a forward pipeline); it is the only
   execution shape. Step pipelines validate themselves at build time.
-- Steps are `CodeStep` (deterministic Python, pydantic-typed) or `AgentStep`
-  (one agent-loop run; pydantic-or-JSON-schema output, optional passthrough
-  input and `skill_name`).
+- Steps are `CodeStep` (deterministic Python in the host, pydantic-typed),
+  `AgentStep` (one agent-loop run; pydantic-or-JSON-schema output, optional
+  passthrough input, `instruction` and `skill_name`) or `SandboxCodeStep`
+  (Python in the run's own sandbox folder; JSON in on stdin, JSON out on
+  stdout, JSON-schema typed). Agent and sandbox steps are data.
+- Every definition, registered or composed, passes `validate_definition`
+  before a run starts.
 - Code that invokes agents declares the statically known dependencies through
   `CodeStep.agent_ids`. Host registration rejects unresolved declarations.
 - A run executes the `WorkflowDefinition` stored on its row, never the

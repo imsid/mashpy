@@ -23,7 +23,18 @@ Each step is one of:
 - **`AgentStep`** — one run of a registered agent's loop. `output` may be a
   pydantic model or a JSON-schema dict; either becomes the request's
   structured-output schema. `input` may be a pydantic model or `None`
-  (passthrough). An optional `skill_name` tells the agent to load a skill first.
+  (passthrough). An optional `instruction` tells the agent what the step is
+  for, and an optional `skill_name` tells it to load a skill first.
+- **`SandboxCodeStep`** — Python `code` with JSON-schema `input` (or `None`)
+  and `output`, run in the run's own folder of the policy's sandbox
+  ([`sandbox_steps.py`](./sandbox_steps.py)). The code reads its input as JSON
+  on stdin and prints one JSON object on stdout, which is checked against
+  `output`. The folder is `wfrun-<hash of run id>`, with a uid of its own, so
+  runs don't see each other's files. A sandbox has no secrets and no host
+  access: work that needs the app's database, APIs or secrets is a `CodeStep`.
+
+Agent and sandbox steps are data, so a model can write them; `CodeStep`s are
+what the app owns.
 
 Step *n*'s `output` threads into step *n+1*'s `input`, merged over the immutable
 `workflow_input`. The final step's output is the run result. `WorkflowSpec`
@@ -136,6 +147,15 @@ spec onto the run when it starts it:
   validated against the stored output schema.
 - a `CodeStep` is stored as a reference, `{"kind": "code", "step_id": ...,
   "workflow_id": ...}`, naming the registered workflow that defines it.
+
+Sandbox code steps are stored whole too: code, schemas, timeout.
+
+Before a run starts, `validate_definition` checks the definition: unique step
+ids, every agent id on the host, every code reference resolving, valid JSON
+schemas, adjacent steps fitting (each required input field comes from the
+workflow input or the previous step's output, when the input schema is
+known), and, for a scheduled run, a `done` field on the last step's output. A
+failure is `WorkflowDefinitionError` (`400 WORKFLOW_DEFINITION_INVALID`).
 
 The engine runs every step from this definition, never from the registry, so
 a resume or a recovery after a redeploy runs the steps the run started with.
@@ -265,6 +285,7 @@ An agent step receives a JSON message:
   "workflow_run_id": "mw:...:changelog:abc",
   "tick": 0,
   "step_id": "summarize",
+  "instruction": "...the step's instruction, when it has one...",
   "workflow_input": { ... },
   "input": { ...coerced step input == workflow_input merged with prior output... }
 }

@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from mash.workflows import (
     DuplicateWorkflowRunError,
+    WorkflowDefinitionError,
     WorkflowInputValidationError,
     WorkflowNotFoundError,
     WorkflowIdentityRequiredError,
@@ -75,6 +76,7 @@ def build_workflow_router() -> APIRouter:
             WorkflowInputValidationError,
             WorkflowIdentityRequiredError,
             WorkflowScheduleError,
+            WorkflowDefinitionError,
             DuplicateWorkflowRunError,
             PolicyNotFoundError,
         ):

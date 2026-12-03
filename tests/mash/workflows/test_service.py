@@ -63,6 +63,10 @@ class _FakeHost:
     def get_workflow_store(self) -> Any:
         return self._store
 
+    def get_registered_agent_spec(self, agent_id: str) -> Any:
+        # Every agent a test's workflow names is on this host.
+        return object()
+
     async def read_policy(self, policy_id: str) -> dict[str, Any]:
         if policy_id != "p-1":
             raise PolicyNotFoundError(policy_id)
@@ -129,7 +133,7 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(serialized[0]["description"], "Runs one worker.")
         self.assertEqual(serialized[0]["mode"], "pipeline")
         self.assertEqual(serialized[0]["step_count"], 1)
-        self.assertEqual(serialized[0]["step_kinds"], {"code": 0, "agent": 1})
+        self.assertEqual(serialized[0]["step_kinds"], {"code": 0, "agent": 1, "sandbox": 0})
         self.assertEqual(serialized[0]["step_preview"][0]["step_id"], "s1")
         self.assertFalse(serialized[0]["history_available"])
         self.assertIsNone(serialized[0]["latest_run"])

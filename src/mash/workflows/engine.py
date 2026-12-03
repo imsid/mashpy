@@ -46,11 +46,13 @@ from .definition import (
     AgentRunStep,
     DefinitionError,
     RunStep,
+    SandboxRunStep,
     coerce_to_schema,
     load_definition,
     resolve_steps,
 )
 from .runs import run_session_id, runner_run_id_prefix
+from .sandbox_steps import run_sandbox_step
 from .spec import CodeStep, StepContext
 from .store import (
     RUN_CANCELLED,
@@ -245,9 +247,8 @@ def _coerce_input(step: RunStep, merged: dict[str, Any]) -> dict[str, Any]:
     """Build the step's input snapshot.
 
     A code step's pydantic ``input`` model coerces and validates the merged
-    dict. An agent step's stored input schema does the same; without one the
-    merged dict passes through unchanged (agent steps that read
-    ``workflow_input`` directly).
+    dict. An agent or sandbox step's stored input schema does the same;
+    without one the merged dict passes through unchanged.
     """
     if isinstance(step, CodeStep):
         return step.input.model_validate(merged).model_dump(mode="json")
@@ -297,6 +298,8 @@ def _agent_step_message(
         "workflow_input": dict(workflow_input),
         "input": dict(input_snapshot),
     }
+    if step.instruction:
+        payload["instruction"] = step.instruction
     skill_name = step.skill_name
     if skill_name:
         payload["skill_name"] = skill_name
@@ -460,6 +463,21 @@ class ForwardPipelineStrategy:
 
             if isinstance(step, CodeStep):
                 output_snapshot = await _run_code_step(ctx, step, input_snapshot, attempt)
+            elif isinstance(step, SandboxRunStep):
+                raw = await run_sandbox_step(
+                    ctx.host,
+                    step,
+                    run_id=run_id,
+                    tick=ctx.tick,
+                    ordinal=ordinal,
+                    attempt=attempt,
+                    policy_id=ctx.policy_id,
+                    policy=ctx.policy,
+                    input_snapshot=input_snapshot,
+                )
+                output_snapshot = coerce_to_schema(
+                    raw, step.output_schema, label=f"workflow step '{step.step_id}' output"
+                )
             else:
                 payload = await _with_timeout(
                     collect_terminal_payload(

@@ -4,22 +4,27 @@ A run carries its own definition, so every tick, resume and recovery runs the
 same steps the run started with, never whatever the registry holds now. The
 definition is JSON:
 
-- an agent step is stored whole, as data: agent id, skill, input and output
-  JSON schemas, timeout;
+- an agent step is stored whole, as data: agent id, instruction, skill, input
+  and output JSON schemas, timeout;
+- a sandbox code step is stored whole, as data: code, input and output JSON
+  schemas, timeout;
 - a Python code step is stored as a reference, the registered workflow and
   step id that define it, and is looked up in the host's registry when the
   run executes. A run whose referenced code step is gone fails.
+
+:func:`validate_definition` is the one check every definition passes before a
+run starts, registered or composed.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Union
+from typing import TYPE_CHECKING, Annotated, Any, Callable, Literal, Union
 
 import jsonschema
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .spec import AgentStep, CodeStep, WorkflowSpec
+from .spec import AgentStep, CodeStep, SandboxCodeStep, WorkflowSpec
 
 if TYPE_CHECKING:
     from .registry import WorkflowRegistry
@@ -43,15 +48,31 @@ class AgentStepDefinition(BaseModel):
     kind: Literal["agent"] = "agent"
     step_id: str
     agent_id: str
+    instruction: str | None = None
     skill_name: str | None = None
     # None passes the merged input through unchanged.
     input_schema: dict[str, Any] | None = None
     output_schema: dict[str, Any]
-    timeout_s: float | None = None
+    timeout_s: float | None = Field(default=None, gt=0)
+
+
+class SandboxStepDefinition(BaseModel):
+    """A sandbox code step as data: Python run in the policy's sandbox."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["sandbox"] = "sandbox"
+    step_id: str
+    code: str = Field(min_length=1)
+    # None passes the merged input through unchanged.
+    input_schema: dict[str, Any] | None = None
+    output_schema: dict[str, Any]
+    timeout_s: float | None = Field(default=None, gt=0)
 
 
 StepDefinition = Annotated[
-    Union[CodeStepRef, AgentStepDefinition], Field(discriminator="kind")
+    Union[CodeStepRef, AgentStepDefinition, SandboxStepDefinition],
+    Field(discriminator="kind"),
 ]
 
 
@@ -67,7 +88,7 @@ class WorkflowDefinition(BaseModel):
     @classmethod
     def from_spec(cls, spec: WorkflowSpec) -> "WorkflowDefinition":
         """Serialize a registered spec, with its code steps as references."""
-        steps: list[CodeStepRef | AgentStepDefinition] = []
+        steps: list[CodeStepRef | AgentStepDefinition | SandboxStepDefinition] = []
         for step in spec.steps:
             if isinstance(step, CodeStep):
                 steps.append(CodeStepRef(step_id=step.step_id, workflow_id=spec.workflow_id))
@@ -76,9 +97,20 @@ class WorkflowDefinition(BaseModel):
                     AgentStepDefinition(
                         step_id=step.step_id,
                         agent_id=step.agent_id,
+                        instruction=step.instruction,
                         skill_name=step.skill_name,
                         input_schema=schema_for(step.input),
                         output_schema=schema_for(step.output) or {},
+                        timeout_s=step.timeout_s,
+                    )
+                )
+            elif isinstance(step, SandboxCodeStep):
+                steps.append(
+                    SandboxStepDefinition(
+                        step_id=step.step_id,
+                        code=step.code,
+                        input_schema=step.input,
+                        output_schema=step.output,
                         timeout_s=step.timeout_s,
                     )
                 )
@@ -92,7 +124,7 @@ class WorkflowDefinition(BaseModel):
 
 
 class DefinitionError(ValueError):
-    """A run's stored definition can't be executed."""
+    """A workflow definition that can't be run."""
 
 
 @dataclass(frozen=True)
@@ -101,6 +133,7 @@ class AgentRunStep:
 
     step_id: str
     agent_id: str
+    instruction: str | None
     skill_name: str | None
     input_schema: dict[str, Any] | None
     output_schema: dict[str, Any]
@@ -108,7 +141,19 @@ class AgentRunStep:
     kind: str = "agent"
 
 
-RunStep = Union[CodeStep, AgentRunStep]
+@dataclass(frozen=True)
+class SandboxRunStep:
+    """A sandbox code step ready to execute, built from its stored definition."""
+
+    step_id: str
+    code: str
+    input_schema: dict[str, Any] | None
+    output_schema: dict[str, Any]
+    timeout_s: float | None
+    kind: str = "sandbox"
+
+
+RunStep = Union[CodeStep, AgentRunStep, SandboxRunStep]
 
 
 def load_definition(raw: dict[str, Any] | None) -> WorkflowDefinition:
@@ -122,17 +167,28 @@ def load_definition(raw: dict[str, Any] | None) -> WorkflowDefinition:
 def resolve_steps(
     definition: WorkflowDefinition, registry: "WorkflowRegistry"
 ) -> list[RunStep]:
-    """The executable steps: code references looked up, agent steps as stored."""
+    """The executable steps: code references looked up, data steps as stored."""
     steps: list[RunStep] = []
     for step in definition.steps:
         if isinstance(step, CodeStepRef):
             steps.append(_registered_code_step(step, registry))
-        else:
+        elif isinstance(step, AgentStepDefinition):
             steps.append(
                 AgentRunStep(
                     step_id=step.step_id,
                     agent_id=step.agent_id,
+                    instruction=step.instruction,
                     skill_name=step.skill_name,
+                    input_schema=step.input_schema,
+                    output_schema=step.output_schema,
+                    timeout_s=step.timeout_s,
+                )
+            )
+        else:
+            steps.append(
+                SandboxRunStep(
+                    step_id=step.step_id,
+                    code=step.code,
                     input_schema=step.input_schema,
                     output_schema=step.output_schema,
                     timeout_s=step.timeout_s,
@@ -141,12 +197,89 @@ def resolve_steps(
     return steps
 
 
+def validate_definition(
+    definition: WorkflowDefinition,
+    registry: "WorkflowRegistry",
+    *,
+    has_agent: Callable[[str], bool],
+    scheduled: bool,
+) -> list[RunStep]:
+    """Check a definition can run, and return its executable steps.
+
+    Every step id is unique, every agent id is on the host, every code
+    reference resolves, every stored schema is a valid JSON schema, adjacent
+    steps fit (each required input field comes from the workflow input or the
+    previous step's output, when the workflow input schema is known), and a
+    scheduled run's last step declares a ``done`` output field. Raises
+    :class:`DefinitionError` with the first problem.
+    """
+    seen: set[str] = set()
+    for step in definition.steps:
+        if step.step_id in seen:
+            raise DefinitionError(f"step '{step.step_id}' is defined twice")
+        seen.add(step.step_id)
+        if isinstance(step, AgentStepDefinition) and not has_agent(step.agent_id):
+            raise DefinitionError(
+                f"step '{step.step_id}': agent '{step.agent_id}' is not on this host"
+            )
+        if isinstance(step, (AgentStepDefinition, SandboxStepDefinition)):
+            for label, schema in (("input", step.input_schema), ("output", step.output_schema)):
+                if schema is not None:
+                    _check_schema(schema, f"step '{step.step_id}' {label} schema")
+    if definition.input_schema is not None:
+        _check_schema(definition.input_schema, "workflow input schema")
+
+    steps = resolve_steps(definition, registry)
+    base = _fields(definition.input_schema) if definition.input_schema is not None else None
+    prev_output: set[str] | None = None
+    for step in steps:
+        required = input_required_fields(step)
+        if base is not None and required is not None:
+            available = base | (prev_output or set())
+            missing = required - available
+            if missing:
+                raise DefinitionError(
+                    f"step '{step.step_id}' needs input fields that neither the workflow "
+                    f"input nor the previous step's output provides: {sorted(missing)}"
+                )
+        prev_output = output_fields(step)
+    if scheduled and "done" not in output_fields(steps[-1]):
+        raise DefinitionError(
+            f"a scheduled run's last step must output 'done'; step "
+            f"'{steps[-1].step_id}' doesn't"
+        )
+    return steps
+
+
 def output_fields(step: RunStep) -> set[str]:
     """The top-level fields a step's output declares."""
     if isinstance(step, CodeStep):
         return set(step.output.model_fields)
-    properties = step.output_schema.get("properties")
+    return _fields(step.output_schema)
+
+
+def input_required_fields(step: RunStep) -> set[str] | None:
+    """The required top-level input fields, or None for a passthrough input."""
+    if isinstance(step, CodeStep):
+        return {
+            name for name, field in step.input.model_fields.items() if field.is_required()
+        }
+    if step.input_schema is None:
+        return None
+    required = step.input_schema.get("required")
+    return {str(name) for name in required} if isinstance(required, list) else set()
+
+
+def _fields(schema: dict[str, Any]) -> set[str]:
+    properties = schema.get("properties")
     return set(properties) if isinstance(properties, dict) else set()
+
+
+def _check_schema(schema: dict[str, Any], label: str) -> None:
+    try:
+        jsonschema.Draft202012Validator.check_schema(schema)
+    except jsonschema.SchemaError as exc:
+        raise DefinitionError(f"{label} is not a valid JSON schema: {exc.message}") from exc
 
 
 def _registered_code_step(ref: CodeStepRef, registry: "WorkflowRegistry") -> CodeStep:
@@ -203,11 +336,15 @@ __all__ = [
     "CodeStepRef",
     "DefinitionError",
     "RunStep",
+    "SandboxRunStep",
+    "SandboxStepDefinition",
     "StepDefinition",
     "WorkflowDefinition",
     "coerce_to_schema",
+    "input_required_fields",
     "load_definition",
     "output_fields",
     "resolve_steps",
     "schema_for",
+    "validate_definition",
 ]

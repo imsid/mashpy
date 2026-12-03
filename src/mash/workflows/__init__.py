@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from .registry import WorkflowRegistry
     from .service import (
         DuplicateWorkflowRunError,
+        WorkflowDefinitionError,
         WorkflowInputValidationError,
         WorkflowNotFoundError,
         WorkflowResumeNotSupportedError,
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from .spec import (
         AgentStep,
         CodeStep,
+        SandboxCodeStep,
         StepContext,
         StepSpec,
         WorkflowSpec,
@@ -35,7 +37,9 @@ __all__ = [
     "AgentStep",
     "CodeStep",
     "DuplicateWorkflowRunError",
+    "SandboxCodeStep",
     "StepContext",
+    "WorkflowDefinitionError",
     "StepSpec",
     "WorkflowInputValidationError",
     "WorkflowNotFoundError",
@@ -53,12 +57,14 @@ __all__ = [
 _EXPORTS: dict[str, str] = {
     "AgentStep": ".spec",
     "CodeStep": ".spec",
+    "SandboxCodeStep": ".spec",
     "StepContext": ".spec",
     "StepSpec": ".spec",
     "WorkflowSpec": ".spec",
     "validate_step_pipeline": ".spec",
     "WorkflowRegistry": ".registry",
     "DuplicateWorkflowRunError": ".service",
+    "WorkflowDefinitionError": ".service",
     "WorkflowInputValidationError": ".service",
     "WorkflowNotFoundError": ".service",
     "WorkflowResumeNotSupportedError": ".service",

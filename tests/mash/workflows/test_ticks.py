@@ -14,6 +14,7 @@ from conftest import _TestWorkflowStore
 from mash.workflows import (
     CodeStep,
     StepContext,
+    WorkflowDefinitionError,
     WorkflowRegistry,
     WorkflowScheduleError,
     WorkflowService,
@@ -309,7 +310,7 @@ class StartRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.started, [])
 
     async def test_a_workflow_whose_last_step_has_no_done_cannot_be_scheduled(self) -> None:
-        with self.assertRaisesRegex(WorkflowScheduleError, "no 'done' output field"):
+        with self.assertRaisesRegex(WorkflowDefinitionError, "must output 'done'"):
             await self.service.start_run(
                 "plain", schedule={"every": 600, "expires_at": time.time() + 3600}
             )

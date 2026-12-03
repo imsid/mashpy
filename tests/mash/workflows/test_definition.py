@@ -6,16 +6,25 @@ import unittest
 
 from pydantic import BaseModel
 
-from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowRegistry, WorkflowSpec
+from mash.workflows import (
+    AgentStep,
+    CodeStep,
+    SandboxCodeStep,
+    StepContext,
+    WorkflowRegistry,
+    WorkflowSpec,
+)
 from mash.workflows.definition import (
     AgentRunStep,
     AgentStepDefinition,
     CodeStepRef,
     DefinitionError,
+    SandboxStepDefinition,
     WorkflowDefinition,
     coerce_to_schema,
     load_definition,
     resolve_steps,
+    validate_definition,
 )
 
 
@@ -121,3 +130,96 @@ class CoerceTests(unittest.TestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class ValidateDefinitionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.registry = WorkflowRegistry()
+        self.registry.register(_spec())
+
+    def _validate(self, definition: WorkflowDefinition, *, scheduled: bool = False) -> None:
+        validate_definition(
+            definition,
+            self.registry,
+            has_agent=lambda agent_id: agent_id == "writer",
+            scheduled=scheduled,
+        )
+
+    def _composed(self, *steps: dict, input_schema: dict | None = None) -> WorkflowDefinition:
+        return WorkflowDefinition.model_validate(
+            {"workflow_id": "composed", "input_schema": input_schema, "steps": list(steps)}
+        )
+
+    def test_a_registered_definition_passes(self) -> None:
+        self._validate(WorkflowDefinition.from_spec(_spec()))
+
+    def test_an_agent_that_is_not_on_the_host_is_rejected(self) -> None:
+        definition = self._composed(
+            {"kind": "agent", "step_id": "a", "agent_id": "ghost", "output_schema": {}}
+        )
+        with self.assertRaisesRegex(DefinitionError, "agent 'ghost' is not on this host"):
+            self._validate(definition)
+
+    def test_adjacent_steps_must_fit(self) -> None:
+        definition = self._composed(
+            {
+                "kind": "sandbox",
+                "step_id": "s",
+                "code": "print('{}')",
+                "input_schema": {"type": "object", "required": ["price"]},
+                "output_schema": {"type": "object"},
+            },
+            input_schema={"type": "object", "properties": {"query": {"type": "string"}}},
+        )
+        with self.assertRaisesRegex(DefinitionError, r"\['price'\]"):
+            self._validate(definition)
+
+    def test_an_invalid_schema_is_rejected(self) -> None:
+        definition = self._composed(
+            {
+                "kind": "sandbox",
+                "step_id": "s",
+                "code": "print('{}')",
+                "output_schema": {"type": "not-a-type"},
+            }
+        )
+        with self.assertRaisesRegex(DefinitionError, "not a valid JSON schema"):
+            self._validate(definition)
+
+    def test_a_scheduled_run_needs_done_on_its_last_step(self) -> None:
+        sandbox = {
+            "kind": "sandbox",
+            "step_id": "s",
+            "code": "print('{}')",
+            "output_schema": {"type": "object", "properties": {"low": {"type": "number"}}},
+        }
+        with self.assertRaisesRegex(DefinitionError, "must output 'done'"):
+            self._validate(self._composed(sandbox), scheduled=True)
+        sandbox["output_schema"]["properties"]["done"] = {"type": "boolean"}
+        self._validate(self._composed(sandbox), scheduled=True)
+
+    def test_duplicate_step_ids_are_rejected(self) -> None:
+        step = {"kind": "sandbox", "step_id": "s", "code": "x", "output_schema": {}}
+        with self.assertRaisesRegex(DefinitionError, "defined twice"):
+            self._validate(self._composed(step, step))
+
+
+class SandboxStepSpecTests(unittest.TestCase):
+    def test_a_sandbox_step_serializes_as_data(self) -> None:
+        output = {"type": "object", "properties": {"done": {"type": "boolean"}}}
+        spec = WorkflowSpec(
+            workflow_id="sb",
+            steps=[SandboxCodeStep(step_id="check", code="print('{}')", output=output)],
+        )
+
+        definition = WorkflowDefinition.from_spec(spec)
+
+        self.assertEqual(
+            definition.steps[0],
+            SandboxStepDefinition(step_id="check", code="print('{}')", output_schema=output),
+        )
+        self.assertTrue(spec.uses_agents)
+
+    def test_a_sandbox_step_rejects_an_invalid_schema(self) -> None:
+        with self.assertRaises(ValueError):
+            SandboxCodeStep(step_id="x", code="pass", output={"type": 3})
