@@ -73,6 +73,7 @@ from mash.workflows import (
     WorkflowNotFoundError,
     WorkflowIdentityRequiredError,
     WorkflowResumeNotSupportedError,
+    WorkflowScheduleError,
 )
 
 from .config import MashHostConfig
@@ -367,6 +368,15 @@ def create_app(host: Host, *, config: MashHostConfig | None = None) -> FastAPI:
             content=error_payload(
                 "APP_AND_POLICY_REQUIRED", str(exc), {"workflow_id": exc.workflow_id}
             ),
+        )
+
+    @app.exception_handler(WorkflowScheduleError)
+    async def _workflow_schedule_handler(
+        _: Request, exc: WorkflowScheduleError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=400,
+            content=error_payload("WORKFLOW_SCHEDULE_INVALID", str(exc)),
         )
 
     @app.exception_handler(DuplicateWorkflowRunError)

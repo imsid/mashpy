@@ -86,7 +86,7 @@ steps.
 ## The run's app and policy
 
 A run acts for one app under one policy:
-`run_workflow(workflow_id, app_id=..., policy_id=...)`, or `app_id` and
+`start_run(workflow_id, app_id=..., policy_id=...)`, or `app_id` and
 `policy_id` next to `input` on `POST /workflow/{id}/run`. Both are required
 when the workflow submits agent requests, that is when it has an `AgentStep`
 or a `CodeStep` that declares `agent_ids` (`WorkflowSpec.uses_agents`)
@@ -127,7 +127,7 @@ steps work this way.
 ## The definition on the run
 
 A run stores the definition it executes in `workflow_runs.definition`
-([`definition.py`](./definition.py)). `run_workflow` serializes the registered
+([`definition.py`](./definition.py)). `start_run` serializes the registered
 spec onto the run when it starts it:
 
 - an `AgentStep` is stored whole, as data: agent id, skill, input and output
@@ -143,12 +143,42 @@ The registry is read only to look up the Python code steps the definition
 references. A run whose referenced code step is no longer registered, or that
 has no stored definition, fails when the host starts it.
 
+## Ticks, schedules and exits
+
+A run repeats its steps once per **tick** until it exits. `start_run` takes an
+optional `schedule`, `{"every": seconds, "expires_at": epoch seconds}`
+([`schedule.py`](./schedule.py)):
+
+- Without a schedule the run ticks once and completes.
+- With one, the first tick runs at once. After each tick the last step's
+  output decides: `done: true` completes the run; otherwise the run goes
+  `waiting` with `next_tick_at = now + every`, or `expired` when that would
+  fall past `expires_at`. A scheduled run's last step must declare a `done`
+  output field (`WorkflowScheduleError`, `400 WORKFLOW_SCHEDULE_INVALID`).
+- Bounds: `every` at least 5 minutes, `expires_at` at most 24 hours after the
+  run starts.
+- A tick's first step sees the previous tick's last output merged over
+  `workflow_input`. `ctx.tick` and the agent-step envelope's `tick` say which
+  tick it is.
+- `max_attempts` (1 to 5, default 1) is how many attempts each step gets.
+  When a step runs out, the tick fails and the run exits `failed`.
+- `cancel_run(workflow_id, run_id)` ends a waiting or queued run at once and
+  stops a tick in flight at its next step boundary.
+
+Run statuses are `queued`, `running`, `waiting` (between ticks), and the
+terminal `completed`, `failed`, `cancelled`, `expired`. A run that ended has
+an `exit_reason`: `done`, `failed`, `cancelled` or `expired`. `result` holds
+the last finished tick's last output.
+
+The runner runs each tick as a task, at most 8 at a time per host; a waiting
+run holds no slot. A scheduler loop on the host starts each waiting run's tick
+when it is due.
+
 ## Durability and resume
 
-A run's durable state is its rows in the workflow store. The host runs each
-run as a task, at most 8 at a time. Each step records its input and output in
-`workflow_steps`, so a run continues from them: a `completed` step is skipped
-and its stored output feeds the next step.
+A run's durable state is its rows in the workflow store. Each step records its
+input and output in `workflow_steps`, per tick, so a tick continues from them:
+a `completed` step is skipped and its stored output feeds the next step.
 
 - On start, after the API server has bound what code steps use, the host
   continues the runs under its runner id that are `queued` or `running`
@@ -156,14 +186,15 @@ and its stored output feeds the next step.
   fails. The runner id (`MASH_RUNNER_ID`, default `default`) must stay the
   same across restarts.
 - `resume_run(run_id)` puts a failed or cancelled run back in the queue under
-  the same `run_id`; it reruns from the first step that did not complete.
-  An agent step submits under a request id fixed by run, step and attempt, so
-  after a crash it reattaches to the request it started, and after a resume
-  it starts a new one. A completed run is rejected with
-  `WorkflowResumeNotSupportedError` (HTTP 409).
-- `run_workflow(workflow_id, ...)` writes a `queued` row with a fresh `run_id`
-  and starts it from step 1. A `dedup_key` admits one queued or running run
-  per workflow and key; a second gets `DuplicateWorkflowRunError` (HTTP 409).
+  the same `run_id`; it reruns its tick from the first step that did not
+  complete. An agent step submits under a request id fixed by run, tick, step
+  and attempt, so after a crash it reattaches to the request it started, and
+  after a resume it starts a new one. A completed or expired run is rejected
+  with `WorkflowResumeNotSupportedError` (HTTP 409).
+- `start_run(workflow_id, ...)` writes a `queued` row with a fresh `run_id`,
+  starts its first tick and returns. A `dedup_key` admits one queued, running
+  or waiting run per workflow and key; a second gets
+  `DuplicateWorkflowRunError` (HTTP 409).
 
 A step may declare `timeout_s`; exceeding it fails the step, not a retry.
 A sync `CodeStep` body runs in a thread of its own, off the host's event
@@ -177,16 +208,19 @@ cancelled at the deadline.
 
 Three tables (in the shared schema baseline `001_baseline.sql`, with
 `workflow_runs.app_id`, `policy_id` and `policy` from
-`022_app_and_policy.sql` and `definition` from
-`029_workflow_run_definition.sql`), owned by the workflow layer:
+`022_app_and_policy.sql`, `definition` from
+`029_workflow_run_definition.sql`, and the tick columns from
+`030_workflow_ticks.sql`), owned by the workflow layer:
 
-- `workflow_runs` — one row per run (status, `workflow_input`, `definition`, `dedup_key`,
+- `workflow_runs` — one row per run (status, `workflow_input`, `definition`,
+  `schedule`, `tick`, `next_tick_at`, `exit_reason`, `max_attempts`, `dedup_key`,
   `app_id`, `policy_id`, `policy`, `result`, timing, and `recoveries` from
   `011_durable_state.sql`).
-- `workflow_steps` — one row per step (status, input/output snapshots, attempt,
+- `workflow_steps` — one row per tick and step, keyed by
+  `(run_id, tick, step_id)` (status, input/output snapshots, attempt,
   `agent_request_id`).
 - `workflow_step_events` — append-only lifecycle audit keyed by
-  `(run_id, step_id, attempt, event_type)`. This is what makes **code** steps
+  `(run_id, tick, step_id, attempt, event_type)`. This is what makes **code** steps
   observable, since they emit no agent runtime events.
 
 `WorkflowStore` ([`store.py`](./store.py)) is opened and shared by `Host`.
@@ -203,8 +237,10 @@ span per step, and each agent step's request nested under its step. See
 
 - `list_workflows()` / `list_runs(workflow_id, ...)` / `get_run(workflow_id, run_id)`
   — runs read from the store, queued ones included.
+- `start_run(workflow_id, ...)` — start a run, optionally on a schedule.
+- `cancel_run(workflow_id, run_id)` — cancel a run that hasn't ended.
 - `resume_run(workflow_id, run_id)` — continue a failed or cancelled run from
-  its completed steps; rejects a completed one.
+  its completed steps; rejects a completed or expired one.
 - `list_run_step_events(...)` — the step audit trail.
 - `stream_run_events(...)` — SSE from the store, so code steps are visible. The store wakes a run's streams when it records a step event or finishes the run; a quiet stream sends a keep-alive every 15 s.
 
@@ -212,7 +248,7 @@ HTTP (via `mash.api`):
 
 - `GET  /api/v1/workflow`
 - `GET  /api/v1/workflow/{workflow_id}`
-- `POST /api/v1/workflow/{workflow_id}/run`
+- `POST /api/v1/workflow/{workflow_id}/run` (`input`, `schedule`, `max_attempts`, `app_id`, `policy_id`, `dedup_key`)
 - `GET  /api/v1/workflow/{workflow_id}/runs`
 - `GET  /api/v1/workflow/{workflow_id}/runs/{run_id}`
 - `POST /api/v1/workflow/{workflow_id}/runs/{run_id}/resume`
@@ -227,13 +263,15 @@ An agent step receives a JSON message:
 {
   "workflow_id": "changelog",
   "workflow_run_id": "mw:...:changelog:abc",
+  "tick": 0,
   "step_id": "summarize",
   "workflow_input": { ... },
   "input": { ...coerced step input == workflow_input merged with prior output... }
 }
 ```
 
-Each run is a clean slate — there is no cross-run state. The agent must return
+A tick's first step also sees the previous tick's last output in `input`;
+runs share nothing. The agent must return
 structured output matching the step's stored output schema; that becomes the next
 step's threaded input.
 

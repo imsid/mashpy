@@ -548,7 +548,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(listed), 1)
                     self.assertIn("changelog", {item["workflow_id"] for item in listed})
 
-                    run = await workflow_service.run_workflow("changelog", app_id="app-1", policy_id="p-1")
+                    run = await workflow_service.start_run("changelog", app_id="app-1", policy_id="p-1")
                     self.assertEqual(run.status, "queued")
                     self.assertTrue(run.run_id.startswith(f"mw:{host.runner_id}:changelog:"))
                 finally:
@@ -585,7 +585,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await host.start()
                 try:
                     service = host.get_workflow_service()
-                    run = await service.run_workflow(
+                    run = await service.start_run(
                         "wf",
                         workflow_input={"target_agent_id": "primary"},
                         session_id="repl-session-1",
@@ -625,11 +625,11 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     # The step submits under a request id fixed by run and step.
                     self.assertEqual(
-                        {e.request_id for e in events}, {f"{run_id}-task"}
+                        {e.request_id for e in events}, {f"{run_id}-t0-task"}
                     )
                     # ... for the run's app, under its policy.
                     identity = await worker.runtime_store.get_request_identity(
-                        f"{run_id}-task"
+                        f"{run_id}-t0-task"
                     )
                     self.assertEqual(
                         (identity.app_id, identity.policy_id, identity.policy),

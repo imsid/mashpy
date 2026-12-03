@@ -243,7 +243,7 @@ def build_h2a_router() -> APIRouter:
             )
         service = state_from_request(request).host.get_workflow_service()
         try:
-            run = await service.run_workflow(
+            run = await service.start_run(
                 workflow_id,
                 dedup_key=dedup_key,
                 workflow_input=workflow_input,
@@ -298,6 +298,7 @@ def _run_payload(run) -> dict:
         "run_id": run.run_id,
         "workflow_id": run.workflow_id,
         "status": run.status,
+        "exit_reason": run.exit_reason,
         "result": run.result,
         "error": run.error,
     }

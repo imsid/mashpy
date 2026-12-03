@@ -64,13 +64,14 @@ def project_workflow_run(
     spans: list[Span] = [root]
     logs = []
     observed_at = root.end_time or start
-    for step in sorted(steps, key=lambda s: s.ordinal):
+    for step in sorted(steps, key=lambda s: (s.tick, s.ordinal)):
         step_start = float(step.started_at or start)
+        step_key = f"step.{step.tick}.{step.step_id}"
         span = Span(
             trace_id=trace_hex,
-            span_id=span_id_hex(run.run_id, f"step.{step.step_id}"),
+            span_id=span_id_hex(run.run_id, step_key),
             parent_span_id=root.span_id,
-            key=f"step.{step.step_id}",
+            key=step_key,
             name=f"mash.workflow.step {step.step_id}",
             kind=KIND_INTERNAL,
             start_time=step_start,
@@ -79,6 +80,7 @@ def project_workflow_run(
                 semconv.MASH_WORKFLOW_STEP_ID: step.step_id,
                 semconv.MASH_WORKFLOW_STEP_KIND: step.kind,
                 semconv.MASH_WORKFLOW_STEP_ATTEMPT: int(step.attempt or 1),
+                semconv.MASH_WORKFLOW_STEP_TICK: int(step.tick),
             },
         )
         if step.status == _FAILED:

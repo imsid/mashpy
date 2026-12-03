@@ -65,6 +65,9 @@ class CompactSessionRequest(BaseModel):
 class RunWorkflowRequest(BaseModel):
     dedup_key: Optional[str] = None
     input: dict[str, Any] = Field(default_factory=dict)
+    # {"every": seconds, "expires_at": epoch seconds}; omitted runs one tick.
+    schedule: Optional[dict[str, Any]] = None
+    max_attempts: int = 1
     session_id: Optional[str] = None
     app_id: Optional[str] = None
     policy_id: Optional[str] = None

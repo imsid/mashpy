@@ -13,18 +13,25 @@ from pydantic import ValidationError
 from mash.policies import validate_policy_id
 from mash.runtime.requests import validate_app_id, validate_policy_snapshot
 
-from .definition import WorkflowDefinition, schema_for
+from .definition import WorkflowDefinition, output_fields, resolve_steps, schema_for
 from .engine import WorkflowRunner
 from .registry import WorkflowRegistry
 from .runs import make_run_id
+from .schedule import WorkflowScheduleError, validate_schedule
 from .spec import WorkflowSpec
 from .store import (
+    RUN_CANCELLED,
     RUN_COMPLETED,
+    RUN_EXPIRED,
     RUN_QUEUED,
     RUN_TERMINAL,
+    RUN_WAITING,
     RunDeduplicatedError,
     WorkflowRunRecord,
 )
+
+# The most attempts a run may give each step.
+MAX_STEP_ATTEMPTS = 5
 
 if TYPE_CHECKING:
     from mash.runtime.host.host import Host
@@ -51,6 +58,11 @@ class WorkflowRun:
     app_id: str | None = None
     policy_id: str | None = None
     result: dict[str, Any] | None = None
+    schedule: dict[str, Any] | None = None
+    tick: int = 0
+    next_tick_at: float | None = None
+    exit_reason: str | None = None
+    max_attempts: int = 1
     steps: list[dict[str, Any]] | None = None
 
 
@@ -206,23 +218,31 @@ class WorkflowService:
         )
         return [_run_from_record(record) for record in records]
 
-    async def run_workflow(
+    async def start_run(
         self,
         workflow_id: str,
         *,
-        dedup_key: str | None = None,
         workflow_input: dict[str, Any] | None = None,
+        schedule: dict[str, Any] | None = None,
+        max_attempts: int = 1,
+        dedup_key: str | None = None,
         session_id: str | None = None,
         app_id: str | None = None,
         policy_id: str | None = None,
         policy: dict[str, Any] | None = None,
     ) -> WorkflowRun:
-        """Start one run for an app under a policy.
+        """Start one run for an app under a policy, and return without waiting.
 
         Both are required when the workflow uses agents. The run snapshots the
         policy now, or takes ``policy`` as its snapshot (a run the companion
         starts takes its request's), and keeps it on resume. Raises
         ``PolicyNotFoundError`` for an unknown policy.
+
+        ``schedule`` (``{"every": seconds, "expires_at": epoch seconds}``)
+        makes the run tick until its last step's output says ``done``; without
+        one the run ticks once. A scheduled run's last step must declare a
+        ``done`` output field. ``max_attempts`` is how many attempts each step
+        gets before its tick, and so the run, fails.
         """
         resolved_workflow_id = str(workflow_id or "").strip()
         if not resolved_workflow_id:
@@ -245,6 +265,20 @@ class WorkflowService:
                     resolved_workflow_id,
                     exc.errors(include_url=False, include_context=False),
                 ) from exc
+        now = time.time()
+        normalized_schedule = validate_schedule(schedule, now=now)
+        definition = WorkflowDefinition.from_spec(workflow)
+        if normalized_schedule is not None:
+            last = resolve_steps(definition, self._workflow_registry)[-1]
+            if "done" not in output_fields(last):
+                raise WorkflowScheduleError(
+                    f"workflow '{resolved_workflow_id}' can't run on a schedule: its last "
+                    f"step '{last.step_id}' has no 'done' output field"
+                )
+        if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
+            raise ValueError("max_attempts must be an integer")
+        if not 1 <= max_attempts <= MAX_STEP_ATTEMPTS:
+            raise ValueError(f"max_attempts must be between 1 and {MAX_STEP_ATTEMPTS}")
         store = self._workflow_store()
         if store is None:
             raise RuntimeError("the workflow store is not open; start the host first")
@@ -260,13 +294,15 @@ class WorkflowService:
             workflow_id=resolved_workflow_id,
             status=RUN_QUEUED,
             workflow_input=normalized_workflow_input,
-            definition=WorkflowDefinition.from_spec(workflow).model_dump(mode="json"),
+            definition=definition.model_dump(mode="json"),
+            schedule=normalized_schedule,
+            max_attempts=max_attempts,
             dedup_key=normalized_dedup_key,
             session_id=normalized_session_id,
             app_id=app_id,
             policy_id=policy_id,
             policy=snapshot,
-            created_at=time.time(),
+            created_at=now,
         )
         try:
             await store.create_run(record)
@@ -307,13 +343,45 @@ class WorkflowService:
                 return run
         raise WorkflowNotFoundError(f"workflow run '{resolved_run_id}' was not found")
 
+    async def cancel_run(self, workflow_id: str, run_id: str) -> WorkflowRun:
+        """Cancel a run that hasn't ended.
+
+        A waiting or queued run ends at once. A tick in flight stops at its
+        next step boundary. A run that already ended is returned as it is.
+        """
+        record = await self._require_run(workflow_id, run_id)
+        if record.status not in RUN_TERMINAL and not self._runner.request_cancel(
+            record.run_id
+        ):
+            store = self._workflow_store()
+            await store.finish_run(
+                record.run_id, status=RUN_CANCELLED, finished_at=time.time()
+            )
+            # A tick the scheduler started meanwhile stops at its next step.
+            self._runner.request_cancel(record.run_id)
+        return await self.get_run(record.workflow_id, record.run_id)
+
+    async def _require_run(self, workflow_id: str, run_id: str) -> WorkflowRunRecord:
+        resolved_workflow_id = str(workflow_id or "").strip()
+        if not resolved_workflow_id:
+            raise ValueError("workflow_id is required")
+        self._require_workflow(resolved_workflow_id)
+        resolved_run_id = str(run_id or "").strip()
+        if not resolved_run_id:
+            raise ValueError("run_id is required")
+        store = self._workflow_store()
+        record = await store.get_run(resolved_run_id) if store is not None else None
+        if record is None or record.workflow_id != resolved_workflow_id:
+            raise WorkflowNotFoundError(f"workflow run '{resolved_run_id}' was not found")
+        return record
+
     async def resume_run(self, workflow_id: str, run_id: str) -> WorkflowRun:
         """Continue a run from its completed steps.
 
-        A failed or cancelled run goes back in the queue and reruns from the
-        first step that did not complete. A queued or running run is left
-        running. A completed run is rejected: see
-        :class:`WorkflowResumeNotSupportedError`.
+        A failed or cancelled run goes back in the queue and reruns its tick
+        from the first step that did not complete. An expired run is rejected
+        like a completed one. A queued, running or waiting run is left as it
+        is. See :class:`WorkflowResumeNotSupportedError`.
         """
         resolved_workflow_id = str(workflow_id or "").strip()
         if not resolved_workflow_id:
@@ -328,13 +396,15 @@ class WorkflowService:
             raise WorkflowNotFoundError(
                 f"workflow run '{resolved_run_id}' was not found"
             )
-        if record.status == RUN_COMPLETED:
+        if record.status in (RUN_COMPLETED, RUN_EXPIRED):
             raise WorkflowResumeNotSupportedError(
                 resolved_run_id,
-                RUN_COMPLETED,
-                f"workflow run '{resolved_run_id}' already completed "
-                "successfully; start a new run instead",
+                record.status,
+                f"workflow run '{resolved_run_id}' already {record.status}; "
+                "start a new run instead",
             )
+        if record.status == RUN_WAITING:
+            return await self.get_run(resolved_workflow_id, resolved_run_id)
         if record.status in RUN_TERMINAL:
             await store.requeue_run(resolved_run_id)
         await self._runner.start(record)
@@ -357,6 +427,7 @@ class WorkflowService:
             {
                 "run_id": event.run_id,
                 "workflow_id": event.workflow_id,
+                "tick": event.tick,
                 "step_id": event.step_id,
                 "attempt": event.attempt,
                 "event_type": event.event_type,
@@ -406,7 +477,7 @@ class WorkflowService:
         step event or the run finishing) or after ``keepalive_seconds``, when
         it also sends a keep-alive comment.
         """
-        emitted: set[tuple[str, int, str]] = set()
+        emitted: set[tuple[int, str, int, str]] = set()
         waiter = store.register_run_waiter(run_id)
         try:
             while True:
@@ -414,7 +485,7 @@ class WorkflowService:
                 # the wait below at once.
                 waiter.clear()
                 for event in await store.list_step_events(run_id):
-                    key = (event.step_id, event.seq, event.event_type)
+                    key = (event.tick, event.step_id, event.seq, event.event_type)
                     if key in emitted:
                         continue
                     emitted.add(key)
@@ -423,6 +494,7 @@ class WorkflowService:
                         data={
                             "workflow_id": workflow_id,
                             "run_id": run_id,
+                            "tick": event.tick,
                             "step_id": event.step_id,
                             "attempt": event.attempt,
                             "seq": event.seq,
@@ -434,12 +506,14 @@ class WorkflowService:
                 if run is not None and run.status in RUN_TERMINAL:
                     yield WorkflowStreamEvent(
                         event="workflow.completed"
-                        if run.status == "completed"
+                        if run.status in (RUN_COMPLETED, RUN_EXPIRED)
                         else "workflow.error",
                         data={
                             "workflow_id": workflow_id,
                             "run_id": run_id,
                             "status": run.status,
+                            "exit_reason": run.exit_reason,
+                            "tick": run.tick,
                             "result": run.result,
                             "error": run.error,
                         },
@@ -542,6 +616,7 @@ def _run_record_summary(record: Any | None) -> dict[str, Any] | None:
     return {
         "run_id": record.run_id,
         "status": record.status,
+        "exit_reason": record.exit_reason,
         "created_at": float(record.created_at or 0.0),
         "started_at": record.started_at,
         "finished_at": record.finished_at,
@@ -564,11 +639,17 @@ def _run_from_record(record: Any) -> WorkflowRun:
         app_id=record.app_id,
         policy_id=record.policy_id,
         result=record.result,
+        schedule=record.schedule,
+        tick=record.tick,
+        next_tick_at=record.next_tick_at,
+        exit_reason=record.exit_reason,
+        max_attempts=record.max_attempts,
     )
 
 
 def _step_to_dict(step: Any) -> dict[str, Any]:
     return {
+        "tick": step.tick,
         "step_id": step.step_id,
         "ordinal": step.ordinal,
         "kind": step.kind,

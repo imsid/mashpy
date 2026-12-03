@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         WorkflowStreamEvent,
         WorkflowIdentityRequiredError,
     )
+    from .schedule import WorkflowScheduleError
     from .spec import (
         AgentStep,
         CodeStep,
@@ -41,6 +42,7 @@ __all__ = [
     "WorkflowRegistry",
     "WorkflowResumeNotSupportedError",
     "WorkflowRun",
+    "WorkflowScheduleError",
     "WorkflowService",
     "WorkflowStreamEvent",
     "WorkflowSpec",
@@ -61,6 +63,7 @@ _EXPORTS: dict[str, str] = {
     "WorkflowNotFoundError": ".service",
     "WorkflowResumeNotSupportedError": ".service",
     "WorkflowRun": ".service",
+    "WorkflowScheduleError": ".schedule",
     "WorkflowService": ".service",
     "WorkflowStreamEvent": ".service",
     "WorkflowIdentityRequiredError": ".service",

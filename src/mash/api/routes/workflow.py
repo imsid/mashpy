@@ -13,6 +13,7 @@ from mash.workflows import (
     WorkflowNotFoundError,
     WorkflowIdentityRequiredError,
     WorkflowResumeNotSupportedError,
+    WorkflowScheduleError,
 )
 from mash.policies import PolicyNotFoundError
 
@@ -59,10 +60,12 @@ def build_workflow_router() -> APIRouter:
         app_id = require_app_id(body.app_id) if body.app_id is not None else None
         policy_id = require_policy_id(body.policy_id) if body.policy_id is not None else None
         try:
-            run = await workflow_service.run_workflow(
+            run = await workflow_service.start_run(
                 workflow_id.strip(),
                 dedup_key=normalize_optional_text(body.dedup_key),
                 workflow_input=body.input,
+                schedule=body.schedule,
+                max_attempts=body.max_attempts,
                 session_id=normalize_optional_text(body.session_id),
                 app_id=app_id,
                 policy_id=policy_id,
@@ -71,10 +74,15 @@ def build_workflow_router() -> APIRouter:
             WorkflowNotFoundError,
             WorkflowInputValidationError,
             WorkflowIdentityRequiredError,
+            WorkflowScheduleError,
             DuplicateWorkflowRunError,
             PolicyNotFoundError,
         ):
             raise
+        except ValueError as exc:
+            raise APIError(
+                code="INVALID_REQUEST", message=str(exc), status_code=400
+            ) from exc
         except Exception as exc:
             raise APIError(
                 code="WORKFLOW_RUN_FAILED",
@@ -123,6 +131,9 @@ def build_workflow_router() -> APIRouter:
                         "workflow_id": run.workflow_id,
                         "dedup_key": run.dedup_key,
                         "status": run.status,
+                        "exit_reason": run.exit_reason,
+                        "tick": run.tick,
+                        "next_tick_at": run.next_tick_at,
                         "created_at": run.created_at,
                         "started_at": run.started_at,
                         "finished_at": run.finished_at,
@@ -159,6 +170,11 @@ def build_workflow_router() -> APIRouter:
                 "app_id": run.app_id,
                 "policy_id": run.policy_id,
                 "result": run.result,
+                "schedule": run.schedule,
+                "tick": run.tick,
+                "next_tick_at": run.next_tick_at,
+                "exit_reason": run.exit_reason,
+                "max_attempts": run.max_attempts,
                 "steps": run.steps,
             }
         )

@@ -300,7 +300,7 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
                 kind="agent",
                 status=STEP_RUNNING,
                 attempt=1,
-                agent_request_id=f"{run_id}-write",
+                agent_request_id=f"{run_id}-t0-write",
             )
         )
         with patch("mash.workflows.engine.post_inline_agent_request", _fake_post), patch(
@@ -308,7 +308,7 @@ class ForwardPipelineEngineTests(unittest.IsolatedAsyncioTestCase):
         ):
             await self._execute("pipe-crash", {"n": 1}, run_id=run_id)
 
-        self.assertEqual(submitted, [f"{run_id}-write"])
+        self.assertEqual(submitted, [f"{run_id}-t0-write"])
         steps = {step.step_id: step for step in await self.store.get_run_steps(run_id)}
         self.assertEqual(steps["write"].attempt, 1)
         self.assertEqual(steps["write"].status, STEP_COMPLETED)

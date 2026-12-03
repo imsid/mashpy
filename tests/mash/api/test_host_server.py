@@ -1371,6 +1371,7 @@ def test_workflow_runs_endpoint_lists_store_runs() -> None:
             assert changelog["latest_run"] == {
                 "run_id": run_id,
                 "status": "completed",
+                "exit_reason": None,
                 "created_at": 1.0,
                 "started_at": 1.0,
                 "finished_at": 2.0,

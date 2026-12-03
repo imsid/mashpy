@@ -141,6 +141,14 @@ def resolve_steps(
     return steps
 
 
+def output_fields(step: RunStep) -> set[str]:
+    """The top-level fields a step's output declares."""
+    if isinstance(step, CodeStep):
+        return set(step.output.model_fields)
+    properties = step.output_schema.get("properties")
+    return set(properties) if isinstance(properties, dict) else set()
+
+
 def _registered_code_step(ref: CodeStepRef, registry: "WorkflowRegistry") -> CodeStep:
     try:
         workflow = registry.get(ref.workflow_id)
@@ -199,6 +207,7 @@ __all__ = [
     "WorkflowDefinition",
     "coerce_to_schema",
     "load_definition",
+    "output_fields",
     "resolve_steps",
     "schema_for",
 ]

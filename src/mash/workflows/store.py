@@ -18,13 +18,29 @@ from typing import Any
 from mash.storage.pool import acquire_pool, release_pool
 
 
-# Run statuses (workflow-level).
+# Run statuses (workflow-level). A run is queued, then running a tick, then
+# waiting for its next tick or ended.
 RUN_QUEUED = "queued"
 RUN_RUNNING = "running"
+RUN_WAITING = "waiting"
 RUN_COMPLETED = "completed"
 RUN_FAILED = "failed"
 RUN_CANCELLED = "cancelled"
-RUN_TERMINAL = frozenset({RUN_COMPLETED, RUN_FAILED, RUN_CANCELLED})
+RUN_EXPIRED = "expired"
+RUN_TERMINAL = frozenset({RUN_COMPLETED, RUN_FAILED, RUN_CANCELLED, RUN_EXPIRED})
+RUN_ACTIVE = frozenset({RUN_QUEUED, RUN_RUNNING, RUN_WAITING})
+
+# Why a run ended, by its terminal status.
+EXIT_DONE = "done"
+EXIT_EXPIRED = "expired"
+EXIT_FAILED = "failed"
+EXIT_CANCELLED = "cancelled"
+EXIT_REASONS = {
+    RUN_COMPLETED: EXIT_DONE,
+    RUN_EXPIRED: EXIT_EXPIRED,
+    RUN_FAILED: EXIT_FAILED,
+    RUN_CANCELLED: EXIT_CANCELLED,
+}
 
 # Step statuses.
 STEP_PENDING = "pending"
@@ -47,6 +63,14 @@ class WorkflowRunRecord:
     workflow_input: dict[str, Any] = field(default_factory=dict)
     # The WorkflowDefinition the run executes, as JSON.
     definition: dict[str, Any] = field(default_factory=dict)
+    # {"every": seconds, "expires_at": epoch seconds}; None runs one tick.
+    schedule: dict[str, Any] | None = None
+    tick: int = 0
+    next_tick_at: float | None = None
+    exit_reason: str | None = None
+    # Attempts a step gets before its tick fails.
+    max_attempts: int = 1
+    # The last finished tick's last output, or the final result once ended.
     result: dict[str, Any] | None = None
     error: str | None = None
     dedup_key: str | None = None
@@ -68,6 +92,7 @@ class WorkflowStepRecord:
     ordinal: int
     kind: str
     status: str
+    tick: int = 0
     input_snapshot: dict[str, Any] | None = None
     output_snapshot: dict[str, Any] | None = None
     error: str | None = None
@@ -87,6 +112,7 @@ class WorkflowStepEventRecord:
     seq: int
     at: float
     payload: dict[str, Any] = field(default_factory=dict)
+    tick: int = 0
 
 
 def _json(value: Any) -> str | None:
@@ -99,7 +125,7 @@ def _json(value: Any) -> str | None:
 
 
 class RunDeduplicatedError(RuntimeError):
-    """A queued or running run already has the workflow's dedup key."""
+    """An active run already has the workflow's dedup key."""
 
     def __init__(self, run_id: str) -> None:
         self.run_id = run_id
@@ -112,10 +138,12 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
         await cursor.execute(
             """
             INSERT INTO workflow_runs (
-                run_id, workflow_id, status, workflow_input, definition, result,
+                run_id, workflow_id, status, workflow_input, definition,
+                schedule, tick, next_tick_at, exit_reason, max_attempts, result,
                 error, dedup_key, session_id, app_id, policy_id, policy,
                 created_at, started_at, finished_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                      %s, %s, %s, %s, %s)
             ON CONFLICT DO NOTHING
             RETURNING run_id
             """,
@@ -125,6 +153,11 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
                 run.status,
                 _json(run.workflow_input or {}),
                 _json(run.definition or {}),
+                _json(run.schedule),
+                run.tick,
+                run.next_tick_at,
+                run.exit_reason,
+                run.max_attempts,
                 _json(run.result),
                 run.error,
                 run.dedup_key,
@@ -143,7 +176,7 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
             """
             SELECT run_id FROM workflow_runs
             WHERE workflow_id = %s AND dedup_key = %s
-              AND status IN ('queued', 'running')
+              AND status IN ('queued', 'running', 'waiting')
             """,
             (run.workflow_id, run.dedup_key),
         )
@@ -152,16 +185,19 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
             raise RunDeduplicatedError(str(row["run_id"]))
 
 
-async def mark_run_started(conn: Any, run_id: str, started_at: float) -> None:
+async def mark_run_started(conn: Any, run_id: str, started_at: float) -> bool:
+    """Mark an active run running; False when it already ended (say, cancelled)."""
     async with conn.cursor() as cursor:
         await cursor.execute(
             """
             UPDATE workflow_runs
-            SET status = %s, started_at = COALESCE(started_at, %s)
-            WHERE run_id = %s
+            SET status = %s, started_at = COALESCE(started_at, %s), next_tick_at = NULL
+            WHERE run_id = %s AND status IN ('queued', 'running', 'waiting')
+            RETURNING run_id
             """,
             (RUN_RUNNING, started_at, run_id),
         )
+        return await cursor.fetchone() is not None
 
 
 async def finish_run(
@@ -172,17 +208,43 @@ async def finish_run(
     result: dict[str, Any] | None,
     error: str | None,
     finished_at: float,
-) -> None:
+) -> bool:
+    """End the run with a terminal status; False when it had already ended."""
     async with conn.cursor() as cursor:
         await cursor.execute(
             """
             UPDATE workflow_runs
-            SET status = %s, result = %s, error = %s, finished_at = %s,
+            SET status = %s, exit_reason = %s, result = COALESCE(%s, result),
+                error = %s, finished_at = %s, next_tick_at = NULL,
                 finished_seq = nextval('workflow_run_finished_seq')
-            WHERE run_id = %s
+            WHERE run_id = %s AND status IN ('queued', 'running', 'waiting')
+            RETURNING run_id
             """,
-            (status, _json(result), error, finished_at, run_id),
+            (status, EXIT_REASONS[status], _json(result), error, finished_at, run_id),
         )
+        return await cursor.fetchone() is not None
+
+
+async def mark_run_waiting(
+    conn: Any,
+    run_id: str,
+    *,
+    tick: int,
+    next_tick_at: float,
+    result: dict[str, Any],
+) -> bool:
+    """Park a running run until ``next_tick_at``; False when it already ended."""
+    async with conn.cursor() as cursor:
+        await cursor.execute(
+            """
+            UPDATE workflow_runs
+            SET status = %s, tick = %s, next_tick_at = %s, result = %s
+            WHERE run_id = %s AND status = %s
+            RETURNING run_id
+            """,
+            (RUN_WAITING, tick, next_tick_at, _json(result), run_id, RUN_RUNNING),
+        )
+        return await cursor.fetchone() is not None
 
 
 async def upsert_step(conn: Any, step: WorkflowStepRecord) -> None:
@@ -190,11 +252,11 @@ async def upsert_step(conn: Any, step: WorkflowStepRecord) -> None:
         await cursor.execute(
             """
             INSERT INTO workflow_steps (
-                run_id, workflow_id, step_id, ordinal, kind, status,
+                run_id, tick, workflow_id, step_id, ordinal, kind, status,
                 input_snapshot, output_snapshot, error, attempt,
                 agent_request_id, started_at, finished_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (run_id, step_id) DO UPDATE SET
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (run_id, tick, step_id) DO UPDATE SET
                 status = EXCLUDED.status,
                 input_snapshot = EXCLUDED.input_snapshot,
                 output_snapshot = EXCLUDED.output_snapshot,
@@ -210,6 +272,7 @@ async def upsert_step(conn: Any, step: WorkflowStepRecord) -> None:
             """,
             (
                 step.run_id,
+                step.tick,
                 step.workflow_id,
                 step.step_id,
                 step.ordinal,
@@ -234,12 +297,13 @@ async def append_step_event(
     step_id: str,
     event_type: str,
     at: float,
+    tick: int = 0,
     attempt: int = 1,
     payload: dict[str, Any] | None = None,
 ) -> int:
     """Append one step lifecycle event, assigning the next per-step seq.
 
-    Idempotent on ``(run_id, step_id, attempt, event_type)``: a rerun of the
+    Idempotent on ``(run_id, tick, step_id, attempt, event_type)``: a rerun of the
     step after a crash re-appends the same transition and ON CONFLICT DO NOTHING makes it a
     no-op. Returns the seq of the (existing or newly inserted) event. Must run
     inside a transaction; the advisory lock serializes concurrent appends for the
@@ -248,33 +312,37 @@ async def append_step_event(
     async with conn.cursor() as cursor:
         await cursor.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-            (f"{run_id}:{step_id}",),
+            (f"{run_id}:{tick}:{step_id}",),
         )
         await cursor.execute(
             """
             SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
             FROM workflow_step_events
-            WHERE run_id = %s AND step_id = %s
+            WHERE run_id = %s AND tick = %s AND step_id = %s
             """,
-            (run_id, step_id),
+            (run_id, tick, step_id),
         )
         row = await cursor.fetchone()
         seq = int(row["next_seq"]) if row is not None else 1
         await cursor.execute(
             """
             INSERT INTO workflow_step_events (
-                run_id, workflow_id, step_id, attempt, event_type, seq, at, payload
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (run_id, step_id, attempt, event_type) DO NOTHING
+                run_id, tick, workflow_id, step_id, attempt, event_type, seq, at, payload
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (run_id, tick, step_id, attempt, event_type) DO NOTHING
             """,
-            (run_id, workflow_id, step_id, attempt, event_type, seq, at, _json(payload or {})),
+            (
+                run_id, tick, workflow_id, step_id, attempt, event_type, seq, at,
+                _json(payload or {}),
+            ),
         )
         await cursor.execute(
             """
             SELECT seq FROM workflow_step_events
-            WHERE run_id = %s AND step_id = %s AND attempt = %s AND event_type = %s
+            WHERE run_id = %s AND tick = %s AND step_id = %s AND attempt = %s
+              AND event_type = %s
             """,
-            (run_id, step_id, attempt, event_type),
+            (run_id, tick, step_id, attempt, event_type),
         )
         existing = await cursor.fetchone()
         return int(existing["seq"]) if existing is not None else seq
@@ -290,6 +358,11 @@ def _run_from_row(row: dict[str, Any]) -> WorkflowRunRecord:
         status=row["status"],
         workflow_input=row.get("workflow_input") or {},
         definition=row.get("definition") or {},
+        schedule=row.get("schedule"),
+        tick=int(row.get("tick") or 0),
+        next_tick_at=_opt_float(row.get("next_tick_at")),
+        exit_reason=row.get("exit_reason"),
+        max_attempts=int(row.get("max_attempts") or 1),
         result=row.get("result"),
         error=row.get("error"),
         dedup_key=row.get("dedup_key"),
@@ -311,6 +384,7 @@ def _step_from_row(row: dict[str, Any]) -> WorkflowStepRecord:
         ordinal=int(row["ordinal"]),
         kind=row["kind"],
         status=row["status"],
+        tick=int(row.get("tick") or 0),
         input_snapshot=row.get("input_snapshot"),
         output_snapshot=row.get("output_snapshot"),
         error=row.get("error"),
@@ -331,6 +405,7 @@ def _event_from_row(row: dict[str, Any]) -> WorkflowStepEventRecord:
         seq=int(row["seq"]),
         at=float(row["at"]),
         payload=row.get("payload") or {},
+        tick=int(row.get("tick") or 0),
     )
 
 
@@ -391,11 +466,30 @@ class WorkflowStore:
             async with conn.transaction():
                 await insert_run(conn, run)
 
-    async def mark_run_started(self, run_id: str, started_at: float) -> None:
+    async def mark_run_started(self, run_id: str, started_at: float) -> bool:
         await self.open()
         async with self._pool.connection() as conn:
             async with conn.transaction():
-                await mark_run_started(conn, run_id, started_at)
+                started = await mark_run_started(conn, run_id, started_at)
+        self._wake_run(run_id)
+        return started
+
+    async def mark_run_waiting(
+        self,
+        run_id: str,
+        *,
+        tick: int,
+        next_tick_at: float,
+        result: dict[str, Any],
+    ) -> bool:
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                parked = await mark_run_waiting(
+                    conn, run_id, tick=tick, next_tick_at=next_tick_at, result=result
+                )
+        self._wake_run(run_id)
+        return parked
 
     async def finish_run(
         self,
@@ -405,11 +499,11 @@ class WorkflowStore:
         result: dict[str, Any] | None = None,
         error: str | None = None,
         finished_at: float,
-    ) -> None:
+    ) -> bool:
         await self.open()
         async with self._pool.connection() as conn:
             async with conn.transaction():
-                await finish_run(
+                finished = await finish_run(
                     conn,
                     run_id,
                     status=status,
@@ -418,6 +512,7 @@ class WorkflowStore:
                     finished_at=finished_at,
                 )
         self._wake_run(run_id)
+        return finished
 
     async def upsert_step(self, step: WorkflowStepRecord) -> None:
         await self.open()
@@ -433,6 +528,7 @@ class WorkflowStore:
         step_id: str,
         event_type: str,
         at: float,
+        tick: int = 0,
         attempt: int = 1,
         payload: dict[str, Any] | None = None,
     ) -> int:
@@ -446,6 +542,7 @@ class WorkflowStore:
                     step_id=step_id,
                     event_type=event_type,
                     at=at,
+                    tick=tick,
                     attempt=attempt,
                     payload=payload,
                 )
@@ -467,6 +564,38 @@ class WorkflowStore:
                 )
                 rows = await cursor.fetchall()
         return [_run_from_row(row) for row in rows]
+
+    async def list_due_runs(self, run_id_prefix: str, now: float) -> list[WorkflowRunRecord]:
+        """Waiting runs whose next tick is due, under ``run_id_prefix``, soonest first."""
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cursor:
+                await cursor.execute(
+                    """
+                    SELECT * FROM workflow_runs
+                    WHERE status = 'waiting' AND next_tick_at <= %s
+                      AND starts_with(run_id, %s)
+                    ORDER BY next_tick_at, run_id
+                    """,
+                    (now, run_id_prefix),
+                )
+                rows = await cursor.fetchall()
+        return [_run_from_row(row) for row in rows]
+
+    async def next_tick_due_at(self, run_id_prefix: str) -> float | None:
+        """When the soonest waiting run under ``run_id_prefix`` is due, if any."""
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cursor:
+                await cursor.execute(
+                    """
+                    SELECT MIN(next_tick_at) AS due FROM workflow_runs
+                    WHERE status = 'waiting' AND starts_with(run_id, %s)
+                    """,
+                    (run_id_prefix,),
+                )
+                row = await cursor.fetchone()
+        return _opt_float(row["due"]) if row is not None else None
 
     async def count_recovery(self, run_id: str) -> int:
         """Count one more recovery of the run and return the total."""
@@ -491,7 +620,7 @@ class WorkflowStore:
                 await cursor.execute(
                     """
                     UPDATE workflow_runs
-                    SET status = %s, result = NULL, error = NULL, finished_at = NULL
+                    SET status = %s, error = NULL, finished_at = NULL, exit_reason = NULL
                     WHERE run_id = %s
                     """,
                     (RUN_QUEUED, run_id),
@@ -603,14 +732,23 @@ class WorkflowStore:
                 row = await cursor.fetchone()
         return int(row["seq"])
 
-    async def get_run_steps(self, run_id: str) -> list[WorkflowStepRecord]:
+    async def get_run_steps(
+        self, run_id: str, *, tick: int | None = None
+    ) -> list[WorkflowStepRecord]:
+        """The run's steps, every tick's or one tick's, in tick and step order."""
         await self.open()
+        clauses, params = ["run_id = %s"], [run_id]
+        if tick is not None:
+            clauses.append("tick = %s")
+            params.append(tick)
+        query = (
+            "SELECT * FROM workflow_steps WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY tick, ordinal"
+        )
         async with self._pool.connection() as conn:
             async with conn.cursor() as cursor:
-                await cursor.execute(
-                    "SELECT * FROM workflow_steps WHERE run_id = %s ORDER BY ordinal",
-                    (run_id,),
-                )
+                await cursor.execute(query, tuple(params))
                 rows = await cursor.fetchall()
         return [_step_from_row(row) for row in rows]
 
@@ -632,7 +770,7 @@ class WorkflowStore:
         query = (
             "SELECT * FROM workflow_step_events WHERE "
             + " AND ".join(clauses)
-            + " ORDER BY at, step_id, seq"
+            + " ORDER BY at, tick, step_id, seq"
         )
         async with self._pool.connection() as conn:
             async with conn.cursor() as cursor:
@@ -642,11 +780,19 @@ class WorkflowStore:
 
 
 __all__ = [
+    "EXIT_CANCELLED",
+    "EXIT_DONE",
+    "EXIT_EXPIRED",
+    "EXIT_FAILED",
+    "EXIT_REASONS",
+    "RUN_ACTIVE",
     "RUN_QUEUED",
     "RUN_RUNNING",
+    "RUN_WAITING",
     "RUN_COMPLETED",
     "RUN_FAILED",
     "RUN_CANCELLED",
+    "RUN_EXPIRED",
     "RUN_TERMINAL",
     "STEP_PENDING",
     "STEP_RUNNING",
@@ -662,6 +808,7 @@ __all__ = [
     "WorkflowStore",
     "insert_run",
     "mark_run_started",
+    "mark_run_waiting",
     "finish_run",
     "upsert_step",
     "append_step_event",

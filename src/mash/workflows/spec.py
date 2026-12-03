@@ -17,7 +17,8 @@ class StepContext:
 
     Every field is stable across retries of the same logical step, so a step
     with external effects can build its own idempotency key (e.g.
-    ``f"{ctx.run_id}:{ctx.step_id}"``). The framework never invents one.
+    ``f"{ctx.run_id}:{ctx.tick}:{ctx.step_id}"``). ``tick`` is the run's tick,
+    from 0; a run with no schedule has only tick 0. The framework never invents one.
     ``app_id`` is the app the run acts for and ``policy_id`` the policy it
     runs under, with ``policy`` the snapshot the run took at start; a step
     that submits agent requests submits them for this app under this policy.
@@ -27,6 +28,7 @@ class StepContext:
     run_id: str
     step_id: str
     workflow_input: dict[str, Any]
+    tick: int = 0
     attempt: int = 1
     app_id: str | None = None
     policy_id: str | None = None
