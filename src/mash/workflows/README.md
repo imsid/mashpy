@@ -208,11 +208,14 @@ the run ends, for any reason, the runner posts an event there through
 - `event_id` `run:<run_id>:exit`, so posting it again is a no-op;
 - `source` `workflow` (clients can post only `user`);
 - `message`: one line with the workflow, the exit reason and the last output;
-- `metadata`: `run_id`, `workflow_id`, `exit_reason`, `output`;
+- `metadata`: the run as it ended: `run_id`, `workflow_id`, `status`,
+  `exit_reason`, `error`, `input`, `schedule`, `tick`, `output` (in full);
 - the run's `app_id` and `policy_id`.
 
-The event queues behind whatever runs in the session and routes like any
-other; the board entry it produces is labelled `workflow exit`. Agent steps
+The event queues behind whatever runs in the session. The companion doesn't
+classify it: it writes the user a report on the run from the board and the
+event's metadata, and puts the exit line and the report on the board as one
+entry, labelled `workflow exit`. Agent steps
 never run in the origin session: they share `run_session_id(run_id)`, so ticks
 never write to the conversation's board.
 

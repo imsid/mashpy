@@ -22,8 +22,10 @@
   composes a workflow from the host's agents and code steps and starts it,
   lists the conversation's runs (`runs`, no model call), answers `about` from
   the host's descriptions or asks the user to pick an agent. A run reports
-  back to the conversation with an exit event when it ends, which routes like
-  any other message. The flow itself is `mash.runtime.engine.route`.
+  back to the conversation with an exit event when it ends. The companion
+  doesn't route that event: it writes the user a report on the run with one
+  call (`REPORT_PROMPT`) and puts it on the board. The flow itself is
+  `mash.runtime.engine.route`.
   Its `AgentConfig.compaction_token_threshold` (100k) is the board's: it
   writes a conversation's board summary with its own model once the last
   entry's `board_tokens` reaches it. `COMPANION_AGENT_<PROVIDER>_MODEL` sets

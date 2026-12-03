@@ -25,10 +25,15 @@ The companion runs no agent loop. For each message its request:
    - ``about``: ends with the host's agent and workflow descriptions
    - ``unclear``: asks the user to pick an agent, then routes to it
 
+A request for a run's exit event (``source`` ``workflow``) is not classified:
+the companion writes a report on the run with one structured output call
+(``chat.end`` 0) from the board and the run as the event left it, writes a
+board entry with the exit line and the report, and ends with the report.
+
 Each step records its output as events with dedupe keys and each question's
 id is derived from its place in the request, so a recovered request reads its
 choice, its answers and its workflow run back instead of repeating them. The
-companion writes a board entry only for a run it starts.
+companion writes a board entry only for a run it starts or reports on.
 """
 
 from __future__ import annotations
@@ -41,14 +46,14 @@ from typing import TYPE_CHECKING, Any
 from ...core.llm.types import LLMContentBlock, LLMMessage, LLMRequest
 from ...logging import bound_trace_id
 from ...memory.board import entry_tokens, render_board
-from ...memory.store import WORKFLOW_RESULT
+from ...memory.store import WORKFLOW_REPORT, WORKFLOW_RESULT
 from ...otel import semconv
 from ...runtime.client import WorkflowDefinitionRefusedError, WorkflowInputError
 from ...tools.ask_user import ASK_USER_DEFAULT_TIMEOUT_SECONDS
 from ..errors import retry_transient
 from ..events import RuntimeEvent, RuntimeEventType
 from ..events.types import EndStatus
-from ..requests import app_id_from_request_metadata, append_runtime_event
+from ..requests import SOURCE_WORKFLOW, app_id_from_request_metadata, append_runtime_event
 from .steps import complete_request, start_request_trace
 
 if TYPE_CHECKING:
@@ -250,6 +255,10 @@ class Router:
         self.events = await self.runtime.runtime_store.list_request_events(run.request_id)
         entries = await self._load_board()
         board = render_board(entries)
+        # A run's exit event is not a request to route: the companion reports on it.
+        if self.metadata.get("source") == SOURCE_WORKFLOW:
+            await self._report(board)
+            return
         agents = self._agents()
         workflows = self._workflows()
         choices = route_choices(self.agent_ids, self.workflow_ids)
@@ -505,7 +514,6 @@ class Router:
         definition: dict[str, Any] | None = None,
     ) -> None:
         """Write the started run's board entry and end with ``text``."""
-        run = self.run
         metadata: dict[str, Any] = {
             "type": WORKFLOW_RESULT,
             "workflow_id": workflow_id,
@@ -516,6 +524,75 @@ class Router:
         }
         if definition is not None:
             metadata["definition"] = definition
+        await self._write_entry(text, metadata)
+        await self._complete(
+            text,
+            {
+                "workflow_run": {
+                    "workflow_id": workflow_id,
+                    "run_id": started.get("run_id"),
+                    "status": started.get("status"),
+                }
+            },
+        )
+
+    async def _report(self, board: str) -> None:
+        """Report on the run whose exit event this request answers, and end.
+
+        One structured call writes the report from the board and the run as
+        its exit event left it; the board entry holds the exit line and the
+        report, so the next turn can follow up on it.
+        """
+        from mash.agents.companion.classifier import (
+            REPORT_PROMPT,
+            _workflow_name,
+            report_input,
+            report_schema,
+        )
+
+        exit_event = dict(self.metadata.get("metadata") or {})
+        workflow_id = str(exit_event.get("workflow_id") or "")
+        workflow = self.access.get_workflow(workflow_id) if workflow_id else None
+        # A composed workflow is on no registry; its id is its name.
+        name = _workflow_name(workflow)[0] if workflow is not None else workflow_id
+        output = await self._structured_call(
+            loop_index=0,
+            system=REPORT_PROMPT,
+            text=report_input(name=name, exit_event=exit_event, board=board),
+            schema=report_schema(),
+            key="report",
+        )
+        self.events = await self.runtime.runtime_store.list_request_events(self.run.request_id)
+        text = str(output.get("report") or "").strip()
+        if not text:
+            raise RuntimeError("the companion's report call returned no report")
+        await self._write_entry(
+            text,
+            {
+                "type": WORKFLOW_REPORT,
+                "workflow_id": workflow_id,
+                "run_id": exit_event.get("run_id"),
+                "exit_reason": exit_event.get("exit_reason"),
+            },
+        )
+        await self._complete(
+            text,
+            {
+                "workflow_report": {
+                    "workflow_id": workflow_id,
+                    "run_id": exit_event.get("run_id"),
+                    "exit_reason": exit_event.get("exit_reason"),
+                }
+            },
+        )
+
+    async def _write_entry(self, text: str, metadata: dict[str, Any]) -> None:
+        """Write the companion's board entry for this request: its message and ``text``.
+
+        Saved again on a recovered request, it inserts nothing.
+        """
+        run = self.run
+        metadata = dict(metadata)
         if self.metadata.get("source"):
             metadata["source"] = self.metadata["source"]
         await self.runtime.store.append_entry(
@@ -534,16 +611,6 @@ class Router:
             ),
             metadata=metadata,
             app_id=app_id_from_request_metadata(self.metadata),
-        )
-        await self._complete(
-            text,
-            {
-                "workflow_run": {
-                    "workflow_id": workflow_id,
-                    "run_id": started.get("run_id"),
-                    "status": started.get("status"),
-                }
-            },
         )
 
     async def _runs(self) -> None:

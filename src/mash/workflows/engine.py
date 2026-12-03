@@ -709,10 +709,16 @@ class WorkflowRunner:
                     app_id=run.app_id,
                     policy_id=run.policy_id,
                     message=exit_message(run),
+                    # The run as it ended: what the companion reports from.
                     metadata={
                         "run_id": run.run_id,
                         "workflow_id": run.workflow_id,
+                        "status": run.status,
                         "exit_reason": run.exit_reason,
+                        "error": run.error,
+                        "input": run.workflow_input,
+                        "schedule": run.schedule,
+                        "tick": run.tick,
                         "output": run.result,
                     },
                     source=SOURCE_WORKFLOW,

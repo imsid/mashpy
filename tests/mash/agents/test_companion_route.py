@@ -21,6 +21,7 @@ from mash.agents.companion.spec import _UnconfiguredLLM
 from mash.agents.companion.classifier import (
     CLASSIFIER_PROMPT,
     COMPOSE_PROMPT,
+    REPORT_PROMPT,
     WORKFLOW_INPUT_PROMPT,
 )
 from mash.runtime import HostBuilder
@@ -264,16 +265,13 @@ class AnswersTests(RouteTestCase):
         self.assertEqual(entry["metadata"]["route"], {"choice": "pilot", "picked_by": "user"})
 
 
-def _exits_to_builder(route: str):
-    """Route a workflow's exit event to builder, and every other message to ``route``."""
-    return lambda message: "builder" if message.startswith("Workflow '") else route
-
-
 class WorkflowRouteTests(RouteTestCase):
     async def test_a_workflow_route_starts_the_run_and_its_exit_comes_back(self) -> None:
         await self._host(
             RoutingLLMProvider(
-                _exits_to_builder("import"), workflow_input={"csv_path": None, "dry_run": True}
+                "import",
+                workflow_input={"csv_path": None, "dry_run": True},
+                report="Imported 12 rows from /data/cc.csv.",
             ),
             workflows=True,
         )
@@ -299,13 +297,49 @@ class WorkflowRouteTests(RouteTestCase):
         self.assertEqual((run.origin_session_id, run.app_id, run.policy_id), ("s-1", "app-1", "p-1"))
         exit_event = await self._exit_event(run_id)
         self.assertEqual(exit_event.source, "workflow")
+        # The companion reports on the exit, with no classifier call.
+        self.assertEqual(exit_event.response["text"], "Imported 12 rows from /data/cc.csv.")
+        [report_call] = [r for r in self.provider.requests if r.system == REPORT_PROMPT]
+        report_text = report_call.messages[0].content[0].data["text"]
+        self.assertIn(f"Started Import (import) as run {run_id}.", report_text)
+        self.assertIn('Input: {"csv_path": "/data/cc.csv", "dry_run": true}', report_text)
+        self.assertIn("Exit reason: done", report_text)
+        self.assertIn('"rows": 12', report_text)
+        self.assertEqual(
+            [r.system for r in self.provider.requests].count(CLASSIFIER_PROMPT), 1
+        )
         entries = await self.memory.read_entries("s-1")
-        self.assertEqual([e["agent_id"] for e in entries], [COMPANION_AGENT_ID, "builder"])
-        started, exited = entries
+        self.assertEqual([e["agent_id"] for e in entries], [COMPANION_AGENT_ID, COMPANION_AGENT_ID])
+        started, reported = entries
         self.assertEqual(started["agent_response"], text)
         self.assertEqual(started["metadata"]["type"], "workflow_result")
-        self.assertEqual(exited["metadata"]["source"], "workflow")
-        self.assertIn('"rows": 12', exited["user_message"])
+        self.assertEqual(reported["metadata"]["type"], "workflow_report")
+        self.assertEqual(reported["metadata"]["source"], "workflow")
+        self.assertEqual(reported["metadata"]["run_id"], run_id)
+        self.assertIn('"rows": 12', reported["user_message"])
+        self.assertEqual(reported["agent_response"], "Imported 12 rows from /data/cc.csv.")
+
+    async def test_a_run_started_outside_the_companion_is_reported_from_its_exit(self) -> None:
+        # A run the CLI started names this session but left no start entry.
+        await self._host(RoutingLLMProvider("builder", report="It loaded 12 rows."), workflows=True)
+        started = await self.host.get_workflow_service().start_run(
+            "import",
+            workflow_input={"csv_path": "/x.csv"},
+            origin_session_id="s-1",
+            app_id="app-1",
+            policy_id="p-1",
+        )
+
+        exit_event = await self._exit_event(started.run_id)
+
+        self.assertEqual(exit_event.response["text"], "It loaded 12 rows.")
+        [report_call] = [r for r in self.provider.requests if r.system == REPORT_PROMPT]
+        report_text = report_call.messages[0].content[0].data["text"]
+        self.assertIn("(no entries yet)", report_text)
+        self.assertIn("Workflow: Import (import)", report_text)
+        self.assertNotIn(CLASSIFIER_PROMPT, [r.system for r in self.provider.requests])
+        [entry] = await self.memory.read_entries("s-1")
+        self.assertEqual(entry["metadata"]["type"], "workflow_report")
 
     async def test_a_refused_input_is_the_answer_and_nothing_starts(self) -> None:
         await self._host(
@@ -350,7 +384,7 @@ _COMPOSED = {
 class ComposeRouteTests(RouteTestCase):
     async def test_compose_writes_a_workflow_asks_for_input_and_starts_it(self) -> None:
         await self._host(
-            RoutingLLMProvider(_exits_to_builder("compose"), compose=[_COMPOSED]),
+            RoutingLLMProvider("compose", compose=[_COMPOSED]),
             workflows=True,
         )
         request_id = await self._submit("load my statement every so often")
@@ -405,7 +439,7 @@ class RunsRouteTests(RouteTestCase):
 
         self.assertIn(f"- import ({started.run_id}):", data["response"]["text"])
         # One call for the message, the classifier's; the run's own exit event
-        # makes the others.
+        # makes the report call.
         asked = [r for r in self.provider.requests if self.provider.message_of(r) == "how are my runs?"]
         self.assertEqual(len(asked), 1)
 

@@ -479,12 +479,64 @@ def _coerce(kind: Any, answer: str) -> Any:
     return text
 
 
+# --- run reports --------------------------------------------------------------
+
+REPORT_PROMPT = """A workflow run this conversation started has ended. Tell the user what it
+found. You get the conversation's board, where the run's start and the user's
+request usually are, and the run as it ended: its workflow, input, schedule,
+exit reason, error and last output.
+
+Write the report to the user, in a few sentences: the result that answers
+what they asked for. When the run failed, expired or was cancelled, say so
+and why, and what it found before it ended, if anything. Use only what the
+run and the board say; don't guess beyond them.
+"""
+
+# The most characters of the run's output a report call reads.
+REPORT_OUTPUT_CHARS = 8000
+
+
+def report_schema() -> dict[str, Any]:
+    """The report call's schema: the text the user reads."""
+    return {
+        "type": "object",
+        "properties": {"report": {"type": "string"}},
+        "required": ["report"],
+        "additionalProperties": False,
+    }
+
+
+def report_input(*, name: str, exit_event: dict[str, Any], board: str) -> str:
+    """The report call's input: the board and the run as its exit event left it."""
+    output = json.dumps(exit_event.get("output") or {}, ensure_ascii=False, sort_keys=True)
+    if len(output) > REPORT_OUTPUT_CHARS:
+        output = output[: REPORT_OUTPUT_CHARS - 1] + "…"
+    schedule = exit_event.get("schedule")
+    lines = [
+        f"Workflow: {name} ({exit_event.get('workflow_id')})",
+        f"Run: {exit_event.get('run_id')}",
+        f"Input: {json.dumps(exit_event.get('input') or {}, ensure_ascii=False, sort_keys=True)}",
+        (
+            f"Schedule: every {_duration(schedule.get('every'))} until "
+            f"{_when(schedule.get('expires_at'))}"
+            if isinstance(schedule, dict)
+            else "Schedule: one tick"
+        ),
+        f"Exit reason: {exit_event.get('exit_reason') or exit_event.get('status')}",
+    ]
+    if exit_event.get("error"):
+        lines.append(f"Error: {exit_event['error']}")
+    lines.append(f"Last output: {output}")
+    return "\n".join(["BOARD", board or "(no entries yet)", "", "RUN", *lines])
+
+
 __all__ = [
     "ABOUT",
     "CLASSIFIER_PROMPT",
     "COMPOSE",
     "COMPOSE_PROMPT",
     "ComposeError",
+    "REPORT_PROMPT",
     "RUNS",
     "UNCLEAR",
     "code_step_refs",
@@ -493,6 +545,8 @@ __all__ = [
     "compose_schema",
     "composed_plan",
     "refused_reply",
+    "report_input",
+    "report_schema",
     "runs_text",
     "schema_missing_fields",
     "started_reply",

@@ -123,6 +123,7 @@ class RoutingLLMProvider(LLMProvider):
     ``route`` is the classifier's answer, or a function of the user's message
     that returns it. ``workflow_input`` is the input call's answer.
     ``compose`` is the compose call's answers, one per call, the last repeated.
+    ``report`` is the report call's text, for a run's exit event.
     """
 
     def __init__(
@@ -131,9 +132,11 @@ class RoutingLLMProvider(LLMProvider):
         *,
         workflow_input: dict[str, Any] | None = None,
         compose: list[dict[str, Any]] | None = None,
+        report: str = "The run finished.",
         delay_seconds: float = 0.0,
     ) -> None:
         self._route = route
+        self._report = report
         self._workflow_input = dict(workflow_input or {})
         self._compose = list(compose or [])
         self._delay_seconds = delay_seconds
@@ -159,6 +162,8 @@ class RoutingLLMProvider(LLMProvider):
         if "route" in (schema.get("properties") or {}):
             route = self._route(self.message_of(request)) if callable(self._route) else self._route
             text = json.dumps({"route": route})
+        elif "report" in (schema.get("properties") or {}):
+            text = json.dumps({"report": self._report})
         elif "steps" in (schema.get("properties") or {}):
             text = json.dumps(self._compose.pop(0) if len(self._compose) > 1 else self._compose[0])
         else:

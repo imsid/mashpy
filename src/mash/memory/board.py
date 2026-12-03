@@ -19,7 +19,7 @@ from ..core.llm import LLMProvider
 from ..core.llm.types import LLMContentBlock, LLMMessage, LLMRequest
 from ..logging import bound_session_id, bound_trace_id
 from .failed_turns import format_failed_request, is_failed_turn
-from .store import BOARD_SUMMARY, WORKFLOW_RESULT, MemoryStore
+from .store import BOARD_SUMMARY, WORKFLOW_REPORT, WORKFLOW_RESULT, MemoryStore
 
 BOARD_COMPACTION_PROMPT = """You summarize a conversation board for the agents that read it next.
 Each entry is numbered and names the agent that wrote it.
@@ -109,11 +109,11 @@ def render_board(entries: List[Dict[str, Any]]) -> str:
 
 
 def entry_kind(entry: Dict[str, Any]) -> str:
-    """``summary``, ``workflow``, ``failed`` or ``turn``."""
+    """``summary``, ``workflow`` (a run started or reported on), ``failed`` or ``turn``."""
     kind = (entry.get("metadata") or {}).get("type")
     if kind == BOARD_SUMMARY:
         return "summary"
-    if kind == WORKFLOW_RESULT:
+    if kind in (WORKFLOW_RESULT, WORKFLOW_REPORT):
         return "workflow"
     if is_failed_turn(entry):
         return "failed"
