@@ -20,11 +20,13 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
+# Build and deploy are separate jobs. In one job, deploy-pages could look for
+# the artifact before the upload was listed and find none; re-running that job
+# then uploaded a second artifact, and deploy-pages refuses two. Here deploy
+# starts once the upload is done, and a re-run of the failed deploy job reuses
+# the one artifact.
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -37,5 +39,13 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
+
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v5
