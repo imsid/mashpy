@@ -1369,6 +1369,9 @@ def test_workflow_runs_endpoint_lists_every_workflows_runs_with_their_definition
             assert payload["runs"][0]["tick"] == 2
             waiting = client.get("/api/v1/workflow-runs", params={"status": "waiting"})
             assert [run["run_id"] for run in waiting.json()["data"]["runs"]] == [composed_id]
+            store._runs[registered_id].origin_session_id = "s-9"
+            mine = client.get("/api/v1/workflow-runs", params={"origin_session_id": "s-9"})
+            assert [run["run_id"] for run in mine.json()["data"]["runs"]] == [registered_id]
 
             detail = client.get(f"/api/v1/workflow/composed-watch/runs/{composed_id}")
             assert detail.status_code == 200

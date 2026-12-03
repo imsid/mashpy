@@ -573,6 +573,16 @@ class MashHostClientRouteTests(unittest.TestCase):
             },
         )
 
+    def test_list_session_runs_filters_by_origin_session(self) -> None:
+        client, session = self._client()
+
+        client.list_session_runs("s-1")
+
+        url = str(session.calls[-1]["url"])
+        self.assertIn("/api/v1/workflow-runs?", url)
+        self.assertIn("origin_session_id=s-1", url)
+        self.assertIn("limit=20", url)
+
     def test_cancel_workflow_run_posts_the_cancel_route(self) -> None:
         client, session = self._client()
 

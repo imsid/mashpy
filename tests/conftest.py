@@ -1237,10 +1237,12 @@ class _TestWorkflowStore:
                 )
         return latest
 
-    async def list_runs(self, workflow_id: str | None, *, status=None, start_time=None, end_time=None, limit=50, offset=0, sort_desc=True):
+    async def list_runs(self, workflow_id: str | None, *, status=None, start_time=None, end_time=None, limit=50, offset=0, sort_desc=True, origin_session_id=None):
         del start_time, end_time
         runs = [
-            r for r in self._runs.values() if workflow_id is None or r.workflow_id == workflow_id
+            r for r in self._runs.values()
+            if (workflow_id is None or r.workflow_id == workflow_id)
+            and (origin_session_id is None or r.origin_session_id == origin_session_id)
         ]
         if status is not None:
             runs = [r for r in runs if r.status == status]

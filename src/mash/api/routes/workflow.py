@@ -128,6 +128,7 @@ def build_workflow_router() -> APIRouter:
         limit: Optional[int],
         offset: Optional[int],
         sort_desc: bool,
+        origin_session_id: Optional[str] = None,
     ) -> dict[str, Any]:
         workflow_service = get_workflow_service(request)
         resolved_limit = parse_limit(limit, default=50, max_value=200)
@@ -140,6 +141,7 @@ def build_workflow_router() -> APIRouter:
             limit=resolved_limit + 1,
             offset=resolved_offset,
             sort_desc=sort_desc,
+            origin_session_id=origin_session_id,
         )
         return {
             "runs": [_run_summary(run) for run in runs[:resolved_limit]],
@@ -157,8 +159,10 @@ def build_workflow_router() -> APIRouter:
         limit: Optional[int] = Query(default=50),
         offset: Optional[int] = Query(default=0),
         sort_desc: bool = Query(default=True),
+        origin_session_id: Optional[str] = Query(default=None),
     ) -> dict[str, Any]:
-        """Every workflow's runs, composed ones included, newest first."""
+        """Every workflow's runs, composed ones included, newest first;
+        ``origin_session_id`` keeps the runs that session started."""
         return success(
             await _list_runs(
                 request,
@@ -169,6 +173,7 @@ def build_workflow_router() -> APIRouter:
                 limit=limit,
                 offset=offset,
                 sort_desc=sort_desc,
+                origin_session_id=origin_session_id,
             )
         )
 

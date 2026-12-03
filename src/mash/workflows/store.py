@@ -671,14 +671,19 @@ class WorkflowStore:
         limit: int = 50,
         offset: int = 0,
         sort_desc: bool = True,
+        origin_session_id: str | None = None,
     ) -> list[WorkflowRunRecord]:
-        """Runs newest (or oldest) first; every workflow's when ``workflow_id`` is None."""
+        """Runs newest (or oldest) first; every workflow's when ``workflow_id`` is
+        None. ``origin_session_id`` keeps the runs that session started."""
         await self.open()
         clauses = ["TRUE"]
         params: list[Any] = []
         if workflow_id is not None:
             clauses.append("workflow_id = %s")
             params.append(workflow_id)
+        if origin_session_id is not None:
+            clauses.append("origin_session_id = %s")
+            params.append(origin_session_id)
         if status is not None:
             clauses.append("status = %s")
             params.append(status)

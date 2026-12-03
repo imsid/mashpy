@@ -20,6 +20,8 @@ class _FakeClient:
         self.workflow_cancels: list[dict[str, str]] = []
         self.cancel_status = "cancelled"
         self.workflow_run_extra: dict[str, Any] = {}
+        self.session_runs: list[dict[str, Any]] = []
+        self.session_events: list[dict[str, Any]] = []
         # The REPL runs the workflows its host lists.
         self.host_workflows: list[str] = ["changelog"]
         self.feedback: list[dict[str, Any]] = []
@@ -133,6 +135,12 @@ class _FakeClient:
             "run_id": "mw:host:changelog:abc",
             "status": "queued",
         }
+
+    def list_session_runs(self, session_id: str, *, limit: int = 20):
+        return list(self.session_runs)
+
+    def list_events(self, session_id: str, *, after_seq: int = 0, limit: int | None = None):
+        return [e for e in self.session_events if e["seq"] > after_seq]
 
     def cancel_workflow_run(self, workflow_id: str, run_id: str):
         self.workflow_cancels.append({"workflow_id": workflow_id, "run_id": run_id})
@@ -560,6 +568,71 @@ class DefaultCommandTests(unittest.TestCase):
         self.assertEqual(table.call_args_list[1].args[1], [["check", "agent", "completed", "2"]])
         muted.assert_called_once_with("Steps of tick 1")
 
+    def test_workflow_runs_lists_the_conversations_runs(self) -> None:
+        shell = self._build_shell()
+        _fake(shell).session_runs = [
+            {"run_id": "r-2", "workflow_id": "changelog", "status": "waiting", "tick": 1,
+             "next_tick_at": 1600.0, "schedule": {"every": 600.0, "expires_at": 8200.0}},
+            {"run_id": "r-1", "workflow_id": "composed-watch", "status": "completed",
+             "exit_reason": "done", "finished_at": 900.0},
+            {"run_id": "r-0", "workflow_id": "changelog", "status": "cancelled",
+             "exit_reason": "cancelled", "finished_at": 800.0},
+        ]
+        with patch.object(shell.context.renderer, "table") as table:
+            _run(shell, "/workflow runs")
+        rows = table.call_args.args[1]
+        self.assertEqual(rows[0][:4], ["r-2", "changelog", "waiting", "every 10m"])
+        self.assertTrue(rows[0][4].startswith("tick 1 at "))
+        self.assertEqual(rows[1][:4], ["r-1", "composed-watch", "completed (done)", "once"])
+        self.assertTrue(rows[1][4].startswith("ended "))
+        self.assertEqual(rows[2][2], "cancelled")
+
+    def test_workflow_runs_without_runs_says_so(self) -> None:
+        shell = self._build_shell()
+        with patch.object(shell.context.renderer, "warn") as warn:
+            _run(shell, "/workflow runs")
+        warn.assert_called_once_with("This conversation hasn't started any workflow runs.")
+
+    def test_workflow_runs_prints_each_new_report_once(self) -> None:
+        shell = self._build_shell()
+        exit_line = "Workflow 'changelog' run r-1 exited: done. Last output: {\"rows\": 12}"
+        _fake(shell).session_events = [
+            {"seq": 1, "source": "user", "status": "completed", "event_id": "e-1",
+             "message": "hi", "response": {"text": "hello"}},
+            {"seq": 2, "source": "workflow", "status": "completed", "event_id": "run:r-1:exit",
+             "message": exit_line, "response": {"text": "Imported 12 rows."}},
+            {"seq": 3, "source": "workflow", "status": "running", "event_id": "run:r-2:exit",
+             "message": "Workflow 'changelog' run r-2 exited: done. Last output: {}"},
+        ]
+        with patch.object(shell.context.renderer, "warn"), \
+                patch.object(shell.context.renderer, "muted") as muted, \
+                patch.object(shell.context.renderer, "markdown") as markdown:
+            _run(shell, "/workflow runs")
+        muted.assert_called_once_with("Workflow 'changelog' run r-1 exited: done.")
+        markdown.assert_called_once_with("Imported 12 rows.")
+        self.assertEqual(shell.reports_seen_seq, 2)
+
+        # The report being written shows once it closes; the first doesn't again.
+        _fake(shell).session_events[2].update(status="completed", response={"text": "Nothing new."})
+        with patch.object(shell.context.renderer, "warn"), \
+                patch.object(shell.context.renderer, "muted"), \
+                patch.object(shell.context.renderer, "markdown") as markdown:
+            _run(shell, "/workflow runs")
+        markdown.assert_called_once_with("Nothing new.")
+        self.assertEqual(shell.reports_seen_seq, 3)
+
+    def test_workflow_runs_says_when_a_report_failed(self) -> None:
+        shell = self._build_shell()
+        _fake(shell).session_events = [
+            {"seq": 1, "source": "workflow", "status": "failed", "event_id": "run:r-1:exit",
+             "message": "Workflow 'changelog' run r-1 exited: failed.", "response": None,
+             "error": {"message": "model unavailable"}},
+        ]
+        with patch.object(shell.context.renderer, "warn") as warn, \
+                patch.object(shell.context.renderer, "muted"):
+            _run(shell, "/workflow runs")
+        warn.assert_called_with("The companion couldn't write this report: model unavailable")
+
     def test_workflow_run_usage_error_is_local(self) -> None:
         shell = self._build_shell()
         with patch.object(shell.context.renderer, "error") as error:
@@ -574,7 +647,7 @@ class DefaultCommandTests(unittest.TestCase):
         shell = self._build_shell()
         with patch.object(shell.context.renderer, "error") as error:
             _run(shell, "/workflow nope")
-        error.assert_called_once_with("Usage: /workflow [list|run|status|resume|cancel] ...")
+        error.assert_called_once_with("Usage: /workflow [list|run|runs|status|resume|cancel] ...")
 
     def test_workflow_without_subcommand_lists_workflows(self) -> None:
         shell = self._build_shell()

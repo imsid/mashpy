@@ -818,6 +818,16 @@ class MashHostClient:
         runs = response.json()["data"].get("runs")
         return runs if isinstance(runs, list) else []
 
+    def list_session_runs(self, session_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        """The runs ``session_id`` started, every workflow's, newest first."""
+        response = self._request(
+            "GET",
+            "/api/v1/workflow-runs",
+            query={"origin_session_id": session_id, "limit": limit},
+        )
+        runs = response.json()["data"].get("runs")
+        return [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else []
+
     def get_workflow_run(self, workflow_id: str, run_id: str) -> dict[str, Any]:
         response = self._request(
             "GET",

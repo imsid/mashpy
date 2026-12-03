@@ -222,9 +222,11 @@ class WorkflowService:
         limit: int = 50,
         offset: int = 0,
         sort_desc: bool = True,
+        origin_session_id: str | None = None,
     ) -> list[WorkflowRun]:
         """Stored runs: one workflow's, or every workflow's when ``workflow_id``
-        is None. A composed workflow isn't registered, but its runs are listed."""
+        is None. A composed workflow isn't registered, but its runs are listed.
+        ``origin_session_id`` keeps the runs that session started."""
         resolved_workflow_id = None
         if workflow_id is not None:
             resolved_workflow_id = str(workflow_id).strip()
@@ -241,6 +243,7 @@ class WorkflowService:
             limit=max(1, int(limit)),
             offset=max(0, int(offset)),
             sort_desc=bool(sort_desc),
+            origin_session_id=_normalize_optional_text(origin_session_id),
         )
         return [_run_from_record(record) for record in records]
 

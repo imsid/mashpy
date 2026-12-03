@@ -120,6 +120,7 @@ ARGUMENT_MENUS: dict[str, tuple[MenuEntry, ...]] = {
         ("status", "A run's status: status <workflow_id> <run_id>"),
         ("resume", "Resume a failed run: resume <workflow_id> <run_id>"),
         ("cancel", "Cancel a run: cancel <workflow_id> <run_id>"),
+        ("runs", "This conversation's runs, and reports of runs that ended"),
     ),
     "memory": (
         ("add", "Pin a fact: add <text>"),
@@ -209,6 +210,9 @@ class Repl:
         self._queued_events: list[str] = []
         # The last message sent, for /retry.
         self._last_message = ""
+        # The seq of the last session event shown, replayed or as a run's
+        # report by /workflow runs; reports after it haven't been shown.
+        self.reports_seen_seq = 0
         # Interactions waiting for the user, oldest first.
         self._interactions: deque[Interaction] = deque()
         # The interaction being asked and the application asking it.
@@ -1008,6 +1012,7 @@ class Repl:
                 live.append(record)
                 continue
             view = await self._replay_event(record)
+            self.reports_seen_seq = max(self.reports_seen_seq, int(record.get("seq") or 0))
             if view.status == COMPLETED:
                 self.last_answer = answer_text(view)
             self._last_message = str(record.get("message") or "") or self._last_message
@@ -1044,6 +1049,7 @@ class Repl:
         self.foreground = None
         self.last_answer = ""
         self._last_message = ""
+        self.reports_seen_seq = 0
         self.queue.clear()
         self._queued_events.clear()
         self.renderer.clear(scrollback=True)

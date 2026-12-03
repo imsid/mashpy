@@ -578,12 +578,22 @@ Requests start only from a session's queue. These routes read them.
   - `offset` optional, default `0`
   - `sort_desc` optional, default `true`
 - Returns `workflow_id`, summary `runs`, and `limit`, `offset`, and `has_more`.
+  A summary has the run's id, workflow, dedup key, status, exit reason, tick,
+  next tick, schedule, origin session, times and error.
 - Does not include the run result; call the run detail endpoint for it.
+
+`GET /api/v1/workflow-runs`
+- Lists run summaries across every workflow, composed ones included, in the
+  same shape as the per-workflow list (without `workflow_id` at the top).
+- Query params: the per-workflow list's, and `origin_session_id` optional,
+  which keeps the runs that session started.
 
 `GET /api/v1/workflow/{workflow_id}/runs/{run_id}`
 - Returns one workflow run with immutable `workflow_input`, `origin_session_id`, `app_id`, `policy_id`,
   `schedule`, `tick`, `next_tick_at`, `exit_reason`, `max_attempts`, the last
-  tick's `result`, and the step snapshots in tick and step order.
+  tick's `result`, the step snapshots in tick and step order, the stored
+  `definition` it runs (code steps as references, with their schemas while
+  still registered) and `agent_session_id`, the session its agent steps share.
 - Path params:
   - `workflow_id`
   - `run_id`

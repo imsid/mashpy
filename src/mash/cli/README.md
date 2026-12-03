@@ -167,6 +167,7 @@ Deployment
 - `/tools`: the tools and skills of those agents.
 - `/workflow` or `/workflow list`: list registered workflows (host-attached only when connected through a host).
 - `/workflow run <workflow_id> [dedup_key] [--every 10m --for 2h] [--attempts N] [--no-follow] [--input JSON_OBJECT]`: start a workflow run for the REPL's app and policy and follow its steps. `--no-follow` prints the run id and returns. A scheduled run (`--every` with `--for`) is never followed. A run the REPL doesn't follow reports back to this conversation: its exit event lands in the session, and the companion answers it.
+- `/workflow runs`: this conversation's runs, newest first (status, schedule, next tick or when it ended), then the companion's report on each run that ended since the last ones shown: replayed with the session or printed here before. A report still being written shows on the next call. Nothing polls; this is how a run's result reaches the REPL.
 - `/workflow status <workflow_id> <run_id>`: show a run's status, exit reason, tick, schedule, its latest tick's steps and its last output. Any run id works, a composed run's too.
 - `/workflow resume <workflow_id> <run_id>`: resume a failed or cancelled run from its failed step.
 - `/workflow cancel <workflow_id> <run_id>`: cancel a run; one mid-tick stops at its next step.

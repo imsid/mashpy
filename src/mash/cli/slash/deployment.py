@@ -184,6 +184,83 @@ def _render_run(ctx, run: dict, workflow_id: str) -> None:
         ctx.renderer.print(json.dumps(result, ensure_ascii=True, indent=2))
 
 
+_CLOSED_EVENTS = {"completed", "failed", "cancelled"}
+
+
+def _render_session_runs(ctx, shell) -> None:
+    """This conversation's runs, newest first, then the reports of the runs
+    that ended since the last ones shown."""
+    runs = ctx.client.list_session_runs(ctx.session_id)
+    if not runs:
+        ctx.renderer.warn("This conversation hasn't started any workflow runs.")
+    else:
+        rows = []
+        for run in runs:
+            status = str(run.get("status") or "")
+            schedule = run.get("schedule") if isinstance(run.get("schedule"), dict) else None
+            if status == "waiting":
+                # A waiting run's tick is the one it runs next.
+                when = f"tick {run.get('tick') or 0} at {_clock(run.get('next_tick_at'))}"
+            elif status in _ENDED_RUN_STATUSES:
+                when = f"ended {_clock(run.get('finished_at'))}"
+            else:
+                when = ""
+            rows.append(
+                [
+                    str(run.get("run_id") or ""),
+                    str(run.get("workflow_id") or ""),
+                    # The exit reason only when the status doesn't say it.
+                    status
+                    + (
+                        f" ({run['exit_reason']})"
+                        if run.get("exit_reason") not in (None, "", status)
+                        else ""
+                    ),
+                    f"every {_duration(schedule['every'])}" if schedule else "once",
+                    when,
+                ]
+            )
+        ctx.renderer.table(["Run", "Workflow", "Status", "Schedule", "Next / ended"], rows)
+    _render_new_reports(ctx, shell)
+
+
+def _render_new_reports(ctx, shell) -> None:
+    """Print the companion's report on each run that ended after the last
+    report shown. A report still being written waits for the next call."""
+    after = shell.reports_seen_seq
+    events: list[dict] = []
+    while True:
+        page = ctx.client.list_events(ctx.session_id, after_seq=after, limit=200)
+        events.extend(page)
+        if len(page) < 200:
+            break
+        after = int(page[-1].get("seq") or after)
+    for event in events:
+        if event.get("source") != "workflow":
+            continue
+        if str(event.get("status") or "") not in _CLOSED_EVENTS:
+            # Shown once it closes; nothing after it is marked seen.
+            return
+        ctx.renderer.print()
+        # The exit line without its output dump: the report says what it found.
+        ctx.renderer.muted(str(event.get("message") or "").split(" Last output:")[0])
+        response = event.get("response") if isinstance(event.get("response"), dict) else {}
+        text = str(response.get("text") or "").strip()
+        if event.get("status") == "completed" and text:
+            ctx.renderer.markdown(text)
+        else:
+            error = event.get("error") if isinstance(event.get("error"), dict) else {}
+            ctx.renderer.warn(
+                f"The companion couldn't write this report: {error.get('message') or event.get('status')}"
+            )
+        shell.reports_seen_seq = max(shell.reports_seen_seq, int(event.get("seq") or 0))
+    if events:
+        # Every event up to here is shown or isn't a report.
+        shell.reports_seen_seq = max(
+            shell.reports_seen_seq, max(int(e.get("seq") or 0) for e in events)
+        )
+
+
 def _clock(value) -> str:
     """An epoch time as local ``YYYY-MM-DD HH:MM:SS``, or empty."""
     if value in (None, ""):
@@ -379,6 +456,10 @@ def register(shell) -> None:
                     return
             return
 
+        if subcommand == "runs":
+            _render_session_runs(ctx, shell)
+            return
+
         if subcommand in ("status", "resume", "cancel"):
             # Runs are read by id, so a composed run, which no host lists,
             # reads like a registered one.
@@ -409,7 +490,7 @@ def register(shell) -> None:
                 )
             return
 
-        ctx.renderer.error("Usage: /workflow [list|run|status|resume|cancel] ...")
+        ctx.renderer.error("Usage: /workflow [list|run|runs|status|resume|cancel] ...")
 
     def memory_command(ctx, args: list[str]) -> None:
         usage = "Usage: /memory | /memory add <text> | /memory forget <id>"
