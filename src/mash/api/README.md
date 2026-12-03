@@ -43,12 +43,18 @@ The companion's process starts the request it routes a message to here, and star
 - Forwards to the agent's client and returns `202` with the accepted payload.
 
 `POST /h2a/workflow/{workflow_id}/run`
-- Body: `{parent: {request_id}, input, dedup_key?}`. Sent by the companion, with its token, for a workflow route; its dedup key is `{request_id}-route`.
-- The parent request must belong to the caller, and the workflow must be in the host snapshot stored with it. The run acts for the parent request's app and policy. `dedup_key` must begin with the parent request id; a key that names a queued or running run returns that run with `200` instead of starting another.
-- Returns `{run_id, workflow_id, status, result, error}` with `202`. An input the workflow's `input_model` refuses is `422 INVALID_INPUT` with the validation errors in `error.details`.
+- Body: `{parent: {request_id}, input, dedup_key?, schedule?, max_attempts?}`. Sent by the companion, with its token, for a workflow route; its dedup key is `{request_id}-route`.
+- The parent request must belong to the caller, and the workflow must be one of the host's members. The run acts for the parent request's app and policy and reports to its session: its exit event goes there. `dedup_key` must begin with the parent request id; a key that names an active run returns that run with `200` instead of starting another.
+- Returns `{run_id, workflow_id, status, exit_reason, tick, next_tick_at, schedule, created_at, result, error}` with `202`. An input the workflow's `input_model` refuses is `422 INVALID_INPUT` with the validation errors in `error.details`; a definition or schedule the host refuses is `400`.
 
-`GET /h2a/workflow/{workflow_id}/runs/{run_id}?parent_request_id=`
-- The run's `{run_id, workflow_id, status, result, error}`, when the parent request belongs to the caller and the run acts for the parent's app and policy; `403` otherwise.
+`POST /h2a/workflow-runs`
+- Body: `{parent: {request_id}, definition, input, dedup_key?, schedule?, max_attempts?}`: a workflow the companion composed. Only the companion may call it (`403` otherwise). The definition runs without being registered; the host checks it as it checks a registered one (`400 INVALID_DEFINITION`). Otherwise as above.
+
+`GET /h2a/runs?parent_request_id=`
+- The runs the parent request's session started, for its app and policy, newest first, as `{runs: [...]}`. Routed agents' `workflow_runs` tool and the companion's `runs` route read it.
+
+`POST /h2a/runs/{run_id}/cancel`
+- Body: `{parent: {request_id}}`. Cancels one of the parent request's session's runs; `404 RUN_NOT_FOUND` for any other run.
 
 ## Sandbox Relay
 

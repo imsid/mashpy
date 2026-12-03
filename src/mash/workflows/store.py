@@ -697,6 +697,23 @@ class WorkflowStore:
                 rows = await cursor.fetchall()
         return [_run_from_row(row) for row in rows]
 
+    async def list_session_runs(
+        self, origin_session_id: str, *, limit: int = 20
+    ) -> list[WorkflowRunRecord]:
+        """The runs a session started, newest first."""
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cursor:
+                await cursor.execute(
+                    """
+                    SELECT * FROM workflow_runs WHERE origin_session_id = %s
+                    ORDER BY created_at DESC, run_id DESC LIMIT %s
+                    """,
+                    (origin_session_id, max(1, int(limit))),
+                )
+                rows = await cursor.fetchall()
+        return [_run_from_row(row) for row in rows]
+
     async def list_finished_runs(
         self, *, after_seq: int = 0, limit: int = 200
     ) -> list[dict[str, Any]]:

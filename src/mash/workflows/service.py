@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import re
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator
@@ -16,7 +17,9 @@ from mash.runtime.requests import validate_app_id, validate_policy_snapshot
 from .definition import (
     DefinitionError,
     WorkflowDefinition,
+    schema_errors,
     schema_for,
+    steps_use_identity,
     validate_definition,
 )
 from .engine import WorkflowRunner
@@ -219,8 +222,7 @@ class WorkflowService:
         resolved_workflow_id = str(workflow_id or "").strip()
         if not resolved_workflow_id:
             raise ValueError("workflow_id is required")
-        self._require_workflow(resolved_workflow_id)
-
+        # A composed workflow isn't registered, but its runs are listed.
         store = self._workflow_store()
         if store is None:
             return []
@@ -237,7 +239,7 @@ class WorkflowService:
 
     async def start_run(
         self,
-        workflow_id: str,
+        workflow: "str | WorkflowDefinition",
         *,
         workflow_input: dict[str, Any] | None = None,
         schedule: dict[str, Any] | None = None,
@@ -250,7 +252,10 @@ class WorkflowService:
     ) -> WorkflowRun:
         """Start one run for an app under a policy, and return without waiting.
 
-        Both are required when the workflow uses agents. The run snapshots the
+        ``workflow`` is a registered workflow id, or a composed
+        :class:`WorkflowDefinition` (the companion's, through the host relay),
+        which runs without being registered. Both app and policy are required
+        when the workflow uses agents or the sandbox. The run snapshots the
         policy now, or takes ``policy`` as its snapshot (a run the companion
         starts takes its request's), and keeps it on resume. Raises
         ``PolicyNotFoundError`` for an unknown policy.
@@ -262,32 +267,32 @@ class WorkflowService:
         gets before its tick, and so the run, fails. When the run ends, the
         host posts its exit event to ``origin_session_id``, if given.
         """
-        resolved_workflow_id = str(workflow_id or "").strip()
-        if not resolved_workflow_id:
-            raise ValueError("workflow_id is required")
         normalized_dedup_key = _normalize_optional_text(dedup_key)
         normalized_workflow_input = _normalize_workflow_input(workflow_input)
         normalized_session_id = _normalize_optional_text(origin_session_id)
-        workflow = self._require_workflow(resolved_workflow_id)
+        if isinstance(workflow, WorkflowDefinition):
+            definition = workflow
+            resolved_workflow_id = _composed_workflow_id(definition.workflow_id)
+            if resolved_workflow_id in {w.workflow_id for w in self._workflow_registry.list()}:
+                raise WorkflowDefinitionError(
+                    resolved_workflow_id, "a composed workflow can't reuse a registered id"
+                )
+            input_model = None
+        else:
+            resolved_workflow_id = str(workflow or "").strip()
+            if not resolved_workflow_id:
+                raise ValueError("workflow_id is required")
+            spec = self._require_workflow(resolved_workflow_id)
+            definition = WorkflowDefinition.from_spec(spec)
+            input_model = spec.input_model
         if app_id is not None:
             validate_app_id(app_id)
         if policy_id is not None:
             validate_policy_id(policy_id)
-        if workflow.uses_agents and (app_id is None or policy_id is None):
-            raise WorkflowIdentityRequiredError(resolved_workflow_id)
-        if workflow.input_model is not None:
-            try:
-                workflow.input_model.model_validate(normalized_workflow_input)
-            except ValidationError as exc:
-                raise WorkflowInputValidationError(
-                    resolved_workflow_id,
-                    exc.errors(include_url=False, include_context=False),
-                ) from exc
         now = time.time()
         normalized_schedule = validate_schedule(schedule, now=now)
-        definition = WorkflowDefinition.from_spec(workflow)
         try:
-            validate_definition(
+            steps = validate_definition(
                 definition,
                 self._workflow_registry,
                 has_agent=self._has_agent,
@@ -295,6 +300,20 @@ class WorkflowService:
             )
         except DefinitionError as exc:
             raise WorkflowDefinitionError(resolved_workflow_id, str(exc)) from exc
+        if steps_use_identity(steps) and (app_id is None or policy_id is None):
+            raise WorkflowIdentityRequiredError(resolved_workflow_id)
+        if input_model is not None:
+            try:
+                input_model.model_validate(normalized_workflow_input)
+            except ValidationError as exc:
+                raise WorkflowInputValidationError(
+                    resolved_workflow_id,
+                    exc.errors(include_url=False, include_context=False),
+                ) from exc
+        elif definition.input_schema is not None:
+            errors = schema_errors(normalized_workflow_input, definition.input_schema)
+            if errors:
+                raise WorkflowInputValidationError(resolved_workflow_id, errors)
         if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
             raise ValueError("max_attempts must be an integer")
         if not 1 <= max_attempts <= MAX_STEP_ATTEMPTS:
@@ -345,23 +364,28 @@ class WorkflowService:
         return _run_from_record(record)
 
     async def get_run(self, workflow_id: str, run_id: str) -> WorkflowRun:
-        resolved_workflow_id = str(workflow_id or "").strip()
-        if not resolved_workflow_id:
-            raise ValueError("workflow_id is required")
-        self._require_workflow(resolved_workflow_id)
-        resolved_run_id = str(run_id or "").strip()
-        if not resolved_run_id:
-            raise ValueError("run_id is required")
+        """One run with its steps, registered or composed."""
+        record = await self._require_run(workflow_id, run_id)
+        run = _run_from_record(record)
+        steps = await self._workflow_store().get_run_steps(record.run_id)
+        run.steps = [_step_to_dict(step) for step in steps]
+        return run
 
+    async def list_session_runs(self, origin_session_id: str, *, limit: int = 20) -> list[WorkflowRun]:
+        """The runs a session started, newest first."""
         store = self._workflow_store()
-        if store is not None:
-            record = await store.get_run(resolved_run_id)
-            if record is not None:
-                run = _run_from_record(record)
-                steps = await store.get_run_steps(resolved_run_id)
-                run.steps = [_step_to_dict(step) for step in steps]
-                return run
-        raise WorkflowNotFoundError(f"workflow run '{resolved_run_id}' was not found")
+        if store is None:
+            return []
+        records = await store.list_session_runs(origin_session_id, limit=max(1, int(limit)))
+        return [_run_from_record(record) for record in records]
+
+    async def get_run_by_id(self, run_id: str) -> WorkflowRun:
+        """One run by its id alone, without its steps."""
+        store = self._workflow_store()
+        record = await store.get_run(str(run_id or "").strip()) if store is not None else None
+        if record is None:
+            raise WorkflowNotFoundError(f"workflow run '{run_id}' was not found")
+        return _run_from_record(record)
 
     async def cancel_run(self, workflow_id: str, run_id: str) -> WorkflowRun:
         """Cancel a run that hasn't ended.
@@ -383,10 +407,10 @@ class WorkflowService:
         return await self.get_run(record.workflow_id, record.run_id)
 
     async def _require_run(self, workflow_id: str, run_id: str) -> WorkflowRunRecord:
+        """The run, which must belong to ``workflow_id``; registered or composed."""
         resolved_workflow_id = str(workflow_id or "").strip()
         if not resolved_workflow_id:
             raise ValueError("workflow_id is required")
-        self._require_workflow(resolved_workflow_id)
         resolved_run_id = str(run_id or "").strip()
         if not resolved_run_id:
             raise ValueError("run_id is required")
@@ -404,19 +428,9 @@ class WorkflowService:
         like a completed one. A queued, running or waiting run is left as it
         is. See :class:`WorkflowResumeNotSupportedError`.
         """
-        resolved_workflow_id = str(workflow_id or "").strip()
-        if not resolved_workflow_id:
-            raise ValueError("workflow_id is required")
-        self._require_workflow(resolved_workflow_id)
-        resolved_run_id = str(run_id or "").strip()
-        if not resolved_run_id:
-            raise ValueError("run_id is required")
+        record = await self._require_run(workflow_id, run_id)
+        resolved_workflow_id, resolved_run_id = record.workflow_id, record.run_id
         store = self._workflow_store()
-        record = await store.get_run(resolved_run_id) if store is not None else None
-        if record is None or record.workflow_id != resolved_workflow_id:
-            raise WorkflowNotFoundError(
-                f"workflow run '{resolved_run_id}' was not found"
-            )
         if record.status in (RUN_COMPLETED, RUN_EXPIRED):
             raise WorkflowResumeNotSupportedError(
                 resolved_run_id,
@@ -435,15 +449,8 @@ class WorkflowService:
         self, workflow_id: str, run_id: str
     ) -> list[dict[str, Any]]:
         """Store-backed step audit trail for one run — visible for code steps."""
-        resolved_workflow_id = str(workflow_id or "").strip()
-        self._require_workflow(resolved_workflow_id)
-        resolved_run_id = str(run_id or "").strip()
-        if not resolved_run_id:
-            raise ValueError("run_id is required")
-        store = self._workflow_store()
-        if store is None:
-            return []
-        events = await store.list_step_events(resolved_run_id)
+        record = await self._require_run(workflow_id, run_id)
+        events = await self._workflow_store().list_step_events(record.run_id)
         return [
             {
                 "run_id": event.run_id,
@@ -466,23 +473,9 @@ class WorkflowService:
         *,
         keepalive_seconds: float = KEEPALIVE_SECONDS,
     ) -> AsyncIterator[WorkflowStreamEvent]:
-        resolved_workflow_id = str(workflow_id or "").strip()
-        resolved_run_id = str(run_id or "").strip()
-        self._require_workflow(resolved_workflow_id)
-        if not resolved_run_id:
-            raise ValueError("run_id is required")
-
-        store = self._workflow_store()
-        if store is None:
-            raise WorkflowNotFoundError(
-                f"workflow run '{resolved_run_id}' was not found"
-            )
-        if await store.get_run(resolved_run_id) is None:
-            raise WorkflowNotFoundError(
-                f"workflow run '{resolved_run_id}' was not found"
-            )
+        record = await self._require_run(workflow_id, run_id)
         return self._stream_step_run_events(
-            resolved_workflow_id, resolved_run_id, store, keepalive_seconds
+            record.workflow_id, record.run_id, self._workflow_store(), keepalive_seconds
         )
 
     async def _stream_step_run_events(
@@ -618,6 +611,20 @@ class WorkflowService:
             "input_schema": schema_for(workflow.input_model),
             "steps": steps,
         }
+
+
+# A composed workflow's id goes into its run ids, which are colon-delimited.
+_COMPOSED_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+
+
+def _composed_workflow_id(workflow_id: str) -> str:
+    resolved = str(workflow_id or "").strip()
+    if not _COMPOSED_ID.match(resolved):
+        raise WorkflowDefinitionError(
+            resolved or "composed",
+            "a composed workflow id is 1-64 lowercase letters, digits or '-'",
+        )
+    return resolved
 
 
 def _normalize_optional_text(value: str | None) -> str | None:

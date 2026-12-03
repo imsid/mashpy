@@ -333,10 +333,12 @@ class WorkflowServiceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(WorkflowNotFoundError):
             await service.stream_run_events("wf", "mw:runner-1:wf:missing")
 
-    async def test_unknown_workflow_is_rejected(self) -> None:
+    async def test_an_unknown_workflow_cannot_start_but_lists_no_runs(self) -> None:
         service = self._service(WorkflowSpec(workflow_id="wf", steps=[_agent_step("s1", "worker")]))
         with self.assertRaises(WorkflowNotFoundError):
-            await service.list_runs("missing")
+            await service.start_run("missing", app_id="app-1", policy_id="p-1")
+        # A composed workflow isn't registered, so listing by id never requires it.
+        self.assertEqual(await service.list_runs("missing"), [])
 
 
 class WorkflowIdHelperTests(unittest.TestCase):

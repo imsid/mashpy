@@ -6,8 +6,8 @@ The companion runs no agent loop. For each message its request:
    (``mash.context_load.end``). The board is compacted after a turn ends,
    not here (``EventService``).
 2. classifies the message with one structured output call whose only field
-   is an enum of the host's agent ids, workflow ids, ``about`` and
-   ``unclear`` (``chat.end`` 0, with the choice)
+   is an enum of the host's agent ids, workflow ids, ``compose``, ``runs``,
+   ``about`` and ``unclear`` (``chat.end`` 0, with the choice)
 3. acts on the choice:
    - an agent: starts that agent's request in this session, with an id
      derived from this request's and the choice in its ``parent.route``, and
@@ -15,21 +15,26 @@ The companion runs no agent loop. For each message its request:
      host follows the routed request for the event.
    - a workflow: fills the input with a second structured output call
      (``chat.end`` 1), asks the user for required fields it could not fill,
-     runs the workflow standalone and waits for it, writes one board entry
-     with the run's input and outcome, and ends with the outcome as its reply
+     starts the run, writes one board entry saying so, and ends. The run
+     reports back to this session with an exit event when it ends.
+   - ``compose``: writes a workflow from the host's agents and code steps with
+     a second structured output call (``chat.end`` 1), checks it, retries once
+     with the error (``chat.end`` 2), asks for required input it could not
+     fill, starts it like a workflow route, and ends
+   - ``runs``: ends with this session's workflow runs, with no model call
    - ``about``: ends with the host's agent and workflow descriptions
    - ``unclear``: asks the user to pick an agent, then routes to it
 
 Each step records its output as events with dedupe keys and each question's
 id is derived from its place in the request, so a recovered request reads its
 choice, its answers and its workflow run back instead of repeating them. The
-companion writes no board entry for an agent route, ``about`` or ``unclear``.
+companion writes a board entry only for a run it starts.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
+import time
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -38,7 +43,7 @@ from ...logging import bound_trace_id
 from ...memory.board import entry_tokens, render_board
 from ...memory.store import WORKFLOW_RESULT
 from ...otel import semconv
-from ...runtime.client import WorkflowInputError
+from ...runtime.client import WorkflowDefinitionRefusedError, WorkflowInputError
 from ...tools.ask_user import ASK_USER_DEFAULT_TIMEOUT_SECONDS
 from ..errors import retry_transient
 from ..events import RuntimeEvent, RuntimeEventType
@@ -52,8 +57,6 @@ if TYPE_CHECKING:
 # A routed request's id is derived from the companion's, so a recovered
 # companion request resubmits the same id and gets back the request it started.
 ROUTE_NAMESPACE = uuid.UUID("9d3e7b21-6a4f-4c58-b0e2-7f1a3c9d5e86")
-WORKFLOW_POLL_SECONDS = 2.0
-TERMINAL_RUN_STATUSES = frozenset({"completed", "failed", "cancelled"})
 
 
 def routed_request_id(request_id: str) -> str:
@@ -231,6 +234,8 @@ class Router:
         from mash.agents.companion.classifier import (
             ABOUT,
             CLASSIFIER_PROMPT,
+            COMPOSE,
+            RUNS,
             UNCLEAR,
             about_text,
             classifier_input,
@@ -277,6 +282,12 @@ class Router:
         if choice == ABOUT:
             await self._complete(about_text(agents, workflows))
             return
+        if choice == RUNS:
+            await self._runs()
+            return
+        if choice == COMPOSE:
+            await self._compose(agents, workflows, board)
+            return
         if choice in self.workflow_ids:
             await self._run_workflow(workflows[self.workflow_ids.index(choice)], board)
             return
@@ -319,15 +330,37 @@ class Router:
             "", {"routed": {"agent_id": agent_id, "request_id": request_id, "picked_by": picked_by}}
         )
 
+    async def _ask_fields(
+        self, fields: list[tuple[str, str]], question: Any, coerce: Any
+    ) -> dict[str, Any] | str:
+        """Ask the user for each missing field; the answers, or the field it lacks."""
+        run = self.run
+        answers: dict[str, Any] = {}
+        for index, (name, description) in enumerate(fields):
+            _, answer, timed_out = await run._run_interaction(
+                loop_index=1,
+                interaction_type="info",
+                prompt=question(name, description),
+                options=None,
+                timeout_seconds=ASK_USER_DEFAULT_TIMEOUT_SECONDS,
+                step_prefix=f"route.field.{index}",
+            )
+            if timed_out or not str(answer or "").strip():
+                return name
+            answers[name] = coerce(name, str(answer))
+        return answers
+
     async def _run_workflow(self, workflow: Any, board: str) -> None:
         from mash.agents.companion.classifier import (
             WORKFLOW_INPUT_PROMPT,
+            _workflow_name,
             coerce_answer,
             field_question,
             missing_fields,
+            refused_reply,
+            started_reply,
             workflow_input_message,
             workflow_input_schema,
-            workflow_reply,
         )
 
         run = self.run
@@ -342,31 +375,147 @@ class Router:
                 key="workflow_input",
             )
             self.events = await self.runtime.runtime_store.list_request_events(run.request_id)
-        for index, (name, description) in enumerate(missing_fields(workflow, values)):
-            _, answer, timed_out = await run._run_interaction(
-                loop_index=1,
-                interaction_type="info",
-                prompt=field_question(workflow, name, description),
-                options=None,
-                timeout_seconds=ASK_USER_DEFAULT_TIMEOUT_SECONDS,
-                step_prefix=f"route.field.{index}",
+        answers = await self._ask_fields(
+            missing_fields(workflow, values),
+            lambda name, description: field_question(workflow, name, description),
+            lambda name, answer: coerce_answer(workflow, name, answer),
+        )
+        if isinstance(answers, str):
+            await self._complete(
+                f"I did not run {workflow.workflow_id}: it needs {answers}, which I don't have."
             )
-            if timed_out or not str(answer or "").strip():
-                await self._complete(
-                    f"I did not run {workflow.workflow_id}: it needs {name}, which I don't have."
+            return
+        workflow_input = {k: v for k, v in {**values, **answers}.items() if v is not None}
+        name, _ = _workflow_name(workflow)
+        relay = self.access.get_workflow_client()
+        try:
+            started = await relay.post_workflow_run(
+                workflow.workflow_id,
+                parent_request_id=run.request_id,
+                workflow_input=workflow_input,
+                dedup_key=f"{run.request_id}-route",
+            )
+        except WorkflowInputError as exc:
+            await self._complete(refused_reply(name, workflow.workflow_id, {"input": exc.errors}))
+            return
+        await self._record_start(
+            workflow.workflow_id, started, workflow_input,
+            started_reply(name, workflow.workflow_id, started, workflow_input),
+        )
+
+    async def _compose(self, agents: list[tuple[str, Any]], workflows: list[Any], board: str) -> None:
+        """Write a workflow for the message, check it, and start it."""
+        from mash.agents.companion.classifier import (
+            COMPOSE_PROMPT,
+            ComposeError,
+            code_step_refs,
+            coerce_schema_answer,
+            compose_input,
+            compose_schema,
+            composed_plan,
+            schema_missing_fields,
+            started_reply,
+        )
+        from mash.workflows.definition import (
+            DefinitionError,
+            WorkflowDefinition,
+            validate_definition,
+        )
+        from mash.workflows.schedule import validate_schedule
+
+        run = self.run
+        refs = code_step_refs(workflows)
+        registry = _AccessRegistry(self.access)
+        error: str | None = None
+        plan: dict[str, Any] | None = None
+        for attempt, key in enumerate(("compose", "compose.retry")):
+            output = await self._structured_call(
+                loop_index=1 + attempt,
+                system=COMPOSE_PROMPT,
+                text=compose_input(
+                    agents=agents, refs=refs, board=board, message=run.message, error=error
+                ),
+                schema=compose_schema(self.agent_ids, list(refs)),
+                key=key,
+            )
+            self.events = await self.runtime.runtime_store.list_request_events(run.request_id)
+            # The schedule's expiry is counted from when the plan was recorded.
+            recorded = _recorded(self.events, f"route.{key}.completed")
+            now = float(recorded.created_at) if recorded is not None else time.time()
+            try:
+                candidate = composed_plan(output, refs, now=now)
+                validate_schedule(candidate["schedule"], now=now)
+                validate_definition(
+                    WorkflowDefinition.model_validate(candidate["definition"]),
+                    registry,
+                    has_agent=lambda agent_id: agent_id in self.agent_ids,
+                    scheduled=candidate["schedule"] is not None,
                 )
-                return
-            values[name] = coerce_answer(workflow, name, str(answer))
-        workflow_input = {k: v for k, v in values.items() if v is not None}
-        outcome = await self._wait_for_run(workflow.workflow_id, workflow_input)
-        text = workflow_reply(workflow, workflow_input, outcome)
-        metadata = {
+            except (ComposeError, DefinitionError, ValueError) as exc:
+                error = str(exc)
+                continue
+            plan = candidate
+            break
+        if plan is None:
+            await self._complete(f"I couldn't build a workflow for that: {error}")
+            return
+        definition = plan["definition"]
+        workflow_id = definition["workflow_id"]
+        values = dict(plan["input"])
+        answers = await self._ask_fields(
+            schema_missing_fields(definition.get("input_schema"), values),
+            lambda name, description: (
+                f"To run this I need {name}: {description}"
+                if description and description != name
+                else f"To run this I need {name}."
+            ),
+            lambda name, answer: coerce_schema_answer(definition.get("input_schema"), name, answer),
+        )
+        if isinstance(answers, str):
+            await self._complete(f"I did not start the workflow: it needs {answers}, which I don't have.")
+            return
+        workflow_input = {k: v for k, v in {**values, **answers}.items() if v is not None}
+        relay = self.access.get_workflow_client()
+        try:
+            started = await relay.post_composed_run(
+                definition,
+                parent_request_id=run.request_id,
+                workflow_input=workflow_input,
+                schedule=plan["schedule"],
+                max_attempts=plan["max_attempts"],
+                dedup_key=f"{run.request_id}-route",
+            )
+        except (WorkflowInputError, WorkflowDefinitionRefusedError) as exc:
+            detail = exc.errors if isinstance(exc, WorkflowInputError) else str(exc)
+            await self._complete(f"I couldn't start the workflow I built: {detail}")
+            return
+        await self._record_start(
+            workflow_id, started, workflow_input,
+            started_reply(workflow_id, workflow_id, started, workflow_input),
+            definition=definition,
+        )
+
+    async def _record_start(
+        self,
+        workflow_id: str,
+        started: dict[str, Any],
+        workflow_input: dict[str, Any],
+        text: str,
+        *,
+        definition: dict[str, Any] | None = None,
+    ) -> None:
+        """Write the started run's board entry and end with ``text``."""
+        run = self.run
+        metadata: dict[str, Any] = {
             "type": WORKFLOW_RESULT,
-            "workflow_id": workflow.workflow_id,
-            "run_id": outcome.get("run_id"),
+            "workflow_id": workflow_id,
+            "run_id": started.get("run_id"),
             "input": workflow_input,
-            "status": outcome.get("status"),
+            "status": started.get("status"),
+            "schedule": started.get("schedule"),
         }
+        if definition is not None:
+            metadata["definition"] = definition
         if self.metadata.get("source"):
             metadata["source"] = self.metadata["source"]
         await self.runtime.store.append_entry(
@@ -390,48 +539,34 @@ class Router:
             text,
             {
                 "workflow_run": {
-                    "workflow_id": workflow.workflow_id,
-                    "run_id": outcome.get("run_id"),
-                    "status": outcome.get("status"),
+                    "workflow_id": workflow_id,
+                    "run_id": started.get("run_id"),
+                    "status": started.get("status"),
                 }
             },
         )
 
-    async def _wait_for_run(self, workflow_id: str, workflow_input: dict[str, Any]) -> dict[str, Any]:
-        """Start the run, or find it started, and wait for its end; its outcome.
+    async def _runs(self) -> None:
+        from mash.agents.companion.classifier import runs_text
 
-        The run's key is derived from this request, so a recovered request
-        gets back the run it started. A run the workflow refuses, or one that
-        fails, is the outcome; nothing retries it.
-        """
-        run = self.run
         relay = self.access.get_workflow_client()
-        try:
-            started = await relay.post_workflow_run(
-                workflow_id,
-                parent_request_id=run.request_id,
-                workflow_input=workflow_input,
-                dedup_key=f"{run.request_id}-route",
-            )
-        except WorkflowInputError as exc:
-            return {"status": "failed", "error": {"input": exc.errors}}
-        run_id = str(started.get("run_id") or "")
-        state = dict(started)
-        async with run._slot_released():
-            while str(state.get("status") or "") not in TERMINAL_RUN_STATUSES:
-                run._check_cancelled()
-                await asyncio.sleep(WORKFLOW_POLL_SECONDS)
-                state = await retry_transient(
-                    lambda: relay.get_workflow_run(
-                        workflow_id, run_id, parent_request_id=run.request_id
-                    )
-                )
-        outcome = {"run_id": run_id, "status": str(state.get("status"))}
-        if state.get("status") == "completed":
-            outcome["result"] = state.get("result")
-        elif state.get("error") is not None:
-            outcome["error"] = state.get("error")
-        return outcome
+        runs = await retry_transient(
+            lambda: relay.list_session_runs(parent_request_id=self.run.request_id)
+        )
+        await self._complete(runs_text(runs))
+
+
+class _AccessRegistry:
+    """The registry view ``validate_definition`` reads, over the host access."""
+
+    def __init__(self, access: Any) -> None:
+        self._access = access
+
+    def get(self, workflow_id: str) -> Any:
+        workflow = self._access.get_workflow(workflow_id)
+        if workflow is None:
+            raise KeyError(f"workflow '{workflow_id}' is not registered")
+        return workflow
 
 
 async def run_route(run: "RequestRun") -> None:

@@ -394,3 +394,46 @@ class ExitEventTests(unittest.IsolatedAsyncioTestCase):
         await service.cancel_run("watch", run_id)
 
         self.assertEqual(self.events.posted[0][1].metadata["exit_reason"], "cancelled")
+
+
+class ComposedRunTests(StartRunTests):
+    def _composed(self, workflow_id: str = "composed-watch", **extra: Any) -> WorkflowDefinition:
+        return WorkflowDefinition.model_validate(
+            {
+                "workflow_id": workflow_id,
+                "steps": [
+                    {"kind": "code", "step_id": "count", "workflow_id": "watch"},
+                    {"kind": "code", "step_id": "check", "workflow_id": "watch"},
+                ],
+                **extra,
+            }
+        )
+
+    async def test_a_composed_definition_runs_without_being_registered(self) -> None:
+        run = await self.service.start_run(
+            self._composed(), schedule={"every": 600, "expires_at": time.time() + 3600}
+        )
+
+        self.assertEqual(run.workflow_id, "composed-watch")
+        self.assertTrue(run.run_id.startswith("mw:r:composed-watch:"))
+        self.assertEqual(self.started[0].definition["steps"][0]["workflow_id"], "watch")
+        self.assertEqual((await self.service.get_run("composed-watch", run.run_id)).run_id, run.run_id)
+
+    async def test_a_composed_id_must_be_a_slug_and_not_a_registered_id(self) -> None:
+        for workflow_id in ("watch", "Has Space", "a:b"):
+            with self.subTest(workflow_id=workflow_id), self.assertRaises(WorkflowDefinitionError):
+                await self.service.start_run(self._composed(workflow_id))
+
+    async def test_composed_input_is_checked_against_its_schema(self) -> None:
+        from mash.workflows import WorkflowInputValidationError
+
+        definition = self._composed(
+            input_schema={
+                "type": "object",
+                "properties": {"stop_at": {"type": "integer"}},
+                "required": ["stop_at"],
+            }
+        )
+        with self.assertRaises(WorkflowInputValidationError) as caught:
+            await self.service.start_run(definition, workflow_input={"stop_at": "three"})
+        self.assertEqual(caught.exception.errors[0]["loc"], ["stop_at"])

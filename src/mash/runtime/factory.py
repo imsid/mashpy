@@ -24,6 +24,7 @@ from ..tools.ask_user import AskUserTool
 from ..tools.sandbox import SANDBOX_TOOL_NAMES, build_sandbox_tools
 from ..tools.runtime import RuntimeToolBuilder
 from ..tools.board import board_tools
+from ..tools.workflow_runs import workflow_run_tools
 
 if TYPE_CHECKING:
     from .service import AgentRuntime
@@ -128,7 +129,9 @@ def build_turn_agent(
     tools bound to the request: the conversation tools for its session and
     app, and ``search_cortex`` for its app. The request's policy narrows the
     sandbox and browser tools. A request the companion routed gets
-    ``read_board`` and ``search_board`` over its session. A request a workflow
+    ``read_board`` and ``search_board`` over its session, and
+    ``workflow_runs`` and ``cancel_workflow_run`` for its session's runs. A
+    request a workflow
     step started runs in auto mode: nobody watches it, so it gets no tool that
     needs a person.
     """
@@ -144,9 +147,14 @@ def build_turn_agent(
     if self.definition.enable_runtime_tools():
         configure_runtime_tools(self, agent, session_id=session_id, app_id=app_id)
     if parent_kind == "conversation":
-        # A request the companion routed reads its conversation's board.
+        # A request the companion routed reads its conversation's board, and
+        # lists and cancels the workflow runs its conversation started.
         for tool in board_tools(self.memory_store, session_id):
             agent.tools.register(tool)
+        access = self.get_host_access()
+        if access is not None:
+            for tool in workflow_run_tools(access.get_workflow_client()):
+                agent.tools.register(tool)
     cortex = self.get_cortex()
     if cortex is not None and app_id:
         agent.tools.register(cortex.search_tool(app_id))

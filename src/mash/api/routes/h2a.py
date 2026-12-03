@@ -1,8 +1,9 @@
 """H2A relay for calls the companion's process makes to the host.
 
 The companion starts the request of the agent it routed a message to through
-these routes, never directly, and starts and reads the workflow runs it routes
-to. They speak H2A as ``AgentServer`` does (no ``{data}`` envelope), so the
+these routes, never directly, and starts the workflow runs it routes to or
+composes; a run reports back to the parent request's session. Routed agents
+list and cancel their session's runs here. They speak H2A as ``AgentServer`` does (no ``{data}`` envelope), so the
 companion uses a plain ``AgentClient`` pointed at ``{host}/h2a``. Each call
 authenticates with the caller's agent token; the host checks it against the
 request's ``parent`` as stored and against its own members, not the caller's
@@ -26,8 +27,12 @@ from mash.runtime.client import (
 from mash.runtime.events import RuntimeEventType
 from mash.runtime.host.tokens import agent_for_token
 from mash.runtime.requests import parent_request_metadata, validate_request_id
+from pydantic import ValidationError
+
+from mash.workflows.definition import WorkflowDefinition
 from mash.workflows.service import (
     DuplicateWorkflowRunError,
+    WorkflowDefinitionError,
     WorkflowInputValidationError,
     WorkflowNotFoundError,
 )
@@ -208,24 +213,16 @@ def build_h2a_router() -> APIRouter:
             )
         return caller, store, identity
 
-    @router.post("/workflow/{workflow_id}/run")
-    async def run_workflow(request: Request, workflow_id: str) -> Response:
+    async def _body(request: Request) -> dict | JSONResponse:
         try:
             body = await request.json()
         except ValueError:
             return h2a_error(400, "INVALID_JSON", "Request body must be valid JSON")
         if not isinstance(body, dict):
             return h2a_error(400, "INVALID_REQUEST", "Request body must be an object")
-        parent = body.get("parent")
-        parent_request_id = parent.get("request_id") if isinstance(parent, dict) else None
-        owned = await _own_parent(request, parent_request_id)
-        if isinstance(owned, JSONResponse):
-            return owned
-        _, _, identity = owned
-        if workflow_id not in state_from_request(request).host.member_workflow_ids():
-            return h2a_error(
-                403, "FORBIDDEN", f"workflow '{workflow_id}' is not one of the host's workflows"
-            )
+        return body
+
+    def _run_options(body: dict, parent_request_id: str) -> dict | JSONResponse:
         workflow_input = body.get("input")
         if workflow_input is None:
             workflow_input = {}
@@ -241,12 +238,21 @@ def build_h2a_router() -> APIRouter:
             return h2a_error(
                 400, "INVALID_REQUEST", "dedup_key must begin with the parent request id"
             )
+        return {
+            "workflow_input": workflow_input,
+            "dedup_key": dedup_key,
+            "schedule": body.get("schedule"),
+            "max_attempts": body.get("max_attempts", 1),
+        }
+
+    async def _start(request: Request, workflow, identity, options: dict) -> Response:
+        """Start a run for the parent request's app, policy and session."""
         service = state_from_request(request).host.get_workflow_service()
         try:
             run = await service.start_run(
-                workflow_id,
-                dedup_key=dedup_key,
-                workflow_input=workflow_input,
+                workflow,
+                **options,
+                origin_session_id=identity.session_id,
                 app_id=identity.app_id,
                 policy_id=identity.policy_id,
                 policy=identity.policy,
@@ -265,29 +271,103 @@ def build_h2a_router() -> APIRouter:
                 },
                 status_code=422,
             )
+        except WorkflowDefinitionError as exc:
+            return h2a_error(400, "INVALID_DEFINITION", str(exc))
         except WorkflowNotFoundError as exc:
             return h2a_error(404, "WORKFLOW_NOT_FOUND", str(exc))
         except ValueError as exc:
             return h2a_error(400, "INVALID_REQUEST", str(exc))
         return JSONResponse(_run_payload(run), status_code=status_code)
 
-    @router.get("/workflow/{workflow_id}/runs/{run_id}")
-    async def get_workflow_run(request: Request, workflow_id: str, run_id: str) -> Response:
+    @router.post("/workflow/{workflow_id}/run")
+    async def run_workflow(request: Request, workflow_id: str) -> Response:
+        """Start a member workflow for the parent request; it reports to its session."""
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        parent = body.get("parent")
+        parent_request_id = parent.get("request_id") if isinstance(parent, dict) else None
+        owned = await _own_parent(request, parent_request_id)
+        if isinstance(owned, JSONResponse):
+            return owned
+        _, _, identity = owned
+        if workflow_id not in state_from_request(request).host.member_workflow_ids():
+            return h2a_error(
+                403, "FORBIDDEN", f"workflow '{workflow_id}' is not one of the host's workflows"
+            )
+        options = _run_options(body, str(parent_request_id))
+        if isinstance(options, JSONResponse):
+            return options
+        return await _start(request, workflow_id, identity, options)
+
+    @router.post("/workflow-runs")
+    async def run_composed_workflow(request: Request) -> Response:
+        """Start a workflow the companion composed, from its definition.
+
+        Only the companion composes. The definition is checked as a registered
+        one is, against the host's own agents and code steps.
+        """
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        parent = body.get("parent")
+        parent_request_id = parent.get("request_id") if isinstance(parent, dict) else None
+        owned = await _own_parent(request, parent_request_id)
+        if isinstance(owned, JSONResponse):
+            return owned
+        caller, _, identity = owned
+        if caller != COMPANION_AGENT_ID:
+            return h2a_error(403, "FORBIDDEN", "only the companion starts composed workflows")
+        try:
+            definition = WorkflowDefinition.model_validate(body.get("definition"))
+        except ValidationError as exc:
+            return h2a_error(400, "INVALID_DEFINITION", str(exc))
+        options = _run_options(body, str(parent_request_id))
+        if isinstance(options, JSONResponse):
+            return options
+        return await _start(request, definition, identity, options)
+
+    def _same_owner(run, identity) -> bool:
+        return (
+            run.origin_session_id == identity.session_id
+            and (run.app_id, run.policy_id) == (identity.app_id, identity.policy_id)
+        )
+
+    @router.get("/runs")
+    async def list_session_runs(request: Request) -> Response:
+        """The runs the parent request's session started, newest first."""
         owned = await _own_parent(request, request.query_params.get("parent_request_id"))
+        if isinstance(owned, JSONResponse):
+            return owned
+        _, _, identity = owned
+        if not identity.session_id:
+            return JSONResponse({"runs": []})
+        service = state_from_request(request).host.get_workflow_service()
+        runs = await service.list_session_runs(identity.session_id)
+        return JSONResponse(
+            {"runs": [_run_payload(run) for run in runs if _same_owner(run, identity)]}
+        )
+
+    @router.post("/runs/{run_id:path}/cancel")
+    async def cancel_session_run(request: Request, run_id: str) -> Response:
+        """Cancel one of the runs the parent request's session started."""
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        parent = body.get("parent")
+        parent_request_id = parent.get("request_id") if isinstance(parent, dict) else None
+        owned = await _own_parent(request, parent_request_id)
         if isinstance(owned, JSONResponse):
             return owned
         _, _, identity = owned
         service = state_from_request(request).host.get_workflow_service()
         try:
-            run = await service.get_run(workflow_id, run_id)
-        except (WorkflowNotFoundError, ValueError):
+            run = await service.get_run_by_id(run_id)
+        except WorkflowNotFoundError:
             return h2a_error(404, "RUN_NOT_FOUND", "Workflow run not found")
-        if run.workflow_id != workflow_id:
+        if not _same_owner(run, identity):
             return h2a_error(404, "RUN_NOT_FOUND", "Workflow run not found")
-        if (run.app_id, run.policy_id) != (identity.app_id, identity.policy_id):
-            return h2a_error(
-                403, "FORBIDDEN", "the run does not act for the parent request's app and policy"
-            )
+        run = await service.cancel_run(run.workflow_id, run.run_id)
         return JSONResponse(_run_payload(run))
 
     return router
@@ -299,6 +379,10 @@ def _run_payload(run) -> dict:
         "workflow_id": run.workflow_id,
         "status": run.status,
         "exit_reason": run.exit_reason,
+        "tick": run.tick,
+        "next_tick_at": run.next_tick_at,
+        "schedule": run.schedule,
+        "created_at": run.created_at,
         "result": run.result,
         "error": run.error,
     }

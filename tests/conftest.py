@@ -1245,6 +1245,11 @@ class _TestWorkflowStore:
         runs.sort(key=lambda r: r.created_at, reverse=sort_desc)
         return runs[offset : offset + limit]
 
+    async def list_session_runs(self, origin_session_id: str, *, limit: int = 20):
+        runs = [r for r in self._runs.values() if r.origin_session_id == origin_session_id]
+        runs.sort(key=lambda r: (r.created_at, r.run_id), reverse=True)
+        return runs[:limit]
+
     async def get_run_steps(self, run_id: str, *, tick=None):
         steps = [
             s for (rid, t, _), s in self._steps.items()

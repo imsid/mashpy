@@ -52,8 +52,10 @@ inside a `CodeStep` when its external effects use stable identities.
 ## Change Rules
 - Keep this package focused on execution, registration, and storage. No
   transport clients here.
-- Workflows are defined in Python at build time (pydantic models + callables);
-  there is no over-the-wire workflow registration.
+- Registered workflows are defined in Python at build time (pydantic models +
+  callables); there is no over-the-wire workflow registration. A composed
+  definition runs without being registered, only through the companion's
+  `/h2a/workflow-runs`, and passes the same `validate_definition`.
 - If the agent-step envelope or output contract changes, update this package,
   the masher/pilot workflow agents that consume it, the README, and the tests
   together.

@@ -251,6 +251,25 @@ def validate_definition(
     return steps
 
 
+def steps_use_identity(steps: list[RunStep]) -> bool:
+    """Whether a run of these steps submits agent requests or uses the sandbox,
+    and so needs an app and a policy."""
+    return any(
+        isinstance(step, (AgentRunStep, SandboxRunStep))
+        or (isinstance(step, CodeStep) and step.agent_ids)
+        for step in steps
+    )
+
+
+def schema_errors(value: dict[str, Any], schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """Where ``value`` breaks ``schema``, shaped like pydantic's errors."""
+    validator = jsonschema.Draft202012Validator(schema)
+    return [
+        {"loc": list(error.absolute_path), "msg": error.message, "type": error.validator}
+        for error in sorted(validator.iter_errors(value), key=lambda e: list(e.absolute_path))
+    ]
+
+
 def output_fields(step: RunStep) -> set[str]:
     """The top-level fields a step's output declares."""
     if isinstance(step, CodeStep):
@@ -344,6 +363,8 @@ __all__ = [
     "input_required_fields",
     "load_definition",
     "output_fields",
+    "schema_errors",
+    "steps_use_identity",
     "resolve_steps",
     "schema_for",
     "validate_definition",

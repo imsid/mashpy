@@ -135,6 +135,20 @@ progress in a durable ledger, so a rerun of the step reattaches to the requests
 already started and skips the items already done. Masher's `run-experiment`
 steps work this way.
 
+## Composed workflows
+
+`start_run` also takes a `WorkflowDefinition` instead of a workflow id: a
+workflow the companion composed from the host's agents (agent steps), its
+registered code steps (code references) and sandbox code. It runs without
+being registered. Its `workflow_id` is a lowercase slug (the companion's start
+with `composed-`) that no registered workflow uses; its input is checked
+against the definition's `input_schema`. Only the companion starts one,
+through `POST /h2a/workflow-runs`, which copies the parent request's app,
+policy and session. Run reads (`get_run`, `list_runs`, `cancel_run`,
+`resume_run`, the step events and the stream) work for composed runs as for
+registered ones, and `list_session_runs(origin_session_id)` lists the runs a
+conversation started.
+
 ## The definition on the run
 
 A run stores the definition it executes in `workflow_runs.definition`

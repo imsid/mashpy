@@ -107,10 +107,15 @@ so a rerun appends nothing twice.
 The companion's requests take another path through `RequestRun`: `route.py`
 compacts the board when it is full, records the board position, classifies
 the message with one structured output call (`chat.end` 0), and starts the
-routed request, runs a workflow, answers `about` or asks the user to pick an
-agent. Its events carry dedupe keys like the loop's (`context.loaded`,
-`route.classify.completed`, `route.workflow_input.completed`), so a recovered
-companion request reads its choice back.
+routed request, starts a workflow run (filling its input with `chat.end` 1),
+composes and starts one (`chat.end` 1, and 2 for its one retry), lists the
+session's runs, answers `about` or asks the user to pick an agent. It never
+waits for a run: the run posts an exit event to the session when it ends. Its
+events carry dedupe keys like the loop's (`context.loaded`,
+`route.classify.completed`, `route.workflow_input.completed`,
+`route.compose.completed`, `route.compose.retry.completed`), and a run starts
+under the dedup key `{request_id}-route`, so a recovered companion request
+reads its choice back and gets back the run it started.
 
 An exception from any step ends the request with `fail_request`, whose payload
 is `classify_error(...)`: `error`, `error_type`, `error_code`, `retryable`.
