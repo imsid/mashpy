@@ -290,7 +290,10 @@ lifecycle.
     MCP tools), and `build_turn_agent` for each step, a cheap agent over a copy
     of the base registry plus the tools bound to the request (conversation
     tools, `search_cortex`, and for a request the companion routed
-    `read_board` and `search_board`); tools shut down once, with the runtime
+    `read_board` and `search_board`). A request a workflow step started runs
+    in auto mode: its turn agent drops every approval-gated tool, `AskUser`
+    and `browser_handoff`, since nobody watches a run. Tools shut down once,
+    with the runtime
   - runtime tool wiring
   - MCP tool wiring
   - web search tool wiring (reuses the MCP manager, registers plain tool names)

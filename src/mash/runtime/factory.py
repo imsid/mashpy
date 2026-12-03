@@ -12,6 +12,7 @@ from mash.skills.tool import SkillTool
 from ..core.agent import Agent
 from ..browser.sites import check_sites, request_sites
 from ..tools.browser import (
+    BROWSER_HANDOFF,
     BROWSER_NAVIGATE,
     BROWSER_SAVE,
     BROWSER_UPLOAD,
@@ -19,6 +20,7 @@ from ..tools.browser import (
     build_browser_tools,
     listing_sites,
 )
+from ..tools.ask_user import AskUserTool
 from ..tools.sandbox import SANDBOX_TOOL_NAMES, build_sandbox_tools
 from ..tools.runtime import RuntimeToolBuilder
 from ..tools.board import board_tools
@@ -126,7 +128,9 @@ def build_turn_agent(
     tools bound to the request: the conversation tools for its session and
     app, and ``search_cortex`` for its app. The request's policy narrows the
     sandbox and browser tools. A request the companion routed gets
-    ``read_board`` and ``search_board`` over its session.
+    ``read_board`` and ``search_board`` over its session. A request a workflow
+    step started runs in auto mode: nobody watches it, so it gets no tool that
+    needs a person.
     """
     base = self.agent
     config = replace(base.config)
@@ -147,7 +151,23 @@ def build_turn_agent(
     if cortex is not None and app_id:
         agent.tools.register(cortex.search_tool(app_id))
     apply_policy(self, agent, policy)
+    if parent_kind == "workflow":
+        drop_person_tools(agent)
     return agent
+
+
+def drop_person_tools(agent: Agent) -> None:
+    """Remove the tools that wait on a person: approval-gated ones, AskUser and
+    browser_handoff. A workflow run's agent steps get none, since nobody
+    watches a run; sign-ins happen beforehand in the session."""
+    names = agent.tools.list_tools()
+    for name in (
+        *agent.tools.tools_requiring_approval(names),
+        AskUserTool.name,
+        BROWSER_HANDOFF,
+    ):
+        if name in agent.tools:
+            agent.tools.unregister(name)
 
 
 def apply_policy(self: "AgentRuntime", agent: Agent, policy: dict[str, Any] | None) -> None:
