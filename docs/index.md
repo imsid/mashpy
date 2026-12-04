@@ -355,9 +355,3 @@ The Slack bot itself posts each message to
 ## Learnings
 
 - [**Prompt caching and the token meter**](posts/prompt-caching-token-meter.md): what an eval fan-out pays on a cold cache, read from real scoring runs
-
-## Applications
-
-- [**Pilot**](https://github.com/imsid/mashpy/tree/main/src/pilot) - a Mash host that answers questions about the codebase and builds Mash apps.
-- [**Masher**](https://github.com/imsid/mashpy/src/mash/agents/masher) - Mash's built-in eval workflows.
-- [**Crew**](https://github.com/imsid/crew) - a self-hosted crew of role-based agents for analytics and product work, with a CLI and a web UI.

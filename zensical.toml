@@ -12,12 +12,6 @@ repo_name = "imsid/mashpy"
 copyright = "Copyright &copy; 2026 The Mash authors"
 nav = [
     { "Home" = "index.md" },
-    { "Course" = [
-        { "Build an Agent Harness" = "course/index.md" },
-        { "Lesson 1: Write the Agent Spec" = "course/agent-spec.md" },
-        { "Lesson 2: Deploy the Host" = "course/deploy.md" },
-        { "Lesson 3: Use the CLI and REPL" = "course/cli-and-repl.md" },
-    ] },
     { "Posts" = [
         { "Start Here" = [
             { "General Concepts" = "posts/concepts.md" },
@@ -57,6 +51,12 @@ nav = [
         { "Learnings" = [
             { "Prompt Caching and the Token Meter" = "posts/prompt-caching-token-meter.md" },
         ] },
+    ] },
+    { "Course" = [
+        { "Build an Agent Harness" = "course/index.md" },
+        { "Lesson 1: Write the Agent Spec" = "course/agent-spec.md" },
+        { "Lesson 2: Deploy the Host" = "course/deploy.md" },
+        { "Lesson 3: Use the CLI and REPL" = "course/cli-and-repl.md" },
     ] },
 ]
 
