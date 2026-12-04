@@ -328,5 +328,41 @@ without starting it, so it needs no database and no API key.
 uv run python -c "from organizer.spec import build_host; build_host(); print('ok')"
 ```
 
-The host starts in the [next lesson](deploy.md), inside a Docker container
-next to Postgres.
+## How the pieces fit
+
+```mermaid
+flowchart TB
+    U["User"] -->|"message"| CLI["mash REPL"]
+    CLI -->|"event"| H["Host<br/>companion picks the agent"]
+    H -->|"request"| M
+
+    subgraph A["organizer: the harness you wrote"]
+        M["Model<br/>GeminiProvider + system prompt"]
+        T["Tools<br/>list_files, move_file"]
+        S["Skills<br/>organize-downloads"]
+        M -->|"tool call"| T
+        T -->|"result"| M
+        M -->|"Skill call"| S
+        S -->|"instructions"| M
+    end
+
+    M -->|"reply"| H
+    H -->|"reply"| CLI
+    CLI -->|"answer"| U
+    T -.->|"move_file waits for approval"| CLI
+```
+
+You type a message in the REPL. The CLI sends it to the host, the companion
+picks `organizer`, and the host starts a request on it. Inside the agent, Mash
+runs the loop: it calls the model with the system prompt and the conversation,
+and the model answers with a tool call, a `Skill` call or a reply. A tool
+call runs your function and its result goes back to the model. A `Skill` call
+puts the skill's instructions into the conversation. The loop repeats until
+the model replies, and the reply travels back through the host to the REPL. A
+`move_file` call stops on the way and waits for you to approve it in the REPL
+before it runs.
+
+Everything inside the box is what this lesson wrote: the provider and prompt
+in `build_llm` and `build_agent_config`, the tools in `build_tools`, the skill
+in `build_skills`. The host starts in the [next lesson](deploy.md), inside a
+Docker container next to Postgres.

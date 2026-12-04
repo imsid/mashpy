@@ -107,41 +107,29 @@ agent a `search_conversations` tool, which searches the agent's earlier turns
 in this session or, with `scope` set to `app`, in every session of the app.
 The detail view in the next section shows which one it used.
 
-Leave the REPL with `/exit`, then look at your sessions from the shell:
+`/resume` opens a list of the app's other sessions, each with its first
+message, its number of turns and the time since it was last used. Pick the
+first session to go back to it. The screen clears and the session replays as
+it ran: your messages, the tool calls, the approval questions with the
+answers you gave, and the replies. Messages you send now continue that
+conversation.
 
-```bash
-mash sessions
-mash history --session-id <id>
-```
-
-`mash sessions` lists the app's sessions, and `mash history` prints one
-session's turns. Pick a session back up in the REPL:
+Sessions outlive the REPL. Leave it with `/exit`, and start it again in an
+earlier session:
 
 ```bash
 mash repl --continue      # the most recent session
-mash repl --resume        # choose one from a list
+mash repl --resume        # choose one from the same list as /resume
 ```
 
-A resumed session replays as it ran: your messages, the tool calls, the
-approval questions with the answers you gave, and the replies.
+### When the companion asks
 
-For one message without the REPL, use `mash run`:
-
-```bash
-mash run "how many files are in my Downloads folder?"
-```
-
-It prints the answer and exits. A message that needs an approval cannot be
-answered there, so `mash run` cancels it and exits with status 2. The same
-happens when the companion can't tell which agent a message is for, and asks
-you to pick one. "how many files are in Documents?" can get that question,
-because the metadata talks about the Downloads folder. Start a message with
-`@organizer` to send it straight to the agent without routing, in `mash run`
-or in the REPL:
-
-```bash
-mash run "@organizer how many files are in Documents?"
-```
+Every message goes through the companion, even on a host with one agent. When
+it can't tell which agent a message is for, it asks you in the REPL with a
+menu of the host's agents, and you pick `Organizer`. A message that names the
+Downloads folder, or that follows earlier messages about it in the session,
+rarely needs that question, because the agent's metadata describes the
+Downloads folder.
 
 ## Reading a trace
 
