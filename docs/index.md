@@ -2,7 +2,6 @@
 title: Mash
 description: Self-hosted, durable runtime for building agentic applications where users and agents work together.
 hide:
-  - navigation
   - toc
 ---
 
