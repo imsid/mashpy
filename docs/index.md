@@ -46,7 +46,7 @@ pilot repl
 
 **Learn by building:**
 
-The [Build an Agent Harness](course/index.md) course writes a file-organizing
+The [Build an Agent Harness](course/agent-harness/index.md) course writes a file-organizing
 agent by hand, with tools, an approval step and a skill, then deploys it with
 Docker and Postgres and drives it from the CLI.
 
