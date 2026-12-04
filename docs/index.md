@@ -44,14 +44,6 @@ mash connect --api-base-url http://127.0.0.1:8000 --app-id pilot --policy-id me
 pilot repl
 ```
 
-**Learn by building:**
-
-The [Build an Agent Harness](course/agent-harness/index.md) course writes a file-organizing
-agent by hand, with tools, an approval step and a skill, then deploys it with
-Docker and Postgres and drives it from the CLI.
-
-Once you're ready to build your own agent, keep reading.
-
 ---
 
 **Install:**

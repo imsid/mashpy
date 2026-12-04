@@ -20,8 +20,25 @@ host that holds it. The next lesson deploys that host.
 
 ## Create the project
 
+By the end of this lesson the project looks like this:
+
+```text
+organizer/
+├── pyproject.toml
+├── downloads/            demo files for the agent to organize
+└── organizer/            the Python package
+    ├── __init__.py
+    ├── tools.py
+    ├── spec.py
+    └── skills/
+        └── organize-downloads/
+            └── SKILL.md
+```
+
+Start with the project folder and an empty package:
+
 ```bash
-mkdir -p organizer/organizer/skills/organize-downloads && cd organizer
+mkdir -p organizer/organizer && cd organizer
 touch organizer/__init__.py
 ```
 
@@ -175,6 +192,12 @@ description are listed in the `Skill` tool that Mash adds to the agent, and its
 body enters the conversation only when the model calls `Skill` with that name.
 The folder rules are long and only matter when the user asks for a cleanup, so
 they belong in a skill.
+
+Each skill gets its own folder under `organizer/skills/`:
+
+```bash
+mkdir -p organizer/skills/organize-downloads
+```
 
 ```markdown
 <!-- organizer/skills/organize-downloads/SKILL.md -->
@@ -331,36 +354,30 @@ uv run python -c "from organizer.spec import build_host; build_host(); print('ok
 ## How the pieces fit
 
 ```mermaid
-flowchart TB
-    U["User"] -->|"message"| CLI["mash REPL"]
-    CLI -->|"event"| H["Host<br/>companion picks the agent"]
-    H -->|"request"| M
+flowchart LR
+    U["User"] -->|"1"| CLI["mash REPL"]
+    CLI -->|"2"| H["Host"]
+    H -->|"3"| M
 
     subgraph A["organizer: the harness you wrote"]
-        M["Model<br/>GeminiProvider + system prompt"]
-        T["Tools<br/>list_files, move_file"]
-        S["Skills<br/>organize-downloads"]
-        M -->|"tool call"| T
-        T -->|"result"| M
-        M -->|"Skill call"| S
-        S -->|"instructions"| M
+        M["Call the model<br/>prompt + conversation"] -->|"4"| T["Run the tool<br/>or load the skill"]
+        T -->|"5"| M
     end
 
-    M -->|"reply"| H
-    H -->|"reply"| CLI
-    CLI -->|"answer"| U
-    T -.->|"move_file waits for approval"| CLI
+    M -->|"6"| H
+    H --> CLI --> U
 ```
 
-You type a message in the REPL. The CLI sends it to the host, the companion
-picks `organizer`, and the host starts a request on it. Inside the agent, Mash
-runs the loop: it calls the model with the system prompt and the conversation,
-and the model answers with a tool call, a `Skill` call or a reply. A tool
-call runs your function and its result goes back to the model. A `Skill` call
-puts the skill's instructions into the conversation. The loop repeats until
-the model replies, and the reply travels back through the host to the REPL. A
-`move_file` call stops on the way and waits for you to approve it in the REPL
-before it runs.
+1. You type a message in the REPL.
+2. The REPL sends it to the host, and the companion picks `organizer`.
+3. The host starts a request on `organizer`.
+4. Mash calls the model with the system prompt and the conversation. If the
+   model asks for a tool, Mash runs your function. If it asks for `Skill`,
+   Mash loads the skill's instructions. `move_file` first waits for you to
+   approve it in the REPL.
+5. The result goes back into the conversation and the loop returns to step 4.
+6. When the model replies without a tool call, the loop ends and the reply
+   goes back through the host to the REPL.
 
 Everything inside the box is what this lesson wrote: the provider and prompt
 in `build_llm` and `build_agent_config`, the tools in `build_tools`, the skill
