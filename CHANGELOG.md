@@ -9,6 +9,24 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.45.0](https://github.com/imsid/mashpy/compare/mashpy-v0.44.0...mashpy-v0.45.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **workflows:** scheduled, composed workflow runs that report back ([#312](https://github.com/imsid/mashpy/issues/312))
+
+### Features
+
+* **companion:** route an event to a named agent without classifying it ([#314](https://github.com/imsid/mashpy/issues/314)) ([741c86b](https://github.com/imsid/mashpy/commit/741c86b5aa4534e8e3eee47e37e382352e205fef))
+* **workflows:** scheduled, composed workflow runs that report back ([#312](https://github.com/imsid/mashpy/issues/312)) ([71846a7](https://github.com/imsid/mashpy/commit/71846a7b626146640a67b637925c710a0b6b63ce))
+
+
+### Bug Fixes
+
+* **docs:** deploy Pages from its own job so it never races the upload ([#315](https://github.com/imsid/mashpy/issues/315)) ([26158f7](https://github.com/imsid/mashpy/commit/26158f78bfa9b2906a615c59fe5e1be3425dad18))
+* **runtime:** ask each step's approval, and add the agent harness course ([#316](https://github.com/imsid/mashpy/issues/316)) ([b7325c4](https://github.com/imsid/mashpy/commit/b7325c43f54cab34a91ff2a767623ea39238f671))
+
 ## [0.44.0](https://github.com/imsid/mashpy/compare/mashpy-v0.43.0...mashpy-v0.44.0) (2026-11-30)
 
 
