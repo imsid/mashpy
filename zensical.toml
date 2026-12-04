@@ -53,10 +53,12 @@ nav = [
         ] },
     ] },
     { "Course" = [
-        { "Build an Agent Harness" = "course/index.md" },
-        { "Lesson 1: Write the Agent Spec" = "course/agent-spec.md" },
-        { "Lesson 2: Deploy the Host" = "course/deploy.md" },
-        { "Lesson 3: Use the CLI and REPL" = "course/cli-and-repl.md" },
+        { "Build an Agent Harness" = [
+            "course/index.md",
+            { "Lesson 1: Write the Agent Spec" = "course/agent-spec.md" },
+            { "Lesson 2: Deploy the Host" = "course/deploy.md" },
+            { "Lesson 3: Use the CLI and REPL" = "course/cli-and-repl.md" },
+        ] },
     ] },
 ]
 
