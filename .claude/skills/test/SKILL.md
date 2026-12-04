@@ -1,3 +1,8 @@
+---
+name: test
+description: "Test local mash changes against a real Mash host (the pilot deployment in Docker) by driving the HTTP API, the CLI, and the runtime tables. Use after implementing a change, before opening the PR."
+---
+
 # SKILL: test
 
 Test local mash changes against a real Mash host — the pilot deployment in
