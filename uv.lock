@@ -835,7 +835,7 @@ wheels = [
 
 [[package]]
 name = "mashpy"
-version = "0.45.0"
+version = "0.44.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
