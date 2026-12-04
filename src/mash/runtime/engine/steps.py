@@ -987,6 +987,9 @@ def commit_state(
         "done": done,
         "step_started_at": None,
     }
+    # The answer belongs to this step's action: the next step's approval is
+    # its own question.
+    updated.pop("interaction_response", None)
     if done and isinstance(structured_output_request, dict):
         tool_so = _extract_tool_structured_output(result_payloads)
         if tool_so is not None:

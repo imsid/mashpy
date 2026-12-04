@@ -45,7 +45,7 @@ The steps thread one dict through each other, held in memory:
 - `aggregate_usage`, `tool_usage`: token and tool usage so far
 - `action`: the model's planned action for this step, or `None` before planning
 - `result_payloads`: the tool results this step has so far
-- `interaction_response`: the answer to the action's interaction, once it has one
+- `interaction_response`: the answer to the action's interaction, once it has one; the step's commit drops it, so each step's approval is its own question
 - `signals`, `done`: set by the commit
 
 Every part of it is in the events, and `rebuild_request_state` puts it back

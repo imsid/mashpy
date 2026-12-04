@@ -20,7 +20,13 @@ from mash.runtime.engine import InteractionClosedError, InvalidInteractionRespon
 from mash.runtime.engine.engine import MAX_RECOVERIES
 from mash.runtime.engine.steps import derive_interaction_id, emit_interaction_ack
 from mash.runtime.events import RequestStatus, RuntimeEvent, RuntimeEventType
-from mash.testing.runtime_fixtures import TEST_IDENTITY, ToolCallingAgentSpec
+from mash.core.context import ToolCall
+from mash.core.llm.types import LLMContentBlock, LLMRequest, LLMResponse, LLMTokenUsage
+from mash.testing.runtime_fixtures import (
+    TEST_IDENTITY,
+    ToolCallingAgentSpec,
+    ToolCallingLLMProvider,
+)
 from mash.tools.ask_user import AskUserTool
 from mash.tools.base import ToolResult
 from mash.tools.registry import ToolRegistry
@@ -87,6 +93,31 @@ class _Spec(ToolCallingAgentSpec):
         tools = ToolRegistry()
         tools.register(self._tool)
         return tools
+
+
+class _TwoStepProvider(ToolCallingLLMProvider):
+    """Calls its tool in two separate steps, then answers."""
+
+    async def send(self, request: LLMRequest) -> LLMResponse:
+        results = sum(
+            1
+            for message in request.messages
+            for block in message.content
+            if block.type == "tool_result"
+        )
+        if results >= 2:
+            return await super().send(request)
+        call_id = f"call-{results + 1}"
+        return LLMResponse(
+            thought_summary="",
+            text="",
+            tool_calls=[ToolCall(id=call_id, name=self._tool_name, arguments={})],
+            content_blocks=[
+                LLMContentBlock.tool_call(tool_call_id=call_id, name=self._tool_name, arguments={})
+            ],
+            stop_reason="tool_call",
+            usage=LLMTokenUsage(input_tokens=2, output_tokens=1, total_tokens=3),
+        )
 
 
 class RequestEngineTests(unittest.IsolatedAsyncioTestCase):
@@ -302,6 +333,39 @@ class RequestEngineTests(unittest.IsolatedAsyncioTestCase):
                 await self._terminal(request_id)
 
                 self.assertEqual(tool.runs, 0)
+                await runtime.engine.close()
+
+    async def test_each_step_asks_its_own_approval(self) -> None:
+        for first, runs in (("approve", 2), ("deny", 1)):
+            with self.subTest(first=first):
+                tool = _GatedTool()
+                spec = _Spec(tool, tool_name="deploy", arguments={})
+                spec.provider = _TwoStepProvider(tool_name="deploy", arguments={})
+                runtime = await self._runtime(spec)
+                accepted = await runtime.submit_request(
+                    message="ship twice", session_id=f"s-two-{first}", **TEST_IDENTITY
+                )
+                request_id = accepted["request_id"]
+                [opened] = await self._wait_for(
+                    request_id, RuntimeEventType.INTERACTION_START.value
+                )
+                await runtime.answer_interaction(
+                    request_id, opened.payload["interaction_id"], first
+                )
+
+                # The second step's call is a new question, whatever the first answer was.
+                _, second = await self._wait_for(
+                    request_id, RuntimeEventType.INTERACTION_START.value, count=2
+                )
+                self.assertNotEqual(
+                    second.payload["interaction_id"], opened.payload["interaction_id"]
+                )
+                await runtime.answer_interaction(
+                    request_id, second.payload["interaction_id"], "approve"
+                )
+                await self._terminal(request_id)
+
+                self.assertEqual(tool.runs, runs)
                 await runtime.engine.close()
 
     async def test_an_answer_outside_the_schema_is_refused_and_runs_nothing(self) -> None:
