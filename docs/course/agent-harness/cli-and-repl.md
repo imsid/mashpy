@@ -213,8 +213,8 @@ context load and one `chat` span for the routing call.
 The `organizer` agent is a prompt, two tools, a skill and a provider, written
 in one spec. Mash runs the loop around it, pauses it for approvals, keeps its
 sessions in Postgres and records every step as a trace. To go further, the
-[Human-in-the-Loop](../posts/human-in-the-loop.md),
-[Skills](../posts/skills-on-demand.md) and
-[Reading a Trace](../posts/reading-a-trace.md) posts cover each part in more
-depth, and [How to Deploy a Mash Host](../posts/how-to-deploy.md) covers
+[Human-in-the-Loop](../../posts/human-in-the-loop.md),
+[Skills](../../posts/skills-on-demand.md) and
+[Reading a Trace](../../posts/reading-a-trace.md) posts cover each part in more
+depth, and [How to Deploy a Mash Host](../../posts/how-to-deploy.md) covers
 running a host on a server.
