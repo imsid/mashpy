@@ -20,8 +20,25 @@ host that holds it. The next lesson deploys that host.
 
 ## Create the project
 
+By the end of this lesson the project looks like this:
+
+```text
+organizer/
+├── pyproject.toml
+├── downloads/            demo files for the agent to organize
+└── organizer/            the Python package
+    ├── __init__.py
+    ├── tools.py
+    ├── spec.py
+    └── skills/
+        └── organize-downloads/
+            └── SKILL.md
+```
+
+Start with the project folder and an empty package:
+
 ```bash
-mkdir -p organizer/organizer/skills/organize-downloads && cd organizer
+mkdir -p organizer/organizer && cd organizer
 touch organizer/__init__.py
 ```
 
@@ -175,6 +192,12 @@ description are listed in the `Skill` tool that Mash adds to the agent, and its
 body enters the conversation only when the model calls `Skill` with that name.
 The folder rules are long and only matter when the user asks for a cleanup, so
 they belong in a skill.
+
+Each skill gets its own folder under `organizer/skills/`:
+
+```bash
+mkdir -p organizer/skills/organize-downloads
+```
 
 ```markdown
 <!-- organizer/skills/organize-downloads/SKILL.md -->
