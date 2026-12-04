@@ -331,36 +331,30 @@ uv run python -c "from organizer.spec import build_host; build_host(); print('ok
 ## How the pieces fit
 
 ```mermaid
-flowchart TB
-    U["User"] -->|"message"| CLI["mash REPL"]
-    CLI -->|"event"| H["Host<br/>companion picks the agent"]
-    H -->|"request"| M
+flowchart LR
+    U["User"] -->|"1"| CLI["mash REPL"]
+    CLI -->|"2"| H["Host"]
+    H -->|"3"| M
 
     subgraph A["organizer: the harness you wrote"]
-        M["Model<br/>GeminiProvider + system prompt"]
-        T["Tools<br/>list_files, move_file"]
-        S["Skills<br/>organize-downloads"]
-        M -->|"tool call"| T
-        T -->|"result"| M
-        M -->|"Skill call"| S
-        S -->|"instructions"| M
+        M["Call the model<br/>prompt + conversation"] -->|"4"| T["Run the tool<br/>or load the skill"]
+        T -->|"5"| M
     end
 
-    M -->|"reply"| H
-    H -->|"reply"| CLI
-    CLI -->|"answer"| U
-    T -.->|"move_file waits for approval"| CLI
+    M -->|"6"| H
+    H --> CLI --> U
 ```
 
-You type a message in the REPL. The CLI sends it to the host, the companion
-picks `organizer`, and the host starts a request on it. Inside the agent, Mash
-runs the loop: it calls the model with the system prompt and the conversation,
-and the model answers with a tool call, a `Skill` call or a reply. A tool
-call runs your function and its result goes back to the model. A `Skill` call
-puts the skill's instructions into the conversation. The loop repeats until
-the model replies, and the reply travels back through the host to the REPL. A
-`move_file` call stops on the way and waits for you to approve it in the REPL
-before it runs.
+1. You type a message in the REPL.
+2. The REPL sends it to the host, and the companion picks `organizer`.
+3. The host starts a request on `organizer`.
+4. Mash calls the model with the system prompt and the conversation. If the
+   model asks for a tool, Mash runs your function. If it asks for `Skill`,
+   Mash loads the skill's instructions. `move_file` first waits for you to
+   approve it in the REPL.
+5. The result goes back into the conversation and the loop returns to step 4.
+6. When the model replies without a tool call, the loop ends and the reply
+   goes back through the host to the REPL.
 
 Everything inside the box is what this lesson wrote: the provider and prompt
 in `build_llm` and `build_agent_config`, the tools in `build_tools`, the skill
