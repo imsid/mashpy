@@ -1,3 +1,8 @@
+---
+name: triage
+description: "Go from an informal bug report or feature request to a filed issue and open PR."
+---
+
 # SKILL: triage
 
 Go from an informal bug report or feature request to a filed issue and open PR.
