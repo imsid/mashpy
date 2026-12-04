@@ -48,12 +48,16 @@ Each entry records two sizes:
   `tokens`, so the size check reads one row.
 
 ```sql
--- src/mash/storage/migrations/026_board.sql (trimmed)
-ALTER TABLE memory_turns ADD COLUMN IF NOT EXISTS seq BIGINT;
-ALTER TABLE memory_turns ADD COLUMN IF NOT EXISTS tokens BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE memory_turns ADD COLUMN IF NOT EXISTS board_tokens BIGINT NOT NULL DEFAULT 0;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_turns_session_seq
-    ON memory_turns(session_id, seq);
+-- src/mash/storage/migrations/001_baseline.sql (trimmed)
+CREATE TABLE memory_turns (
+    ...
+    seq             BIGINT NOT NULL,
+    tokens          BIGINT NOT NULL DEFAULT 0,
+    board_tokens    BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX idx_memory_turns_session_seq
+    ON memory_turns (session_id, seq);
 ```
 
 The unique index holds because one event runs at a time per session, as

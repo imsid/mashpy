@@ -8,7 +8,7 @@ with `HostBuilder().enable_cortex(profile_max_chars=4000)`.
 - `models.py`: `CortexSettings`, `CortexEntry`, `CortexSnapshot`,
   `CortexAppInfo`, `EntryChange`, `CortexConflictError`.
 - `store.py`: `CortexStore` over `cortex_app` and `cortex_entry`
-  (migration `022_app_and_policy.sql`). It opens its own pool and uses an
+  (in the schema baseline `001_baseline.sql`). It opens its own pool and uses an
   in-memory backend for the `postgresql://test/runtime` sentinel. Every write
   bumps `cortex_app.version`.
 - `tools.py`: `CortexReader`, the profile block and `search_cortex`.

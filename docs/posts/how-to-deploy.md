@@ -543,11 +543,11 @@ Mash uses an ordered-file migration runner rather than a third-party tool. All M
 3. Reads all `.sql` files from `src/mash/storage/migrations/` in filename order.
 4. Applies any file not yet recorded in `_mash_migrations` and records the filename and timestamp so it is not applied again. The whole run is one transaction.
 
-The baseline (`001_baseline.sql`) is idempotent: all `CREATE TABLE` and `CREATE INDEX` statements use `IF NOT EXISTS`, so applying it against an existing database is a no-op.
+The baseline (`001_baseline.sql`) holds the whole schema. Earlier releases shipped 32 numbered migrations; they were folded into the baseline before any outside deployment existed.
 
 **Adding a migration:** Create a new file named `NNN_description.sql` (e.g. `002_add_model_column.sql`) in `src/mash/storage/migrations/`. The next startup applies it automatically. Write it to be rollback-safe.
 
-**Upgrading from an earlier deployment:** Releases up to 0.15 tracked runtime and memory migrations separately, in `_mash_migrations` and `_mash_memory_migrations`. The combined baseline applies cleanly on top of a database created by those runners: every statement is guarded, so existing tables and data are untouched, and the old `_mash_memory_migrations` table is simply left behind. `MASH_DATABASE_URL` is required; the agent raises `RuntimeError` at startup if it is unset.
+**Upgrading from an earlier deployment:** A database that applied all 32 old migrations already has this schema and already records `001_baseline.sql`, so it starts normally. Any other database should be dropped and recreated. `MASH_DATABASE_URL` is required; the agent raises `RuntimeError` at startup if it is unset.
 
 ## Environment variables
 

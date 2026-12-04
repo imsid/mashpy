@@ -260,18 +260,13 @@ cancelled at the deadline.
 
 ## Storage
 
-Three tables (in the shared schema baseline `001_baseline.sql`, with
-`workflow_runs.app_id`, `policy_id` and `policy` from
-`022_app_and_policy.sql`, `definition` from
-`029_workflow_run_definition.sql`, and the tick columns from
-`030_workflow_ticks.sql`, and `origin_session_id` from
-`031_workflow_origin_session.sql`), owned by the workflow layer:
+Three tables (in the shared schema baseline `001_baseline.sql`), owned by the
+workflow layer:
 
 - `workflow_runs` — one row per run (status, `workflow_input`, `definition`,
   `schedule`, `tick`, `next_tick_at`, `exit_reason`, `max_attempts`,
   `origin_session_id`, `dedup_key`,
-  `app_id`, `policy_id`, `policy`, `result`, timing, and `recoveries` from
-  `011_durable_state.sql`).
+  `app_id`, `policy_id`, `policy`, `result`, timing, and `recoveries`).
 - `workflow_steps` — one row per tick and step, keyed by
   `(run_id, tick, step_id)` (status, input/output snapshots, attempt,
   `agent_request_id`).
@@ -281,7 +276,7 @@ Three tables (in the shared schema baseline `001_baseline.sql`, with
 
 `WorkflowStore` ([`store.py`](./store.py)) is opened and shared by `Host`.
 
-A run that finishes takes a `finished_seq` (`010_otel_export.sql`), and the
+A run that finishes takes a `finished_seq`, and the
 host's OTLP exporter, when one is configured, exports runs in that order: a
 `mash.workflow <workflow_id>` root span with one `mash.workflow.step <step_id>`
 span per step, and each agent step's request nested under its step. See
