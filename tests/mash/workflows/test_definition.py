@@ -193,7 +193,7 @@ class ValidateDefinitionTests(unittest.TestCase):
             "code": "print('{}')",
             "output_schema": {"type": "object", "properties": {"low": {"type": "number"}}},
         }
-        with self.assertRaisesRegex(DefinitionError, "must output 'done'"):
+        with self.assertRaisesRegex(DefinitionError, "'done', 'notify' or both"):
             self._validate(self._composed(sandbox), scheduled=True)
         sandbox["output_schema"]["properties"]["done"] = {"type": "boolean"}
         self._validate(self._composed(sandbox), scheduled=True)

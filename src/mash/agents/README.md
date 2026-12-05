@@ -16,11 +16,13 @@
   host. Every event posted to a host starts on it. It runs no agent loop: its
   request classifies the message with one structured output call over an enum
   of the host's member agent ids, member workflow ids, `compose`, `runs`,
-  `about` and `unclear` (`classifier.py` holds the prompts, schemas and the
+  `schedule`, `about` and `unclear` (`classifier.py` holds the prompts, schemas and the
   text it answers with), then starts the chosen agent's request in the
   conversation's session, starts the chosen workflow's run and returns,
   composes a workflow from the host's agents and code steps and starts it,
-  lists the conversation's runs (`runs`, no model call), answers `about` from
+  lists the conversation's runs (`runs`, no model call), edits, pauses,
+  resumes or cancels one of the conversation's schedules (`schedule`, one more
+  call with `SCHEDULE_PROMPT`), answers `about` from
   the host's descriptions or asks the user to pick an agent. A run reports
   back to the conversation with an exit event when it ends. The companion
   doesn't route that event: it writes the user a report on the run with one

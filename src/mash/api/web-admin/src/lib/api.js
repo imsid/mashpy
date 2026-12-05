@@ -203,6 +203,14 @@ export const api = {
       `/workflow/${encodeURIComponent(workflowId)}/runs/${encodeURIComponent(runId)}/resume`,
       { method: 'POST' },
     ),
+  listWorkflowSchedules: (params) => request('/workflow-schedules', { params }),
+  getWorkflowSchedule: (scheduleId) =>
+    request(`/workflow-schedules/${encodeURIComponent(scheduleId)}`),
+  changeWorkflowSchedule: (scheduleId, action) =>
+    request(
+      `/workflow-schedules/${encodeURIComponent(scheduleId)}/${encodeURIComponent(action)}`,
+      { method: 'POST' },
+    ),
   listWorkflowStepEvents: (workflowId, runId) =>
     request(
       `/workflow/${encodeURIComponent(workflowId)}/runs/${encodeURIComponent(runId)}/step-events`,

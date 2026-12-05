@@ -1,25 +1,35 @@
-export const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'cancelled', 'expired']);
-export const RUN_STATUSES = ['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled', 'expired'];
+export const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+export const RUN_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'];
+
+export const SCHEDULE_STATUSES = ['active', 'paused', 'ended'];
+
+// What an operator can do to a schedule in each status.
+export function scheduleActions(status) {
+  if (status === 'active') return ['pause', 'cancel'];
+  if (status === 'paused') return ['resume', 'cancel'];
+  return [];
+}
+
+// "ended" alone hides why: a schedule that failed out reads differently from
+// one whose workflow said done.
+export function scheduleStatusLabel(schedule) {
+  if (schedule.status === 'ended' && schedule.end_reason) return `ended: ${schedule.end_reason}`;
+  return schedule.status;
+}
+
+export function scheduleStatusTone(schedule) {
+  if (schedule.status === 'active') return 'emerald';
+  if (schedule.status === 'paused') return 'amber';
+  if (schedule.end_reason === 'failed') return 'rose';
+  return 'slate';
+}
 
 export function statusTone(status) {
   if (status === 'completed') return 'emerald';
   if (status === 'failed') return 'rose';
   if (status === 'running') return 'indigo';
-  if (['queued', 'pending', 'cancelled', 'expired'].includes(status)) return 'slate';
+  if (['queued', 'pending', 'cancelled'].includes(status)) return 'slate';
   return 'amber';
-}
-
-// Seconds as the largest whole unit that fits: 2h, 10m, 45s.
-export function formatEvery(seconds) {
-  const value = Number(seconds);
-  if (value >= 3600 && value % 3600 === 0) return `${value / 3600}h`;
-  if (value >= 60 && value % 60 === 0) return `${value / 60}m`;
-  return `${value}s`;
-}
-
-// The ticks a run has stored steps for, oldest first.
-export function runTicks(runSteps = []) {
-  return [...new Set(runSteps.map((step) => Number(step.tick) || 0))].sort((a, b) => a - b);
 }
 
 export function workflowType(workflow) {
@@ -150,7 +160,7 @@ export function mergeWorkflowSteps(definitionSteps = [], runSteps = []) {
 
 export function workflowEventKey(event) {
   return [
-    event.tick || 0, event.step_id || '', event.attempt || 0, event.event_type || '', event.seq || 0,
+    event.step_id || '', event.attempt || 0, event.event_type || '', event.seq || 0,
   ].join(':');
 }
 

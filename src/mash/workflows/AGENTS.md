@@ -22,20 +22,27 @@ inside a `CodeStep` when its external effects use stable identities.
   steps are stored as references (registered workflow id + step id) and are
   the only thing the engine looks up in the registry. A run whose reference no
   longer resolves fails at start.
-- A run repeats its steps once per tick. No schedule means one tick; with a
-  schedule the last step's `done` ends the run, otherwise it waits for
-  `next_tick_at` or expires. A waiting run holds no runner slot. Schedules stay
-  within `schedule.py`'s bounds. Steps, step events and agent request ids are
-  keyed by tick.
-- A run that ends posts `run:<run_id>:exit` (source `workflow`) to its
-  `origin_session_id`, if it has one. Agent steps always run in
+- A run is one pass through its steps. Only a schedule repeats: it fires a new
+  run at the times of its cron expression (5 fields, UTC), and its next run is
+  due at the first cron time after the previous run ended, so its runs never
+  overlap. Crons stay within `schedule.py`'s bounds. A schedule's run ids are
+  its token plus a run number, so firing twice writes one run.
+- A scheduled workflow's last step outputs `done`, `notify` or both. `done:
+  true` ends the schedule; `MAX_FAILURES_IN_A_ROW` failed runs pause it.
+  Settling a schedule after its run ends happens once per run
+  (`settled_run_id`), and recovery settles any run that ended unsettled.
+- A one-off run that ends, and a scheduled run that fails or says `notify:
+  true`, posts `run:<run_id>:exit` (source `workflow`) to its
+  `origin_session_id`; a schedule that ends posts
+  `schedule:<schedule_id>:end`. Agent steps always run in
   `run_session_id(run_id)`, never the origin session.
-- A failing step gets `max_attempts` attempts before its tick fails the run.
-  Cancel stops a tick at a step boundary, never mid-step.
+- A failing step gets `max_attempts` attempts before the run fails. Cancel
+  stops a run at a step boundary, never mid-step. A schedule's run is never
+  resumed: its next run is the retry.
 - State threads forward: step *n*'s output merges over `workflow_input` into step
   *n+1*'s input; the final step's output is the run result.
-- The workflow layer owns its persistence — `workflow_runs`, `workflow_steps`,
-  `workflow_step_events` via `WorkflowStore`. Run history and step audit come
+- The workflow layer owns its persistence: `workflow_runs`, `workflow_steps`,
+  `workflow_step_events` and `workflow_schedules` via `WorkflowStore`. Run history and step audit come
   from the store, not agent memory turns.
 - A run's durable state is its store rows: a run continues by skipping its
   `completed` steps and threading their stored outputs. Store writes are
@@ -73,8 +80,9 @@ inside a `CodeStep` when its external effects use stable identities.
   (`tests/mash/workflows/test_forward_engine.py`).
 - Verify store-backed service reads and `resume_run`
   (`tests/mash/workflows/test_service_store.py`).
-- Verify ticks, schedules, expiry, retries, cancel and the due-run scheduler
-  (`tests/mash/workflows/test_ticks.py`).
+- Verify one-off runs, retries, cancel, schedule firing, settling, pause,
+  resume and the due-schedule scheduler (`tests/mash/workflows/test_schedules.py`)
+  and the schedule store against Postgres (`tests/mash/workflows/test_store.py`).
 - Verify definition serialization, resolution and schema coercion
   (`tests/mash/workflows/test_definition.py`), and that recovery runs the
   stored definition (`tests/mash/workflows/test_runner_identity.py`).

@@ -2,7 +2,7 @@
 
 Each run gets a folder of its own in its policy's sandbox, under its own uid,
 named from the run id. A step writes its code to
-``steps/t<tick>/<ordinal>-a<attempt>/step.py`` there, runs it with the input as
+``steps/<ordinal>-a<attempt>/step.py`` there, runs it with the input as
 JSON on stdin and stdout redirected to ``output.json`` next to it, and reads
 that file back. Stderr comes back with a failure so the error says why.
 """
@@ -34,7 +34,6 @@ async def run_sandbox_step(
     step: SandboxRunStep,
     *,
     run_id: str,
-    tick: int,
     ordinal: int,
     attempt: int,
     policy_id: str | None,
@@ -51,7 +50,7 @@ async def run_sandbox_step(
         raise RuntimeError(f"policy '{policy_id}' has no sandbox")
 
     folder = run_folder_id(run_id)
-    step_dir = f"steps/t{tick}/{ordinal}-a{attempt}"
+    step_dir = f"steps/{ordinal}-a{attempt}"
     response = await sandboxes.write_file(
         policy_id, agent_id=folder, path=f"{step_dir}/step.py", data=step.code.encode()
     )

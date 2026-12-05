@@ -618,7 +618,6 @@ class WorkflowRelayClient:
         *,
         parent_request_id: str,
         workflow_input: Dict[str, Any],
-        schedule: Optional[Dict[str, Any]] = None,
         max_attempts: int = 1,
         dedup_key: Optional[str] = None,
         timeout: float = 30.0,
@@ -634,8 +633,6 @@ class WorkflowRelayClient:
             "input": dict(workflow_input),
             "max_attempts": max_attempts,
         }
-        if schedule is not None:
-            payload["schedule"] = dict(schedule)
         if dedup_key is not None:
             payload["dedup_key"] = dedup_key
         try:
@@ -654,6 +651,115 @@ class WorkflowRelayClient:
             raise WorkflowDefinitionRefusedError(AgentClient._extract_message(response))
         if response.status_code not in (200, 202):
             raise self._error("POST composed run", response)
+        return response.json()
+
+    async def post_composed_schedule(
+        self,
+        definition: Dict[str, Any],
+        *,
+        parent_request_id: str,
+        workflow_input: Dict[str, Any],
+        cron: str,
+        until: Optional[float] = None,
+        run_now: bool = False,
+        max_attempts: int = 1,
+        dedup_key: Optional[str] = None,
+        timeout: float = 30.0,
+    ) -> dict[str, Any]:
+        """Schedule a composed workflow for the parent request; a known
+        ``dedup_key`` returns its schedule.
+
+        Raises ``WorkflowInputError`` for input the definition refuses and
+        ``WorkflowDefinitionRefusedError`` for a definition or cron the host
+        refuses.
+        """
+        payload: Dict[str, Any] = {
+            "parent": {"request_id": parent_request_id},
+            "definition": dict(definition),
+            "input": dict(workflow_input),
+            "cron": cron,
+            "until": until,
+            "run_now": run_now,
+            "max_attempts": max_attempts,
+        }
+        if dedup_key is not None:
+            payload["dedup_key"] = dedup_key
+        try:
+            response = await self._session().post(
+                f"{self.base_url}/workflow-schedules", json=payload, timeout=timeout
+            )
+        except httpx.HTTPError as exc:
+            raise AgentUnavailableError(f"POST composed schedule failed: {exc}") from exc
+        if response.status_code == 422:
+            try:
+                error = response.json().get("error") or {}
+            except ValueError:
+                error = {}
+            raise WorkflowInputError(list(error.get("details") or []))
+        if response.status_code == 400:
+            raise WorkflowDefinitionRefusedError(AgentClient._extract_message(response))
+        if response.status_code not in (200, 202):
+            raise self._error("POST composed schedule", response)
+        return response.json()
+
+    async def list_session_schedules(
+        self, *, parent_request_id: str, timeout: float = 10.0
+    ) -> list[dict[str, Any]]:
+        """The schedules the parent request's session set up, newest first."""
+        try:
+            response = await self._session().get(
+                f"{self.base_url}/schedules",
+                params={"parent_request_id": parent_request_id},
+                timeout=timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise AgentUnavailableError(f"GET session schedules failed: {exc}") from exc
+        if response.status_code != 200:
+            raise self._error("GET session schedules", response)
+        return list(response.json().get("schedules") or [])
+
+    async def change_session_schedule(
+        self, schedule_id: str, action: str, *, parent_request_id: str, timeout: float = 10.0
+    ) -> dict[str, Any]:
+        """Pause, resume or cancel one of the parent request's session's schedules."""
+        try:
+            response = await self._session().post(
+                f"{self.base_url}/schedules/{schedule_id}/{action}",
+                json={"parent": {"request_id": parent_request_id}},
+                timeout=timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise AgentUnavailableError(f"POST {action} schedule failed: {exc}") from exc
+        if response.status_code != 200:
+            raise self._error(f"POST {action} schedule", response)
+        return response.json()
+
+    async def edit_session_schedule(
+        self,
+        schedule_id: str,
+        changes: Dict[str, Any],
+        *,
+        parent_request_id: str,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        """Edit one of the parent request's session's schedules.
+
+        ``changes`` names the fields that change: ``cron``, ``until`` (epoch
+        seconds, or None to remove the end), ``input`` and ``max_attempts``.
+        """
+        try:
+            response = await self._session().post(
+                f"{self.base_url}/schedules/{schedule_id}/edit",
+                json={**changes, "parent": {"request_id": parent_request_id}},
+                timeout=timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise AgentUnavailableError(f"POST edit schedule failed: {exc}") from exc
+        if response.status_code == 422:
+            details = (response.json().get("error") or {}).get("details")
+            raise WorkflowInputError(details if isinstance(details, list) else [str(details)])
+        if response.status_code != 200:
+            raise self._error("POST edit schedule", response)
         return response.json()
 
     async def list_session_runs(

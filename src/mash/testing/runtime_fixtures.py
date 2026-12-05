@@ -124,6 +124,8 @@ class RoutingLLMProvider(LLMProvider):
     that returns it. ``workflow_input`` is the input call's answer.
     ``compose`` is the compose call's answers, one per call, the last repeated.
     ``report`` is the report call's text, for a run's exit event.
+    ``schedule`` answers the schedule change call: a function of the open
+    schedules' ids that returns the call's output.
     """
 
     def __init__(
@@ -133,9 +135,11 @@ class RoutingLLMProvider(LLMProvider):
         workflow_input: dict[str, Any] | None = None,
         compose: list[dict[str, Any]] | None = None,
         report: str = "The run finished.",
+        schedule: Callable[[list[str]], dict[str, Any]] | None = None,
         delay_seconds: float = 0.0,
     ) -> None:
         self._route = route
+        self._schedule = schedule
         self._report = report
         self._workflow_input = dict(workflow_input or {})
         self._compose = list(compose or [])
@@ -164,6 +168,9 @@ class RoutingLLMProvider(LLMProvider):
             text = json.dumps({"route": route})
         elif "report" in (schema.get("properties") or {}):
             text = json.dumps({"report": self._report})
+        elif "reply" in (schema.get("properties") or {}) and self._schedule is not None:
+            ids = [i for i in schema["properties"]["schedule_id"]["enum"] if i]
+            text = json.dumps(self._schedule(ids))
         elif "steps" in (schema.get("properties") or {}):
             text = json.dumps(self._compose.pop(0) if len(self._compose) > 1 else self._compose[0])
         else:

@@ -83,6 +83,7 @@ class RetentionPurgeTests(unittest.IsolatedAsyncioTestCase):
             conn.execute("DELETE FROM runtime_request_seq WHERE request_id LIKE %s", (like,))
             conn.execute("DELETE FROM workflow_step_events WHERE run_id LIKE %s", (like,))
             conn.execute("DELETE FROM workflow_runs WHERE run_id LIKE %s", (like,))
+            conn.execute("DELETE FROM workflow_schedules WHERE schedule_id LIKE %s", (like,))
             conn.execute("DELETE FROM eval WHERE eval_id LIKE %s", (like,))
             conn.execute("DELETE FROM events WHERE session_id LIKE %s", (like,))
             conn.execute("DELETE FROM sessions WHERE session_id LIKE %s", (like,))
@@ -217,6 +218,28 @@ class RetentionPurgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(counts["requests"], 2)
         self.assertGreaterEqual(counts["workflow_runs"], 1)
 
+    async def test_purge_deletes_schedules_that_ended_before_the_window(self) -> None:
+        def _schedule(name: str, status: str, ended_at: float | None) -> str:
+            schedule_id = f"{self.tag}-{name}"
+            self._sql(
+                "INSERT INTO workflow_schedules "
+                "(schedule_id, workflow_id, definition, cron, status, created_at, ended_at) "
+                "VALUES (%s, 'wf', '{}', '0 7 * * *', %s, %s, %s)",
+                (schedule_id, status, OLD, ended_at),
+            )
+            return schedule_id
+
+        old_ended = _schedule("old-ended", "ended", OLD)
+        old_paused = _schedule("old-paused", "paused", None)
+        new_ended = _schedule("new-ended", "ended", RECENT)
+
+        counts = await purge(self.pool, cutoff=CUTOFF)
+
+        self.assertFalse(self._exists("workflow_schedules", "schedule_id", old_ended))
+        for schedule_id in (old_paused, new_ended):
+            self.assertTrue(self._exists("workflow_schedules", "schedule_id", schedule_id))
+        self.assertGreaterEqual(counts["workflow_schedules"], 1)
+
     async def test_purge_drains_more_than_one_batch(self) -> None:
         from mash.storage import retention as retention_module
 
@@ -242,7 +265,12 @@ class RetentionPurgeTests(unittest.IsolatedAsyncioTestCase):
             del pool
             cutoffs.append(cutoff)
             ran.set()
-            return {"requests": 0, "unowned_events": 0, "workflow_runs": 0}
+            return {
+                "requests": 0,
+                "unowned_events": 0,
+                "workflow_runs": 0,
+                "workflow_schedules": 0,
+            }
 
         original = retention_module.purge
         retention_module.purge = _record

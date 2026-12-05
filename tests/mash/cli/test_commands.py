@@ -22,6 +22,9 @@ class _FakeClient:
         self.workflow_run_extra: dict[str, Any] = {}
         self.session_runs: list[dict[str, Any]] = []
         self.session_events: list[dict[str, Any]] = []
+        self.schedules: list[dict[str, Any]] = []
+        self.schedule_requests: list[dict[str, Any]] = []
+        self.schedule_changes: list[tuple[str, str]] = []
         # The REPL runs the workflows its host lists.
         self.host_workflows: list[str] = ["changelog"]
         self.feedback: list[dict[str, Any]] = []
@@ -109,7 +112,6 @@ class _FakeClient:
         *,
         dedup_key: str | None = None,
         workflow_input: dict[str, Any] | None = None,
-        schedule: dict[str, Any] | None = None,
         max_attempts: int = 1,
         origin_session_id: str | None = None,
         app_id: str | None = None,
@@ -123,8 +125,6 @@ class _FakeClient:
             "policy_id": policy_id,
         }
         # Only what a test sets, so the plain-run expectations stay short.
-        if schedule is not None:
-            run["schedule"] = schedule
         if max_attempts != 1:
             run["max_attempts"] = max_attempts
         if origin_session_id is not None:
@@ -138,6 +138,46 @@ class _FakeClient:
 
     def list_session_runs(self, session_id: str, *, limit: int = 20):
         return list(self.session_runs)
+
+    def schedule_workflow(self, workflow_id: str, **kw: Any):
+        self.schedule_requests.append({"workflow_id": workflow_id, **kw})
+        return {
+            "schedule_id": "ms:host:changelog:abc",
+            "workflow_id": workflow_id,
+            "cron": kw["cron"],
+            "until": kw.get("until"),
+            "status": "active",
+            "next_fire_at": None if kw.get("run_now") else 9000.0,
+            "fires": 1 if kw.get("run_now") else 0,
+        }
+
+    def list_workflow_schedules(self, *, origin_session_id: str | None = None, limit: int = 50):
+        return [
+            s for s in self.schedules
+            if origin_session_id is None or s.get("origin_session_id") == origin_session_id
+        ]
+
+    def get_workflow_schedule(self, schedule_id: str):
+        return next(s for s in self.schedules if s["schedule_id"] == schedule_id)
+
+    def edit_workflow_schedule(self, schedule_id: str, changes: dict[str, Any]):
+        self.schedule_changes.append((schedule_id, changes))
+        return {
+            "schedule_id": schedule_id, "workflow_id": "changelog", "status": "active",
+            "cron": changes.get("cron", "0 7 * * *"), "until": changes.get("until"),
+            "next_fire_at": 9000.0, "fires": 2, "max_attempts": 1,
+            "workflow_input": changes.get("input", {"topic": "x"}),
+        }
+
+    def change_workflow_schedule(self, schedule_id: str, action: str):
+        self.schedule_changes.append((schedule_id, action))
+        status = {"pause": "paused", "resume": "active", "cancel": "ended"}[action]
+        return {
+            "schedule_id": schedule_id,
+            "status": status,
+            "end_reason": "cancelled" if action == "cancel" else None,
+            "next_fire_at": 9000.0 if action == "resume" else None,
+        }
 
     def list_events(self, session_id: str, *, after_seq: int = 0, limit: int | None = None):
         return [e for e in self.session_events if e["seq"] > after_seq]
@@ -421,23 +461,133 @@ class DefaultCommandTests(unittest.TestCase):
             ["Workflow: changelog", "Run ID: mw:host:changelog:abc", "Status: queued"],
         )
 
-    def test_workflow_run_schedules_and_reports_back_without_following(self) -> None:
+    def test_workflow_schedule_creates_a_schedule_that_reports_back(self) -> None:
         shell = self._build_shell()
         with patch("mash.cli.slash.deployment.time.time", return_value=1000.0), \
                 patch.object(shell.context.renderer, "info") as info, \
                 patch.object(shell.context.renderer, "muted") as muted:
-            _run(shell, "/workflow run changelog --every 10m --for 2h --attempts 3")
+            _run(
+                shell,
+                "/workflow schedule changelog --cron */10 * * * * --for 2h --now --attempts 3 "
+                "--input {\"topic\": \"x\"}",
+            )
         self.assertEqual(
-            _fake(shell).workflow_runs,
-            [{"workflow_id": "changelog", "dedup_key": None, "workflow_input": None,
-              "app_id": "app-1", "policy_id": "p-1",
-              "schedule": {"every": 600.0, "expires_at": 8200.0},
-              "max_attempts": 3, "origin_session_id": shell.context.session_id}],
+            _fake(shell).schedule_requests,
+            [{"workflow_id": "changelog", "cron": "*/10 * * * *", "until": 8200.0,
+              "run_now": True, "dedup_key": None, "workflow_input": {"topic": "x"},
+              "max_attempts": 3, "origin_session_id": shell.context.session_id,
+              "app_id": "app-1", "policy_id": "p-1"}],
         )
         lines = [call.args[0] for call in info.call_args_list]
-        self.assertIn("Ticks every 10m until its last step says done, or for 2h", lines)
-        self.assertNotIn("Workflow step scan started", lines)
-        muted.assert_called_once_with("It reports back to this conversation when it ends.")
+        self.assertEqual(lines[0], "Schedule ID: ms:host:changelog:abc")
+        self.assertTrue(lines[1].startswith("Runs changelog at cron */10 * * * * (UTC) until "))
+        self.assertEqual(lines[2], "The first run has started.")
+        muted.assert_called_once()
+
+    def test_workflow_schedule_takes_a_quoted_cron_and_a_key(self) -> None:
+        shell = self._build_shell()
+        shell.context.interactive = False
+        with patch.object(shell.context.renderer, "info") as info:
+            _run(shell, "/workflow schedule changelog --key daily --cron '0 7 * * 1-5'")
+        request = _fake(shell).schedule_requests[0]
+        self.assertEqual((request["cron"], request["until"], request["run_now"]), ("0 7 * * 1-5", None, False))
+        self.assertEqual(request["dedup_key"], "daily")
+        # One-shot: no conversation to report to.
+        self.assertIsNone(request["origin_session_id"])
+        self.assertEqual(info.call_args_list[-1].args[0], "Next run: 1970-01-01 02:30 UTC")
+
+    def test_workflow_schedule_usage_errors_are_local(self) -> None:
+        shell = self._build_shell()
+        for line in (
+            "/workflow schedule changelog",
+            "/workflow schedule changelog --cron 0 7 *",
+            "/workflow schedule changelog --cron 0 7 * * * --every 5m",
+        ):
+            with self.subTest(line=line), patch.object(shell.context.renderer, "error") as error:
+                _run(shell, line)
+                self.assertTrue(error.call_args.args[0].startswith("Usage: /workflow schedule"))
+        with patch.object(shell.context.renderer, "error") as error:
+            _run(shell, "/workflow schedule changelog --cron 0 7 * * * --for soon")
+        error.assert_called_once_with("--for takes a duration like 300, 30s, 10m, 2h or 7d")
+        self.assertEqual(_fake(shell).schedule_requests, [])
+
+    def test_workflow_schedules_lists_every_schedule(self) -> None:
+        shell = self._build_shell()
+        _fake(shell).schedules = [
+            {"schedule_id": "ms:1", "workflow_id": "changelog", "status": "paused",
+             "failures": 3, "cron": "0 7 * * *", "next_fire_at": None, "fires": 4},
+            {"schedule_id": "ms:0", "workflow_id": "changelog", "status": "ended",
+             "end_reason": "done", "cron": "*/10 * * * *", "fires": 2},
+        ]
+        with patch.object(shell.context.renderer, "table") as table:
+            _run(shell, "/workflow schedules")
+        rows = table.call_args.args[1]
+        self.assertEqual(rows[0], ["ms:1", "paused (3 failed runs)", "0 7 * * *", "", "4"])
+        self.assertEqual(rows[1][1], "ended (done)")
+
+    def test_workflow_pause_resume_and_cancel_take_a_schedule_id(self) -> None:
+        shell = self._build_shell()
+        with patch.object(shell.context.renderer, "info") as info:
+            _run(shell, "/workflow pause ms:1")
+            _run(shell, "/workflow resume ms:1")
+            _run(shell, "/workflow cancel ms:1")
+        self.assertEqual(
+            _fake(shell).schedule_changes, [("ms:1", "pause"), ("ms:1", "resume"), ("ms:1", "cancel")]
+        )
+        lines = [call.args[0] for call in info.call_args_list]
+        self.assertEqual(lines[0], "Schedule ms:1: paused")
+        self.assertEqual(lines[1], "Schedule ms:1: active, next run 1970-01-01 02:30 UTC")
+        self.assertEqual(lines[2], "Schedule ms:1: ended (cancelled)")
+        self.assertEqual(_fake(shell).workflow_cancels, [])
+
+    def test_workflow_edit_sends_only_the_fields_it_names(self) -> None:
+        shell = self._build_shell()
+        with patch("mash.cli.slash.deployment.time.time", return_value=1000.0), \
+                patch.object(shell.context.renderer, "table") as table:
+            _run(shell, "/workflow edit ms:1 --cron '30 8 * * *' --for 7d")
+            _run(shell, "/workflow edit ms:1 --no-end --attempts 2 --input {\"topic\": \"y\"}")
+        self.assertEqual(
+            _fake(shell).schedule_changes,
+            [
+                ("ms:1", {"cron": "30 8 * * *", "until": 1000.0 + 7 * 86400}),
+                ("ms:1", {"input": {"topic": "y"}, "until": None, "max_attempts": 2}),
+            ],
+        )
+        rows = dict(table.call_args_list[-1].args[1])
+        self.assertEqual(rows["input"], '{"topic": "y"}')
+
+    def test_workflow_edit_usage_errors_are_local(self) -> None:
+        shell = self._build_shell()
+        for line in (
+            "/workflow edit",
+            "/workflow edit ms:1",
+            "/workflow edit ms:1 --cron 0 7 *",
+            "/workflow edit ms:1 --every 5m",
+        ):
+            with self.subTest(line=line), patch.object(shell.context.renderer, "error") as error:
+                _run(shell, line)
+                self.assertTrue(error.call_args.args[0].startswith("Usage: /workflow edit"))
+        with patch.object(shell.context.renderer, "error") as error:
+            _run(shell, "/workflow edit ms:1 --for 2h --no-end")
+        error.assert_called_once_with("Pass --for or --no-end, not both")
+        self.assertEqual(_fake(shell).schedule_changes, [])
+
+    def test_workflow_status_of_a_schedule_shows_its_runs(self) -> None:
+        shell = self._build_shell()
+        _fake(shell).schedules = [
+            {"schedule_id": "ms:1", "workflow_id": "changelog", "status": "active",
+             "cron": "0 7 * * *", "next_fire_at": 9000.0, "fires": 1,
+             "runs": [{"run_id": "mw:1-1", "status": "completed", "started_at": 1.0,
+                       "finished_at": 2.0}],
+             "last_output": {"notify": True}},
+        ]
+        with patch.object(shell.context.renderer, "table") as table, \
+                patch.object(shell.context.renderer, "print") as print_:
+            _run(shell, "/workflow status ms:1")
+        fields = dict(table.call_args_list[0].args[1])
+        self.assertEqual((fields["status"], fields["cron"]), ("active", "0 7 * * * (UTC)"))
+        self.assertEqual(table.call_args_list[1].args[1][0][:2], ["mw:1-1", "completed"])
+        self.assertIn('"notify"', print_.call_args.args[0])
 
     def test_workflow_run_followed_does_not_report_back(self) -> None:
         shell = self._build_shell()
@@ -454,21 +604,6 @@ class DefaultCommandTests(unittest.TestCase):
         self.assertNotIn("origin_session_id", _fake(shell).workflow_runs[0])
         muted.assert_not_called()
 
-    def test_workflow_run_needs_both_every_and_for(self) -> None:
-        shell = self._build_shell()
-        with patch.object(shell.context.renderer, "error") as error:
-            _run(shell, "/workflow run changelog --every 10m")
-        error.assert_called_once_with("A scheduled run needs both --every and --for")
-        self.assertEqual(_fake(shell).workflow_runs, [])
-
-    def test_workflow_run_rejects_a_malformed_duration(self) -> None:
-        shell = self._build_shell()
-        with patch.object(shell.context.renderer, "error") as error:
-            _run(shell, "/workflow run changelog --every soon --for 2h")
-        error.assert_called_once_with(
-            "--every and --for take a duration like 300, 30s, 10m or 2h"
-        )
-
     def test_workflow_cancel_cancels_the_run(self) -> None:
         shell = self._build_shell()
         with patch.object(shell.context.renderer, "info") as info:
@@ -478,7 +613,7 @@ class DefaultCommandTests(unittest.TestCase):
         )
         info.assert_called_once_with("Cancelled run run-1")
 
-    def test_workflow_cancel_mid_tick_says_it_stops_at_the_next_step(self) -> None:
+    def test_workflow_cancel_of_a_running_run_says_it_stops_at_the_next_step(self) -> None:
         shell = self._build_shell()
         _fake(shell).cancel_status = "running"
         with patch.object(shell.context.renderer, "info") as info:
@@ -545,70 +680,68 @@ class DefaultCommandTests(unittest.TestCase):
         self.assertIn(["status", "completed"], rows)
         self.assertIn('"digest"', print_.call_args.args[0])
 
-    def test_workflow_status_shows_the_schedule_and_the_latest_tick(self) -> None:
+    def test_workflow_status_of_a_scheduled_run_names_its_schedule(self) -> None:
         shell = self._build_shell()
         _fake(shell).workflow_run_extra = {
-            "status": "waiting",
-            "tick": 1,
-            "next_tick_at": 1600.0,
-            "schedule": {"every": 600.0, "expires_at": 8200.0},
+            "schedule_id": "ms:1",
             "steps": [
-                {"tick": 0, "step_id": "check", "kind": "agent", "status": "completed", "attempt": 1},
-                {"tick": 1, "step_id": "check", "kind": "agent", "status": "completed", "attempt": 2},
+                {"step_id": "check", "kind": "agent", "status": "completed", "attempt": 2},
             ],
         }
         with patch.object(shell.context.renderer, "table") as table, \
-                patch.object(shell.context.renderer, "muted") as muted, \
                 patch.object(shell.context.renderer, "print"):
             _run(shell, "/workflow status changelog run-1")
         fields = dict(table.call_args_list[0].args[1])
-        self.assertEqual(fields["status"], "waiting")
-        self.assertTrue(fields["next_tick"].startswith("1 at "))
-        self.assertTrue(fields["schedule"].startswith("every 10m until "))
+        self.assertEqual(fields["schedule_id"], "ms:1")
         self.assertEqual(table.call_args_list[1].args[1], [["check", "agent", "completed", "2"]])
-        muted.assert_called_once_with("Steps of tick 1")
 
-    def test_workflow_runs_lists_the_conversations_runs(self) -> None:
+    def test_workflow_runs_lists_the_conversations_schedules_and_runs(self) -> None:
         shell = self._build_shell()
+        _fake(shell).schedules = [
+            {"schedule_id": "ms:1", "workflow_id": "changelog", "status": "active",
+             "cron": "0 7 * * *", "next_fire_at": 9000.0, "fires": 1,
+             "origin_session_id": shell.context.session_id},
+            {"schedule_id": "ms:other", "workflow_id": "changelog", "status": "active",
+             "cron": "0 7 * * *", "origin_session_id": "elsewhere"},
+        ]
         _fake(shell).session_runs = [
-            {"run_id": "r-2", "workflow_id": "changelog", "status": "waiting", "tick": 1,
-             "next_tick_at": 1600.0, "schedule": {"every": 600.0, "expires_at": 8200.0}},
-            {"run_id": "r-1", "workflow_id": "composed-watch", "status": "completed",
-             "exit_reason": "done", "finished_at": 900.0},
-            {"run_id": "r-0", "workflow_id": "changelog", "status": "cancelled",
-             "exit_reason": "cancelled", "finished_at": 800.0},
+            {"run_id": "r-1", "workflow_id": "changelog", "status": "completed",
+             "schedule_id": "ms:1", "finished_at": 900.0},
+            {"run_id": "r-0", "workflow_id": "composed-watch", "status": "cancelled",
+             "finished_at": 800.0},
         ]
         with patch.object(shell.context.renderer, "table") as table:
             _run(shell, "/workflow runs")
-        rows = table.call_args.args[1]
-        self.assertEqual(rows[0][:4], ["r-2", "changelog", "waiting", "every 10m"])
-        self.assertTrue(rows[0][4].startswith("tick 1 at "))
-        self.assertEqual(rows[1][:4], ["r-1", "composed-watch", "completed (done)", "once"])
-        self.assertTrue(rows[1][4].startswith("ended "))
-        self.assertEqual(rows[2][2], "cancelled")
+        schedules, runs = (call.args[1] for call in table.call_args_list)
+        self.assertEqual([row[0] for row in schedules], ["ms:1"])
+        self.assertEqual(runs[0][:4], ["r-1", "changelog", "completed", "ms:1"])
+        self.assertEqual(runs[1][:4], ["r-0", "composed-watch", "cancelled", "once"])
+        self.assertTrue(runs[1][4])
 
     def test_workflow_runs_without_runs_says_so(self) -> None:
         shell = self._build_shell()
         with patch.object(shell.context.renderer, "warn") as warn:
             _run(shell, "/workflow runs")
-        warn.assert_called_once_with("This conversation hasn't started any workflow runs.")
+        warn.assert_called_once_with(
+            "This conversation hasn't started any workflow runs or schedules."
+        )
 
     def test_workflow_runs_prints_each_new_report_once(self) -> None:
         shell = self._build_shell()
-        exit_line = "Workflow 'changelog' run r-1 exited: done. Last output: {\"rows\": 12}"
+        exit_line = "Workflow 'changelog' run r-1 ended: completed. Output: {\"rows\": 12}"
         _fake(shell).session_events = [
             {"seq": 1, "source": "user", "status": "completed", "event_id": "e-1",
              "message": "hi", "response": {"text": "hello"}},
             {"seq": 2, "source": "workflow", "status": "completed", "event_id": "run:r-1:exit",
              "message": exit_line, "response": {"text": "Imported 12 rows."}},
             {"seq": 3, "source": "workflow", "status": "running", "event_id": "run:r-2:exit",
-             "message": "Workflow 'changelog' run r-2 exited: done. Last output: {}"},
+             "message": "Workflow 'changelog' run r-2 ended: completed. Output: {}"},
         ]
         with patch.object(shell.context.renderer, "warn"), \
                 patch.object(shell.context.renderer, "muted") as muted, \
                 patch.object(shell.context.renderer, "markdown") as markdown:
             _run(shell, "/workflow runs")
-        muted.assert_called_once_with("Workflow 'changelog' run r-1 exited: done.")
+        muted.assert_called_once_with("Workflow 'changelog' run r-1 ended: completed.")
         markdown.assert_called_once_with("Imported 12 rows.")
         self.assertEqual(shell.reports_seen_seq, 2)
 
@@ -625,7 +758,7 @@ class DefaultCommandTests(unittest.TestCase):
         shell = self._build_shell()
         _fake(shell).session_events = [
             {"seq": 1, "source": "workflow", "status": "failed", "event_id": "run:r-1:exit",
-             "message": "Workflow 'changelog' run r-1 exited: failed.", "response": None,
+             "message": "Workflow 'changelog' run r-1 ended: failed.", "response": None,
              "error": {"message": "model unavailable"}},
         ]
         with patch.object(shell.context.renderer, "warn") as warn, \
@@ -638,7 +771,7 @@ class DefaultCommandTests(unittest.TestCase):
         with patch.object(shell.context.renderer, "error") as error:
             _run(shell, "/workflow run")
         error.assert_called_once_with(
-            "Usage: /workflow run <workflow_id> [dedup_key] [--every 10m --for 2h] "
+            "Usage: /workflow run <workflow_id> \\[dedup_key] "
             "[--attempts N] [--no-follow] [--input JSON_OBJECT]"
         )
         self.assertEqual(_fake(shell).workflow_runs, [])
@@ -647,7 +780,9 @@ class DefaultCommandTests(unittest.TestCase):
         shell = self._build_shell()
         with patch.object(shell.context.renderer, "error") as error:
             _run(shell, "/workflow nope")
-        error.assert_called_once_with("Usage: /workflow [list|run|runs|status|resume|cancel] ...")
+        error.assert_called_once_with(
+            "Usage: /workflow \\[list|run|schedule|schedules|edit|runs|status|pause|resume|cancel] ..."
+        )
 
     def test_workflow_without_subcommand_lists_workflows(self) -> None:
         shell = self._build_shell()

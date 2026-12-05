@@ -12,6 +12,8 @@ import Workflows from './routes/Workflows.jsx';
 import WorkflowDetail from './routes/WorkflowDetail.jsx';
 import WorkflowRuns from './routes/WorkflowRuns.jsx';
 import WorkflowRunDetail from './routes/WorkflowRunDetail.jsx';
+import Schedules from './routes/Schedules.jsx';
+import ScheduleDetail from './routes/ScheduleDetail.jsx';
 import Logs from './routes/Logs.jsx';
 import Thoughts from './routes/Thoughts.jsx';
 import Feedback from './routes/Feedback.jsx';
@@ -38,6 +40,8 @@ export default function App() {
           <Route path="runs" element={<WorkflowRuns />} />
           <Route path="workflows/:workflowId/runs" element={<WorkflowRuns />} />
           <Route path="workflows/:workflowId/runs/:runId" element={<WorkflowRunDetail />} />
+          <Route path="schedules" element={<Schedules />} />
+          <Route path="schedules/:scheduleId" element={<ScheduleDetail />} />
           <Route path="logs" element={<Logs />} />
           <Route path="thoughts" element={<Thoughts />} />
           <Route path="feedback" element={<Feedback />} />

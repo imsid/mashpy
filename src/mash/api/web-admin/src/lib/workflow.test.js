@@ -6,13 +6,15 @@ import {
   initialWorkflowInput,
   mergeWorkflowSteps,
   parseJsonObject,
+  scheduleActions,
+  scheduleStatusLabel,
+  scheduleStatusTone,
   schemaFields,
   validateWorkflowInput,
-  formatEvery,
-  runTicks,
   workflowEventKey,
   workflowType,
 } from './workflow.js';
+import { formatUtc } from './format.js';
 import { agentAnchor, buildAgentUsage } from './agent.js';
 
 const schema = {
@@ -76,16 +78,9 @@ test('catalog types and event keys are deterministic', () => {
   assert.equal(workflowType({ step_kinds: { code: 0, agent: 0, sandbox: 1 } }), 'sandbox');
   assert.equal(workflowType({ step_kinds: { agent: 1, sandbox: 1 } }), 'mixed');
   assert.equal(
-    workflowEventKey({ tick: 2, step_id: 'scan', attempt: 1, event_type: 'step.started', seq: 2 }),
-    '2:scan:1:step.started:2',
+    workflowEventKey({ step_id: 'scan', attempt: 1, event_type: 'step.started', seq: 2 }),
+    'scan:1:step.started:2',
   );
-});
-
-test('run ticks and schedule intervals', () => {
-  assert.deepEqual(runTicks([{ tick: 1 }, { tick: 0 }, { tick: 1 }, {}]), [0, 1]);
-  assert.equal(formatEvery(600), '10m');
-  assert.equal(formatEvery(7200), '2h');
-  assert.equal(formatEvery(90), '90s');
 });
 
 test('workflow event URLs encode definition and run ids', () => {
@@ -119,4 +114,22 @@ test('agent usage includes host membership and workflow step dependencies', () =
     { type: 'workflow', id: 'run-experiment', role: 'judge-rows' },
   ]);
   assert.equal(agentAnchor('eval-agent/judge'), 'agent-eval-agent%2Fjudge');
+});
+
+test('schedule actions follow its status', () => {
+  assert.deepEqual(scheduleActions('active'), ['pause', 'cancel']);
+  assert.deepEqual(scheduleActions('paused'), ['resume', 'cancel']);
+  assert.deepEqual(scheduleActions('ended'), []);
+});
+
+test('an ended schedule shows why it ended', () => {
+  assert.equal(scheduleStatusLabel({ status: 'ended', end_reason: 'done' }), 'ended: done');
+  assert.equal(scheduleStatusLabel({ status: 'paused', end_reason: null }), 'paused');
+  assert.equal(scheduleStatusTone({ status: 'ended', end_reason: 'failed' }), 'rose');
+  assert.equal(scheduleStatusTone({ status: 'paused' }), 'amber');
+});
+
+test('schedule times print in UTC', () => {
+  assert.equal(formatUtc(Date.UTC(2026, 11, 7, 7, 0) / 1000), '2026-12-07 07:00 UTC');
+  assert.equal(formatUtc(null), '—');
 });

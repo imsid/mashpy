@@ -56,6 +56,8 @@ def project_workflow_run(
             semconv.MASH_WORKFLOW_STATUS: run.status,
         },
     )
+    if getattr(run, "schedule_id", None):
+        root.attributes[semconv.MASH_WORKFLOW_SCHEDULE_ID] = run.schedule_id
     if run.status == _FAILED:
         root.status = STATUS_ERROR
         # An error's text can quote inputs, so it is content.
@@ -64,9 +66,9 @@ def project_workflow_run(
     spans: list[Span] = [root]
     logs = []
     observed_at = root.end_time or start
-    for step in sorted(steps, key=lambda s: (s.tick, s.ordinal)):
+    for step in sorted(steps, key=lambda s: s.ordinal):
         step_start = float(step.started_at or start)
-        step_key = f"step.{step.tick}.{step.step_id}"
+        step_key = f"step.{step.step_id}"
         span = Span(
             trace_id=trace_hex,
             span_id=span_id_hex(run.run_id, step_key),
@@ -80,7 +82,6 @@ def project_workflow_run(
                 semconv.MASH_WORKFLOW_STEP_ID: step.step_id,
                 semconv.MASH_WORKFLOW_STEP_KIND: step.kind,
                 semconv.MASH_WORKFLOW_STEP_ATTEMPT: int(step.attempt or 1),
-                semconv.MASH_WORKFLOW_STEP_TICK: int(step.tick),
             },
         )
         if step.status == _FAILED:

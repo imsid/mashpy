@@ -623,7 +623,13 @@ loop (`engine/route.py`):
    `{request_id}-route` and runs standalone. The companion writes one board
    entry (`type` `workflow_result`) with the input and outcome and ends with
    that text.
-5. `about` ends with the agents' and workflows' descriptions, with no model
+5. `schedule`: a second structured output call picks one of the session's
+   open schedules and an edit, pause, resume or cancel. The change goes
+   through `/h2a/schedules/{schedule_id}/{action}`, so only the session's own
+   schedules change; a refusal is the answer. A change writes one board entry
+   (metadata `workflow_schedule`) and ends with that text. With no open
+   schedule it answers so, with no second call.
+6. `about` ends with the agents' and workflows' descriptions, with no model
    call. `unclear` opens a `choice` interaction over the host's agents and
    routes to the one picked.
 

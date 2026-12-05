@@ -26,22 +26,31 @@ from .definition import (
 )
 from .engine import WorkflowRunner
 from .registry import WorkflowRegistry
-from .runs import make_run_id
-from .schedule import validate_schedule
+from .runs import make_run_id, make_schedule_id
+from .schedule import WorkflowScheduleError, next_fire_at, validate_schedule
 from .spec import WorkflowSpec
 from .store import (
+    END_CANCELLED,
+    END_UNTIL,
     RUN_CANCELLED,
     RUN_COMPLETED,
-    RUN_EXPIRED,
     RUN_QUEUED,
     RUN_TERMINAL,
-    RUN_WAITING,
+    SCHEDULE_ACTIVE,
+    SCHEDULE_ENDED,
+    SCHEDULE_OPEN,
+    SCHEDULE_PAUSED,
     RunDeduplicatedError,
+    ScheduleDeduplicatedError,
     WorkflowRunRecord,
+    WorkflowScheduleRecord,
 )
 
 # The most attempts a run may give each step.
 MAX_STEP_ATTEMPTS = 5
+
+# An edit leaves a field it doesn't name as it is; None is a value (no end).
+UNSET: Any = object()
 
 if TYPE_CHECKING:
     from mash.runtime.host.host import Host
@@ -68,13 +77,39 @@ class WorkflowRun:
     app_id: str | None = None
     policy_id: str | None = None
     result: dict[str, Any] | None = None
-    schedule: dict[str, Any] | None = None
-    tick: int = 0
-    next_tick_at: float | None = None
-    exit_reason: str | None = None
+    # The schedule that fired the run; None for a one-off run.
+    schedule_id: str | None = None
     max_attempts: int = 1
     steps: list[dict[str, Any]] | None = None
     # The steps the run stored and executes; only on a single-run read.
+    definition: dict[str, Any] | None = None
+
+
+@dataclass
+class WorkflowSchedule:
+    """One workflow schedule projected for public workflow APIs."""
+
+    schedule_id: str
+    workflow_id: str
+    cron: str
+    status: str
+    created_at: float
+    until: float | None = None
+    end_reason: str | None = None
+    next_fire_at: float | None = None
+    fires: int = 0
+    failures: int = 0
+    last_run_id: str | None = None
+    last_output: dict[str, Any] | None = None
+    workflow_input: dict[str, Any] | None = None
+    max_attempts: int = 1
+    dedup_key: str | None = None
+    origin_session_id: str | None = None
+    app_id: str | None = None
+    policy_id: str | None = None
+    ended_at: float | None = None
+    # Its newest runs and the steps each run copies; only on a single read.
+    runs: list[WorkflowRun] | None = None
     definition: dict[str, Any] | None = None
 
 
@@ -116,7 +151,7 @@ class WorkflowIdentityRequiredError(ValueError):
 
 
 class WorkflowResumeNotSupportedError(RuntimeError):
-    """Raised when a run cannot be resumed: it completed."""
+    """Raised when a run cannot be resumed: it completed, or a schedule fired it."""
 
     def __init__(self, run_id: str, status: str, message: str) -> None:
         self.run_id = run_id
@@ -130,6 +165,28 @@ class WorkflowDefinitionError(ValueError):
     def __init__(self, workflow_id: str, message: str) -> None:
         self.workflow_id = workflow_id
         super().__init__(f"workflow '{workflow_id}' can't run: {message}")
+
+
+class WorkflowScheduleEndedError(RuntimeError):
+    """Raised when an ended schedule is paused or resumed."""
+
+    def __init__(self, schedule_id: str) -> None:
+        self.schedule_id = schedule_id
+        super().__init__(f"workflow schedule '{schedule_id}' has ended")
+
+
+class DuplicateWorkflowScheduleError(RuntimeError):
+    """Raised when the same workflow dedup key already has an open schedule."""
+
+    def __init__(
+        self, workflow_id: str, dedup_key: str, existing_schedule: "WorkflowSchedule"
+    ) -> None:
+        self.workflow_id = workflow_id
+        self.dedup_key = dedup_key
+        self.existing_schedule = existing_schedule
+        super().__init__(
+            f"workflow '{workflow_id}' already has an open schedule for dedup key '{dedup_key}'"
+        )
 
 
 class DuplicateWorkflowRunError(RuntimeError):
@@ -223,10 +280,12 @@ class WorkflowService:
         offset: int = 0,
         sort_desc: bool = True,
         origin_session_id: str | None = None,
+        schedule_id: str | None = None,
     ) -> list[WorkflowRun]:
         """Stored runs: one workflow's, or every workflow's when ``workflow_id``
         is None. A composed workflow isn't registered, but its runs are listed.
-        ``origin_session_id`` keeps the runs that session started."""
+        ``origin_session_id`` keeps the runs that session started,
+        ``schedule_id`` the runs that schedule fired."""
         resolved_workflow_id = None
         if workflow_id is not None:
             resolved_workflow_id = str(workflow_id).strip()
@@ -244,42 +303,21 @@ class WorkflowService:
             offset=max(0, int(offset)),
             sort_desc=bool(sort_desc),
             origin_session_id=_normalize_optional_text(origin_session_id),
+            schedule_id=_normalize_optional_text(schedule_id),
         )
         return [_run_from_record(record) for record in records]
 
-    async def start_run(
+    def _prepare(
         self,
         workflow: "str | WorkflowDefinition",
         *,
-        workflow_input: dict[str, Any] | None = None,
-        schedule: dict[str, Any] | None = None,
-        max_attempts: int = 1,
-        dedup_key: str | None = None,
-        origin_session_id: str | None = None,
-        app_id: str | None = None,
-        policy_id: str | None = None,
-        policy: dict[str, Any] | None = None,
-    ) -> WorkflowRun:
-        """Start one run for an app under a policy, and return without waiting.
-
-        ``workflow`` is a registered workflow id, or a composed
-        :class:`WorkflowDefinition` (the companion's, through the host relay),
-        which runs without being registered. Both app and policy are required
-        when the workflow uses agents or the sandbox. The run snapshots the
-        policy now, or takes ``policy`` as its snapshot (a run the companion
-        starts takes its request's), and keeps it on resume. Raises
-        ``PolicyNotFoundError`` for an unknown policy.
-
-        ``schedule`` (``{"every": seconds, "expires_at": epoch seconds}``)
-        makes the run tick until its last step's output says ``done``; without
-        one the run ticks once. A scheduled run's last step must declare a
-        ``done`` output field. ``max_attempts`` is how many attempts each step
-        gets before its tick, and so the run, fails. When the run ends, the
-        host posts its exit event to ``origin_session_id``, if given.
-        """
-        normalized_dedup_key = _normalize_optional_text(dedup_key)
-        normalized_workflow_input = _normalize_workflow_input(workflow_input)
-        normalized_session_id = _normalize_optional_text(origin_session_id)
+        workflow_input: dict[str, Any],
+        app_id: str | None,
+        policy_id: str | None,
+        max_attempts: int,
+        scheduled: bool,
+    ) -> tuple[str, WorkflowDefinition]:
+        """Check a run or schedule of ``workflow`` can start; its id and definition."""
         if isinstance(workflow, WorkflowDefinition):
             definition = workflow
             resolved_workflow_id = _composed_workflow_id(definition.workflow_id)
@@ -299,14 +337,12 @@ class WorkflowService:
             validate_app_id(app_id)
         if policy_id is not None:
             validate_policy_id(policy_id)
-        now = time.time()
-        normalized_schedule = validate_schedule(schedule, now=now)
         try:
             steps = validate_definition(
                 definition,
                 self._workflow_registry,
                 has_agent=self._has_agent,
-                scheduled=normalized_schedule is not None,
+                scheduled=scheduled,
             )
         except DefinitionError as exc:
             raise WorkflowDefinitionError(resolved_workflow_id, str(exc)) from exc
@@ -314,23 +350,66 @@ class WorkflowService:
             raise WorkflowIdentityRequiredError(resolved_workflow_id)
         if input_model is not None:
             try:
-                input_model.model_validate(normalized_workflow_input)
+                input_model.model_validate(workflow_input)
             except ValidationError as exc:
                 raise WorkflowInputValidationError(
                     resolved_workflow_id,
                     exc.errors(include_url=False, include_context=False),
                 ) from exc
         elif definition.input_schema is not None:
-            errors = schema_errors(normalized_workflow_input, definition.input_schema)
+            errors = schema_errors(workflow_input, definition.input_schema)
             if errors:
                 raise WorkflowInputValidationError(resolved_workflow_id, errors)
         if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
             raise ValueError("max_attempts must be an integer")
         if not 1 <= max_attempts <= MAX_STEP_ATTEMPTS:
             raise ValueError(f"max_attempts must be between 1 and {MAX_STEP_ATTEMPTS}")
+        return resolved_workflow_id, definition
+
+    def _require_store(self) -> Any:
         store = self._workflow_store()
         if store is None:
             raise RuntimeError("the workflow store is not open; start the host first")
+        return store
+
+    async def start_run(
+        self,
+        workflow: "str | WorkflowDefinition",
+        *,
+        workflow_input: dict[str, Any] | None = None,
+        max_attempts: int = 1,
+        dedup_key: str | None = None,
+        origin_session_id: str | None = None,
+        app_id: str | None = None,
+        policy_id: str | None = None,
+        policy: dict[str, Any] | None = None,
+    ) -> WorkflowRun:
+        """Start one run for an app under a policy, and return without waiting.
+
+        ``workflow`` is a registered workflow id, or a composed
+        :class:`WorkflowDefinition` (the companion's, through the host relay),
+        which runs without being registered. Both app and policy are required
+        when the workflow uses agents or the sandbox. The run snapshots the
+        policy now, or takes ``policy`` as its snapshot (a run the companion
+        starts takes its request's), and keeps it on resume. Raises
+        ``PolicyNotFoundError`` for an unknown policy.
+
+        ``max_attempts`` is how many attempts each step gets before the run
+        fails. When the run ends, the host posts its exit event to
+        ``origin_session_id``, if given. To repeat a workflow, create a
+        schedule (:meth:`create_schedule`).
+        """
+        normalized_dedup_key = _normalize_optional_text(dedup_key)
+        normalized_workflow_input = _normalize_workflow_input(workflow_input)
+        resolved_workflow_id, definition = self._prepare(
+            workflow,
+            workflow_input=normalized_workflow_input,
+            app_id=app_id,
+            policy_id=policy_id,
+            max_attempts=max_attempts,
+            scheduled=False,
+        )
+        store = self._require_store()
         if policy_id is None:
             snapshot = None
         elif policy is not None:
@@ -344,14 +423,13 @@ class WorkflowService:
             status=RUN_QUEUED,
             workflow_input=normalized_workflow_input,
             definition=definition.model_dump(mode="json"),
-            schedule=normalized_schedule,
             max_attempts=max_attempts,
             dedup_key=normalized_dedup_key,
-            origin_session_id=normalized_session_id,
+            origin_session_id=_normalize_optional_text(origin_session_id),
             app_id=app_id,
             policy_id=policy_id,
             policy=snapshot,
-            created_at=now,
+            created_at=time.time(),
         )
         try:
             await store.create_run(record)
@@ -372,6 +450,286 @@ class WorkflowService:
             ) from exc
         await self._runner.start(record)
         return _run_from_record(record)
+
+    async def create_schedule(
+        self,
+        workflow: "str | WorkflowDefinition",
+        *,
+        cron: str,
+        until: float | None = None,
+        run_now: bool = False,
+        workflow_input: dict[str, Any] | None = None,
+        max_attempts: int = 1,
+        dedup_key: str | None = None,
+        origin_session_id: str | None = None,
+        app_id: str | None = None,
+        policy_id: str | None = None,
+    ) -> WorkflowSchedule:
+        """Schedule ``workflow`` to run at the times of ``cron`` (UTC).
+
+        The first run is due at the first cron time from now, or at once with
+        ``run_now``. Each next run is due at the first cron time after the
+        previous one ended. The schedule ends when a run's last step outputs
+        ``done: true``, when the next cron time falls after ``until``, or when
+        it is cancelled; it pauses after failed runs in a row. The last step
+        must declare ``done``, ``notify`` or both. Each run reads the policy
+        when it starts; the policy must exist now (``PolicyNotFoundError``).
+        Bounds: see :mod:`mash.workflows.schedule`.
+        """
+        normalized_dedup_key = _normalize_optional_text(dedup_key)
+        normalized_workflow_input = _normalize_workflow_input(workflow_input)
+        now = time.time()
+        timing = validate_schedule(cron, until, now=now)
+        resolved_workflow_id, definition = self._prepare(
+            workflow,
+            workflow_input=normalized_workflow_input,
+            app_id=app_id,
+            policy_id=policy_id,
+            max_attempts=max_attempts,
+            scheduled=True,
+        )
+        store = self._require_store()
+        if policy_id is not None:
+            await self._host.read_policy(policy_id)
+        record = WorkflowScheduleRecord(
+            schedule_id=make_schedule_id(self._runner_id, resolved_workflow_id),
+            workflow_id=resolved_workflow_id,
+            cron=timing["cron"],
+            until=timing["until"],
+            status=SCHEDULE_ACTIVE,
+            definition=definition.model_dump(mode="json"),
+            workflow_input=normalized_workflow_input,
+            max_attempts=max_attempts,
+            next_fire_at=now if run_now else next_fire_at(timing["cron"], now),
+            origin_session_id=_normalize_optional_text(origin_session_id),
+            app_id=app_id,
+            policy_id=policy_id,
+            dedup_key=normalized_dedup_key,
+            created_at=now,
+        )
+        if record.until is not None and record.next_fire_at > record.until:  # type: ignore[operator]
+            raise WorkflowScheduleError("the schedule's first run would fall after until")
+        try:
+            await store.create_schedule(record)
+        except ScheduleDeduplicatedError as exc:
+            existing = await store.get_schedule(exc.schedule_id)
+            raise DuplicateWorkflowScheduleError(
+                resolved_workflow_id,
+                normalized_dedup_key or "",
+                _schedule_from_record(existing if existing is not None else record),
+            ) from exc
+        if run_now:
+            await self._runner.fire(record.schedule_id, now=now)
+        self._runner.wake()
+        return await self.get_schedule(record.schedule_id)
+
+    async def list_schedules(
+        self,
+        *,
+        workflow_id: str | None = None,
+        origin_session_id: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[WorkflowSchedule]:
+        """Schedules, newest first, filtered by workflow, session or status."""
+        store = self._workflow_store()
+        if store is None:
+            return []
+        records = await store.list_schedules(
+            workflow_id=_normalize_optional_text(workflow_id),
+            origin_session_id=_normalize_optional_text(origin_session_id),
+            status=_normalize_optional_text(status),
+            limit=max(1, int(limit)),
+            offset=max(0, int(offset)),
+        )
+        return [_schedule_from_record(record) for record in records]
+
+    async def get_schedule(self, schedule_id: str, *, runs: int = 20) -> WorkflowSchedule:
+        """One schedule with its newest runs and the definition its runs copy."""
+        record = await self._require_schedule(schedule_id)
+        schedule = _schedule_from_record(record)
+        schedule.definition = self._serialize_run_definition(record.definition)
+        schedule.runs = await self.list_runs(
+            None, schedule_id=record.schedule_id, limit=max(1, int(runs))
+        )
+        return schedule
+
+    async def pause_schedule(self, schedule_id: str) -> WorkflowSchedule:
+        """Stop firing the schedule; a run in flight finishes. Idempotent."""
+        record = await self._require_schedule(schedule_id)
+        if record.status == SCHEDULE_ENDED:
+            raise WorkflowScheduleEndedError(record.schedule_id)
+        await self._workflow_store().update_schedule(
+            record.schedule_id,
+            statuses={SCHEDULE_ACTIVE},
+            values={"status": SCHEDULE_PAUSED, "next_fire_at": None},
+        )
+        return await self.get_schedule(record.schedule_id)
+
+    async def resume_schedule(self, schedule_id: str) -> WorkflowSchedule:
+        """Fire the schedule again from its next cron time. Idempotent.
+
+        Cron times missed while paused are skipped. A schedule resumed after
+        its ``until`` ends. A run still in flight books the next run when it
+        ends.
+        """
+        record = await self._require_schedule(schedule_id)
+        if record.status == SCHEDULE_ENDED:
+            raise WorkflowScheduleEndedError(record.schedule_id)
+        if record.status == SCHEDULE_ACTIVE:
+            return await self.get_schedule(record.schedule_id)
+        store = self._workflow_store()
+        now = time.time()
+        in_flight = bool(record.last_run_id) and record.settled_run_id != record.last_run_id
+        due = None if in_flight else next_fire_at(record.cron, now)
+        if due is not None and record.until is not None and due > record.until:
+            ended = await store.update_schedule(
+                record.schedule_id,
+                statuses={SCHEDULE_PAUSED},
+                values={
+                    "status": SCHEDULE_ENDED,
+                    "end_reason": END_UNTIL,
+                    "next_fire_at": None,
+                    "ended_at": now,
+                },
+            )
+            if ended is not None:
+                await self._runner.post_schedule_end(ended, None)
+        else:
+            await store.update_schedule(
+                record.schedule_id,
+                statuses={SCHEDULE_PAUSED},
+                values={"status": SCHEDULE_ACTIVE, "next_fire_at": due, "failures": 0},
+            )
+            self._runner.wake()
+        return await self.get_schedule(record.schedule_id)
+
+    async def edit_schedule(
+        self,
+        schedule_id: str,
+        *,
+        cron: str = UNSET,
+        until: float | None = UNSET,
+        workflow_input: dict[str, Any] = UNSET,
+        max_attempts: int = UNSET,
+    ) -> WorkflowSchedule:
+        """Change an open schedule's cron, until, input or attempts.
+
+        Fields left out keep their values; ``until=None`` removes the end. The
+        result must stay within the cron bounds, and an input must pass the
+        workflow's input contract. A new input replaces the old one whole and
+        drops the output the next run would have started from, so that run
+        starts from the new input. A run in flight keeps what it started with.
+        An active schedule waiting for its next run is due at the new cron's
+        next time; a paused one stays paused.
+        """
+        if all(v is UNSET for v in (cron, until, workflow_input, max_attempts)):
+            raise ValueError("an edit needs cron, until, input or max_attempts")
+        store = self._workflow_store()
+        for _ in range(3):
+            record = await self._require_schedule(schedule_id)
+            if record.status == SCHEDULE_ENDED:
+                raise WorkflowScheduleEndedError(record.schedule_id)
+            now = time.time()
+            timing = validate_schedule(
+                record.cron if cron is UNSET else cron,
+                record.until if until is UNSET else until,
+                now=now,
+            )
+            values: dict[str, Any] = {}
+            if timing["cron"] != record.cron:
+                values["cron"] = timing["cron"]
+            if until is not UNSET and timing["until"] != record.until:
+                values["until"] = timing["until"]
+            if workflow_input is not UNSET:
+                normalized = _normalize_workflow_input(workflow_input)
+                self._check_schedule_input(record, normalized)
+                values["workflow_input"] = normalized
+                values["last_output"] = None
+            if max_attempts is not UNSET:
+                if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
+                    raise ValueError("max_attempts must be an integer")
+                if not 1 <= max_attempts <= MAX_STEP_ATTEMPTS:
+                    raise ValueError(f"max_attempts must be between 1 and {MAX_STEP_ATTEMPTS}")
+                values["max_attempts"] = max_attempts
+            # Waiting for its next run (not paused, no run in flight): due at
+            # the new cron's next time.
+            due = record.next_fire_at
+            if record.status == SCHEDULE_ACTIVE and due is not None and "cron" in values:
+                due = next_fire_at(timing["cron"], now)
+                values["next_fire_at"] = due
+            if due is not None and timing["until"] is not None and due > timing["until"]:
+                raise WorkflowScheduleError("the schedule's next run would fall after until")
+            if not values:
+                return await self.get_schedule(record.schedule_id)
+            # Only while nothing moved since the read: a run that fired or a
+            # pause meanwhile reads it again.
+            updated = await store.update_schedule(
+                record.schedule_id,
+                statuses={record.status},
+                values=values,
+                expected={"next_fire_at": record.next_fire_at},
+            )
+            if updated is not None:
+                if "next_fire_at" in values:
+                    self._runner.wake()
+                return await self.get_schedule(record.schedule_id)
+        raise WorkflowScheduleError("the schedule kept changing; try the edit again")
+
+    def _check_schedule_input(
+        self, record: WorkflowScheduleRecord, workflow_input: dict[str, Any]
+    ) -> None:
+        """The input against the registered workflow's model, else the stored schema."""
+        try:
+            input_model = self._workflow_registry.get(record.workflow_id).input_model
+        except KeyError:
+            input_model = None
+        if input_model is not None:
+            try:
+                input_model.model_validate(workflow_input)
+            except ValidationError as exc:
+                raise WorkflowInputValidationError(
+                    record.workflow_id,
+                    exc.errors(include_url=False, include_context=False),
+                ) from exc
+            return
+        input_schema = (record.definition or {}).get("input_schema")
+        if input_schema is not None:
+            errors = schema_errors(workflow_input, input_schema)
+            if errors:
+                raise WorkflowInputValidationError(record.workflow_id, errors)
+
+    async def cancel_schedule(self, schedule_id: str) -> WorkflowSchedule:
+        """End the schedule for good and stop its run in flight at the next
+        step boundary. An ended schedule is returned as it is."""
+        record = await self._require_schedule(schedule_id)
+        store = self._workflow_store()
+        ended = await store.update_schedule(
+            record.schedule_id,
+            statuses=SCHEDULE_OPEN,
+            values={
+                "status": SCHEDULE_ENDED,
+                "end_reason": END_CANCELLED,
+                "next_fire_at": None,
+                "ended_at": time.time(),
+            },
+        )
+        if ended is not None:
+            if ended.last_run_id and ended.settled_run_id != ended.last_run_id:
+                await self._cancel_run_record(ended.last_run_id)
+            await self._runner.post_schedule_end(ended, None)
+        return await self.get_schedule(record.schedule_id)
+
+    async def _require_schedule(self, schedule_id: str) -> WorkflowScheduleRecord:
+        resolved = str(schedule_id or "").strip()
+        if not resolved:
+            raise ValueError("schedule_id is required")
+        store = self._workflow_store()
+        record = await store.get_schedule(resolved) if store is not None else None
+        if record is None:
+            raise WorkflowNotFoundError(f"workflow schedule '{resolved}' was not found")
+        return record
 
     async def get_run(self, workflow_id: str, run_id: str) -> WorkflowRun:
         """One run with its steps, registered or composed."""
@@ -401,21 +759,26 @@ class WorkflowService:
     async def cancel_run(self, workflow_id: str, run_id: str) -> WorkflowRun:
         """Cancel a run that hasn't ended.
 
-        A waiting or queued run ends at once. A tick in flight stops at its
-        next step boundary. A run that already ended is returned as it is.
+        A queued run ends at once. A run in flight stops at its next step
+        boundary. A run that already ended is returned as it is. Cancelling a
+        schedule's run leaves the schedule as it is; cancel the schedule to
+        stop it.
         """
         record = await self._require_run(workflow_id, run_id)
-        if record.status not in RUN_TERMINAL and not self._runner.request_cancel(
-            record.run_id
-        ):
-            store = self._workflow_store()
-            await store.finish_run(
-                record.run_id, status=RUN_CANCELLED, finished_at=time.time()
-            )
-            # A tick the scheduler started meanwhile stops at its next step.
-            self._runner.request_cancel(record.run_id)
-            await self._runner.post_exit(record.run_id)
+        await self._cancel_run_record(record.run_id)
         return await self.get_run(record.workflow_id, record.run_id)
+
+    async def _cancel_run_record(self, run_id: str) -> None:
+        store = self._workflow_store()
+        record = await store.get_run(run_id)
+        if record is None or record.status in RUN_TERMINAL:
+            return
+        if self._runner.request_cancel(record.run_id):
+            return
+        await store.finish_run(record.run_id, status=RUN_CANCELLED, finished_at=time.time())
+        # A run started meanwhile stops at its next step.
+        self._runner.request_cancel(record.run_id)
+        await self._runner.after_run(record.run_id)
 
     async def _require_run(self, workflow_id: str, run_id: str) -> WorkflowRunRecord:
         """The run, which must belong to ``workflow_id``; registered or composed."""
@@ -432,25 +795,31 @@ class WorkflowService:
         return record
 
     async def resume_run(self, workflow_id: str, run_id: str) -> WorkflowRun:
-        """Continue a run from its completed steps.
+        """Continue a one-off run from its completed steps.
 
-        A failed or cancelled run goes back in the queue and reruns its tick
-        from the first step that did not complete. An expired run is rejected
-        like a completed one. A queued, running or waiting run is left as it
-        is. See :class:`WorkflowResumeNotSupportedError`.
+        A failed or cancelled run goes back in the queue and reruns from the
+        first step that did not complete. A completed run, and any run a
+        schedule fired, is rejected: a schedule's next run is its retry. A
+        queued or running run is left as it is. See
+        :class:`WorkflowResumeNotSupportedError`.
         """
         record = await self._require_run(workflow_id, run_id)
         resolved_workflow_id, resolved_run_id = record.workflow_id, record.run_id
         store = self._workflow_store()
-        if record.status in (RUN_COMPLETED, RUN_EXPIRED):
+        if record.status == RUN_COMPLETED:
             raise WorkflowResumeNotSupportedError(
                 resolved_run_id,
                 record.status,
                 f"workflow run '{resolved_run_id}' already {record.status}; "
                 "start a new run instead",
             )
-        if record.status == RUN_WAITING:
-            return await self.get_run(resolved_workflow_id, resolved_run_id)
+        if record.schedule_id and record.status in RUN_TERMINAL:
+            raise WorkflowResumeNotSupportedError(
+                resolved_run_id,
+                record.status,
+                f"workflow run '{resolved_run_id}' belongs to schedule "
+                f"'{record.schedule_id}', whose next run is its retry",
+            )
         if record.status in RUN_TERMINAL:
             await store.requeue_run(resolved_run_id)
         await self._runner.start(record)
@@ -466,7 +835,6 @@ class WorkflowService:
             {
                 "run_id": event.run_id,
                 "workflow_id": event.workflow_id,
-                "tick": event.tick,
                 "step_id": event.step_id,
                 "attempt": event.attempt,
                 "event_type": event.event_type,
@@ -502,7 +870,7 @@ class WorkflowService:
         step event or the run finishing) or after ``keepalive_seconds``, when
         it also sends a keep-alive comment.
         """
-        emitted: set[tuple[int, str, int, str]] = set()
+        emitted: set[tuple[str, int, str]] = set()
         waiter = store.register_run_waiter(run_id)
         try:
             while True:
@@ -510,7 +878,7 @@ class WorkflowService:
                 # the wait below at once.
                 waiter.clear()
                 for event in await store.list_step_events(run_id):
-                    key = (event.tick, event.step_id, event.seq, event.event_type)
+                    key = (event.step_id, event.seq, event.event_type)
                     if key in emitted:
                         continue
                     emitted.add(key)
@@ -519,7 +887,6 @@ class WorkflowService:
                         data={
                             "workflow_id": workflow_id,
                             "run_id": run_id,
-                            "tick": event.tick,
                             "step_id": event.step_id,
                             "attempt": event.attempt,
                             "seq": event.seq,
@@ -531,14 +898,12 @@ class WorkflowService:
                 if run is not None and run.status in RUN_TERMINAL:
                     yield WorkflowStreamEvent(
                         event="workflow.completed"
-                        if run.status in (RUN_COMPLETED, RUN_EXPIRED)
+                        if run.status == RUN_COMPLETED
                         else "workflow.error",
                         data={
                             "workflow_id": workflow_id,
                             "run_id": run_id,
                             "status": run.status,
-                            "exit_reason": run.exit_reason,
-                            "tick": run.tick,
                             "result": run.result,
                             "error": run.error,
                         },
@@ -702,7 +1067,6 @@ def _run_record_summary(record: Any | None) -> dict[str, Any] | None:
     return {
         "run_id": record.run_id,
         "status": record.status,
-        "exit_reason": record.exit_reason,
         "created_at": float(record.created_at or 0.0),
         "started_at": record.started_at,
         "finished_at": record.finished_at,
@@ -725,17 +1089,38 @@ def _run_from_record(record: Any) -> WorkflowRun:
         app_id=record.app_id,
         policy_id=record.policy_id,
         result=record.result,
-        schedule=record.schedule,
-        tick=record.tick,
-        next_tick_at=record.next_tick_at,
-        exit_reason=record.exit_reason,
+        schedule_id=record.schedule_id,
         max_attempts=record.max_attempts,
+    )
+
+
+def _schedule_from_record(record: WorkflowScheduleRecord) -> WorkflowSchedule:
+    """Map a WorkflowStore schedule record to the public WorkflowSchedule."""
+    return WorkflowSchedule(
+        schedule_id=record.schedule_id,
+        workflow_id=record.workflow_id,
+        cron=record.cron,
+        status=record.status,
+        created_at=float(record.created_at or 0.0),
+        until=record.until,
+        end_reason=record.end_reason,
+        next_fire_at=record.next_fire_at,
+        fires=record.fires,
+        failures=record.failures,
+        last_run_id=record.last_run_id,
+        last_output=record.last_output,
+        workflow_input=dict(record.workflow_input or {}),
+        max_attempts=record.max_attempts,
+        dedup_key=record.dedup_key,
+        origin_session_id=record.origin_session_id,
+        app_id=record.app_id,
+        policy_id=record.policy_id,
+        ended_at=record.ended_at,
     )
 
 
 def _step_to_dict(step: Any) -> dict[str, Any]:
     return {
-        "tick": step.tick,
         "step_id": step.step_id,
         "ordinal": step.ordinal,
         "kind": step.kind,

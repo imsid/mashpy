@@ -210,7 +210,7 @@ def validate_definition(
     reference resolves, every stored schema is a valid JSON schema, adjacent
     steps fit (each required input field comes from the workflow input or the
     previous step's output, when the workflow input schema is known), and a
-    scheduled run's last step declares a ``done`` output field. Raises
+    scheduled run's last step declares a ``done`` or ``notify`` output field. Raises
     :class:`DefinitionError` with the first problem.
     """
     seen: set[str] = set()
@@ -243,10 +243,10 @@ def validate_definition(
                     f"input nor the previous step's output provides: {sorted(missing)}"
                 )
         prev_output = output_fields(step)
-    if scheduled and "done" not in output_fields(steps[-1]):
+    if scheduled and not {"done", "notify"} & output_fields(steps[-1]):
         raise DefinitionError(
-            f"a scheduled run's last step must output 'done'; step "
-            f"'{steps[-1].step_id}' doesn't"
+            f"a scheduled workflow's last step must output 'done', 'notify' or both; "
+            f"step '{steps[-1].step_id}' outputs neither"
         )
     return steps
 

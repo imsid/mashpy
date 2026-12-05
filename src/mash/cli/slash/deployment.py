@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 from rich.markup import escape
 
@@ -37,55 +37,73 @@ def _summary(description: str) -> str:
 
 
 RUN_USAGE = (
-    "Usage: /workflow run <workflow_id> [dedup_key] [--every 10m --for 2h] "
-    "[--attempts N] [--no-follow] [--input JSON_OBJECT]"
+    "Usage: /workflow run <workflow_id> [dedup_key] [--attempts N] [--no-follow] "
+    "[--input JSON_OBJECT]"
 )
-_ENDED_RUN_STATUSES = {"completed", "failed", "cancelled", "expired"}
-_DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smh]?)$")
-_UNIT_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600}
+SCHEDULE_USAGE = (
+    "Usage: /workflow schedule <workflow_id> --cron MIN HOUR DAY MONTH WEEKDAY "
+    "[--for 2h] [--now] [--key KEY] [--attempts N] [--input JSON_OBJECT]  (cron in UTC)"
+)
+EDIT_USAGE = (
+    "Usage: /workflow edit <schedule_id> [--cron MIN HOUR DAY MONTH WEEKDAY] "
+    "[--for 2h | --no-end] [--attempts N] [--input JSON_OBJECT]  (cron in UTC; "
+    "--input replaces the whole input)"
+)
+_ENDED_RUN_STATUSES = {"completed", "failed", "cancelled"}
+_DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smhd]?)$")
+_UNIT_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
 
 def _seconds(text: str) -> float | None:
-    """``300``, ``30s``, ``5m`` or ``2h`` in seconds; None if malformed."""
+    """``300``, ``30s``, ``5m``, ``2h`` or ``7d`` in seconds; None if malformed."""
     match = _DURATION.match(text.strip().lower())
     if match is None:
         return None
     return float(match.group(1)) * _UNIT_SECONDS[match.group(2)]
 
 
-def _duration(seconds: float) -> str:
-    """Seconds as the largest whole unit that fits: ``2h``, ``10m``, ``45s``."""
-    seconds = float(seconds)
-    for unit, size in (("h", 3600), ("m", 60)):
-        if seconds >= size and seconds % size == 0:
-            return f"{int(seconds // size)}{unit}"
-    return f"{seconds:g}s"
-
-
-def _parse_run_args(words: list[str]) -> dict | str:
-    """``/workflow run``'s arguments, or the error to print.
+def _split_input(words: list[str], usage: str) -> tuple[list[str], dict | None] | str:
+    """The words before ``--input`` and the input JSON after it, or the error.
 
     Everything after ``--input`` is the input JSON, so JSON that holds a flag's
     name stays input.
     """
+    remaining = list(words)
+    if "--input" not in remaining:
+        return remaining, None
+    index = remaining.index("--input")
+    raw_input = " ".join(remaining[index + 1 :]).strip()
+    remaining = remaining[:index]
+    if not raw_input:
+        return usage
+    if len(raw_input) >= 2 and raw_input[0] == raw_input[-1] and raw_input[0] in {"'", '"'}:
+        raw_input = raw_input[1:-1]
+    try:
+        workflow_input = json.loads(raw_input)
+    except json.JSONDecodeError as exc:
+        return f"Workflow input must be valid JSON: {exc.msg}"
+    if not isinstance(workflow_input, dict):
+        return "Workflow input must be a JSON object"
+    return remaining, workflow_input
+
+
+def _attempts(values: dict[str, str]) -> int | str:
+    if "--attempts" not in values:
+        return 1
+    try:
+        return int(values["--attempts"])
+    except ValueError:
+        return "--attempts takes a whole number"
+
+
+def _parse_run_args(words: list[str]) -> dict | str:
+    """``/workflow run``'s arguments, or the error to print."""
     if not words or not words[0].strip():
         return RUN_USAGE
-    remaining = list(words[1:])
-    workflow_input = None
-    if "--input" in remaining:
-        index = remaining.index("--input")
-        raw_input = " ".join(remaining[index + 1 :]).strip()
-        remaining = remaining[:index]
-        if not raw_input:
-            return RUN_USAGE
-        if len(raw_input) >= 2 and raw_input[0] == raw_input[-1] and raw_input[0] in {"'", '"'}:
-            raw_input = raw_input[1:-1]
-        try:
-            workflow_input = json.loads(raw_input)
-        except json.JSONDecodeError as exc:
-            return f"Workflow input must be valid JSON: {exc.msg}"
-        if not isinstance(workflow_input, dict):
-            return "Workflow input must be a JSON object"
+    split = _split_input(words[1:], RUN_USAGE)
+    if isinstance(split, str):
+        return split
+    remaining, workflow_input = split
     follow = True
     values: dict[str, str] = {}
     positional: list[str] = []
@@ -93,7 +111,7 @@ def _parse_run_args(words: list[str]) -> dict | str:
     for token in tokens:
         if token == "--no-follow":
             follow = False
-        elif token in ("--every", "--for", "--attempts"):
+        elif token == "--attempts":
             value = next(tokens, None)
             if value is None:
                 return RUN_USAGE
@@ -104,54 +122,134 @@ def _parse_run_args(words: list[str]) -> dict | str:
             positional.append(token)
     if len(positional) > 1:
         return RUN_USAGE
-    schedule = None
-    lifetime = None
-    if ("--every" in values) != ("--for" in values):
-        return "A scheduled run needs both --every and --for"
-    if "--every" in values:
-        every = _seconds(values["--every"])
-        lifetime = _seconds(values["--for"])
-        if every is None or lifetime is None:
-            return "--every and --for take a duration like 300, 30s, 10m or 2h"
-        schedule = {"every": every, "expires_at": time.time() + lifetime}
-    max_attempts = 1
-    if "--attempts" in values:
-        try:
-            max_attempts = int(values["--attempts"])
-        except ValueError:
-            return "--attempts takes a whole number"
+    max_attempts = _attempts(values)
+    if isinstance(max_attempts, str):
+        return max_attempts
     return {
         "workflow_id": words[0].strip(),
         "dedup_key": (positional[0].strip() or None) if positional else None,
         "workflow_input": workflow_input,
         "follow": follow,
-        "schedule": schedule,
-        "lifetime": lifetime,
         "max_attempts": max_attempts,
     }
 
 
+def _parse_schedule_args(words: list[str]) -> dict | str:
+    """``/workflow schedule``'s arguments, or the error to print.
+
+    ``--cron`` takes the next five words, or one word that holds all five
+    (``mash workflow schedule --cron "0 7 * * *"``), quotes stripped.
+    """
+    if not words or not words[0].strip() or words[0].startswith("--"):
+        return SCHEDULE_USAGE
+    split = _split_input(words[1:], SCHEDULE_USAGE)
+    if isinstance(split, str):
+        return split
+    remaining, workflow_input = split
+    cron = None
+    run_now = False
+    values: dict[str, str] = {}
+    tokens = iter(remaining)
+    for token in tokens:
+        if token == "--now":
+            run_now = True
+        elif token == "--cron":
+            first = next(tokens, None)
+            cron = _cron_words(first, tokens) if first is not None else None
+            if cron is None:
+                return SCHEDULE_USAGE
+        elif token in ("--for", "--key", "--attempts"):
+            value = next(tokens, None)
+            if value is None:
+                return SCHEDULE_USAGE
+            values[token] = value
+        else:
+            return SCHEDULE_USAGE
+    if cron is None:
+        return SCHEDULE_USAGE
+    until = None
+    if "--for" in values:
+        lifetime = _seconds(values["--for"])
+        if lifetime is None:
+            return "--for takes a duration like 300, 30s, 10m, 2h or 7d"
+        until = time.time() + lifetime
+    max_attempts = _attempts(values)
+    if isinstance(max_attempts, str):
+        return max_attempts
+    return {
+        "workflow_id": words[0].strip(),
+        "cron": cron,
+        "until": until,
+        "run_now": run_now,
+        "dedup_key": values.get("--key"),
+        "workflow_input": workflow_input,
+        "max_attempts": max_attempts,
+    }
+
+
+def _cron_words(first: str, tokens) -> str | None:
+    """Five cron fields from ``first`` and the words after it, or None if short."""
+    fields = first.strip("\"'").split()
+    while len(fields) < 5:
+        more = next(tokens, None)
+        if more is None:
+            return None
+        fields.extend(more.strip("\"'").split())
+    return " ".join(fields)
+
+
+def _parse_edit_args(words: list[str]) -> dict | str:
+    """``/workflow edit``'s arguments as the schedule's changes, or the error to print."""
+    if not words or not words[0].strip() or words[0].startswith("--"):
+        return EDIT_USAGE
+    split = _split_input(words[1:], EDIT_USAGE)
+    if isinstance(split, str):
+        return split
+    remaining, workflow_input = split
+    changes: dict = {}
+    if workflow_input is not None:
+        changes["input"] = workflow_input
+    tokens = iter(remaining)
+    for token in tokens:
+        if token == "--cron":
+            first = next(tokens, None)
+            cron = _cron_words(first, tokens) if first is not None else None
+            if cron is None:
+                return EDIT_USAGE
+            changes["cron"] = cron
+        elif token == "--no-end":
+            changes["until"] = None
+        elif token in ("--for", "--attempts"):
+            value = next(tokens, None)
+            if value is None:
+                return EDIT_USAGE
+            if token == "--attempts":
+                attempts = _attempts({"--attempts": value})
+                if isinstance(attempts, str):
+                    return attempts
+                changes["max_attempts"] = attempts
+            else:
+                lifetime = _seconds(value)
+                if lifetime is None:
+                    return "--for takes a duration like 300, 30s, 10m, 2h or 7d"
+                changes["until"] = time.time() + lifetime
+        else:
+            return EDIT_USAGE
+    if "--for" in remaining and "--no-end" in remaining:
+        return "Pass --for or --no-end, not both"
+    if not changes:
+        return EDIT_USAGE
+    return {"schedule_id": words[0].strip(), "changes": changes}
+
+
 def _render_run(ctx, run: dict, workflow_id: str) -> None:
-    """A run's fields, its current tick's steps and its last output."""
-    schedule = run.get("schedule") if isinstance(run.get("schedule"), dict) else None
+    """A run's fields, its steps and its output."""
     rows = [
         ["run_id", str(run.get("run_id") or "")],
         ["workflow_id", str(run.get("workflow_id") or workflow_id)],
+        ["schedule_id", str(run.get("schedule_id") or "")],
         ["dedup_key", str(run.get("dedup_key") or "")],
         ["status", str(run.get("status") or "")],
-        ["exit_reason", str(run.get("exit_reason") or "")],
-        # A waiting run's tick is the one it runs next.
-        (
-            ["next_tick", f"{run.get('tick') or 0} at {_clock(run.get('next_tick_at'))}"]
-            if run.get("status") == "waiting"
-            else ["tick", str(run.get("tick") or 0)]
-        ),
-        [
-            "schedule",
-            f"every {_duration(schedule['every'])} until {_clock(schedule['expires_at'])}"
-            if schedule
-            else "one tick",
-        ],
         ["max_attempts", str(run.get("max_attempts") or 1)],
         ["origin_session_id", str(run.get("origin_session_id") or "")],
         ["created_at", _clock(run.get("created_at"))],
@@ -162,10 +260,6 @@ def _render_run(ctx, run: dict, workflow_id: str) -> None:
     ctx.renderer.table(["Field", "Value"], rows)
     steps = [step for step in run.get("steps") or [] if isinstance(step, dict)]
     if steps:
-        # Only the latest tick's steps: a scheduled run repeats them each tick.
-        tick = max(int(step.get("tick") or 0) for step in steps)
-        if schedule:
-            ctx.renderer.muted(f"Steps of tick {tick}")
         ctx.renderer.table(
             ["Step", "Kind", "Status", "Attempt"],
             [
@@ -176,7 +270,6 @@ def _render_run(ctx, run: dict, workflow_id: str) -> None:
                     str(step.get("attempt") or 1),
                 ]
                 for step in steps
-                if int(step.get("tick") or 0) == tick
             ],
         )
     result = run.get("result")
@@ -184,43 +277,95 @@ def _render_run(ctx, run: dict, workflow_id: str) -> None:
         ctx.renderer.print(json.dumps(result, ensure_ascii=True, indent=2))
 
 
+def _schedule_status(schedule: dict) -> str:
+    status = str(schedule.get("status") or "")
+    if schedule.get("end_reason"):
+        return f"{status} ({schedule['end_reason']})"
+    if status == "paused" and int(schedule.get("failures") or 0) >= 3:
+        return f"{status} ({schedule['failures']} failed runs)"
+    return status
+
+
+def _render_schedules(ctx, schedules: list[dict]) -> None:
+    # The schedule id names the workflow: ms:<runner>:<workflow>:<token>.
+    ctx.renderer.table(
+        ["Schedule", "Status", "Cron (UTC)", "Next run (UTC)", "Runs"],
+        [
+            [
+                str(schedule.get("schedule_id") or ""),
+                _schedule_status(schedule),
+                str(schedule.get("cron") or ""),
+                _utc(schedule.get("next_fire_at"), label=False),
+                str(schedule.get("fires") or 0),
+            ]
+            for schedule in schedules
+        ],
+    )
+
+
+def _render_schedule(ctx, schedule: dict) -> None:
+    """A schedule's fields, its newest runs and its last output, in UTC like its cron."""
+    rows = [
+        ["schedule_id", str(schedule.get("schedule_id") or "")],
+        ["workflow_id", str(schedule.get("workflow_id") or "")],
+        ["status", _schedule_status(schedule)],
+        ["cron", f"{schedule.get('cron') or ''} (UTC)"],
+        ["until", _utc(schedule.get("until"))],
+        ["next_run", _utc(schedule.get("next_fire_at"))],
+        ["runs", str(schedule.get("fires") or 0)],
+        ["failures_in_a_row", str(schedule.get("failures") or 0)],
+        ["max_attempts", str(schedule.get("max_attempts") or 1)],
+        ["input", json.dumps(schedule.get("workflow_input") or {}, ensure_ascii=True)],
+        ["origin_session_id", str(schedule.get("origin_session_id") or "")],
+        ["created_at", _utc(schedule.get("created_at"))],
+        ["ended_at", _utc(schedule.get("ended_at"))],
+    ]
+    ctx.renderer.table(["Field", "Value"], rows)
+    runs = [run for run in schedule.get("runs") or [] if isinstance(run, dict)]
+    if runs:
+        ctx.renderer.table(
+            ["Run", "Status", "Started (UTC)", "Ended (UTC)"],
+            [
+                [
+                    str(run.get("run_id") or ""),
+                    str(run.get("status") or ""),
+                    _utc(run.get("started_at"), label=False),
+                    _utc(run.get("finished_at"), label=False),
+                ]
+                for run in runs
+            ],
+        )
+    output = schedule.get("last_output")
+    if isinstance(output, dict):
+        ctx.renderer.print(json.dumps(output, ensure_ascii=True, indent=2))
+
+
 _CLOSED_EVENTS = {"completed", "failed", "cancelled"}
 
 
 def _render_session_runs(ctx, shell) -> None:
-    """This conversation's runs, newest first, then the reports of the runs
-    that ended since the last ones shown."""
+    """This conversation's schedules and runs, newest first, then the reports
+    of the runs and schedules that ended since the last ones shown."""
+    schedules = ctx.client.list_workflow_schedules(origin_session_id=ctx.session_id)
     runs = ctx.client.list_session_runs(ctx.session_id)
-    if not runs:
-        ctx.renderer.warn("This conversation hasn't started any workflow runs.")
-    else:
-        rows = []
-        for run in runs:
-            status = str(run.get("status") or "")
-            schedule = run.get("schedule") if isinstance(run.get("schedule"), dict) else None
-            if status == "waiting":
-                # A waiting run's tick is the one it runs next.
-                when = f"tick {run.get('tick') or 0} at {_clock(run.get('next_tick_at'))}"
-            elif status in _ENDED_RUN_STATUSES:
-                when = f"ended {_clock(run.get('finished_at'))}"
-            else:
-                when = ""
-            rows.append(
+    if schedules:
+        _render_schedules(ctx, schedules)
+    if not runs and not schedules:
+        ctx.renderer.warn("This conversation hasn't started any workflow runs or schedules.")
+    elif runs:
+        ctx.renderer.table(
+            ["Run", "Workflow", "Status", "Schedule", "Ended"],
+            [
                 [
                     str(run.get("run_id") or ""),
                     str(run.get("workflow_id") or ""),
-                    # The exit reason only when the status doesn't say it.
-                    status
-                    + (
-                        f" ({run['exit_reason']})"
-                        if run.get("exit_reason") not in (None, "", status)
-                        else ""
-                    ),
-                    f"every {_duration(schedule['every'])}" if schedule else "once",
-                    when,
+                    str(run.get("status") or ""),
+                    str(run.get("schedule_id") or "once"),
+                    _clock(run.get("finished_at")),
                 ]
-            )
-        ctx.renderer.table(["Run", "Workflow", "Status", "Schedule", "Next / ended"], rows)
+                for run in runs
+            ],
+        )
     _render_new_reports(ctx, shell)
 
 
@@ -242,8 +387,8 @@ def _render_new_reports(ctx, shell) -> None:
             # Shown once it closes; nothing after it is marked seen.
             return
         ctx.renderer.print()
-        # The exit line without its output dump: the report says what it found.
-        ctx.renderer.muted(str(event.get("message") or "").split(" Last output:")[0])
+        # The event line without its output dump: the report says what it found.
+        ctx.renderer.muted(str(event.get("message") or "").split(" Output:")[0])
         response = event.get("response") if isinstance(event.get("response"), dict) else {}
         text = str(response.get("text") or "").strip()
         if event.get("status") == "completed" and text:
@@ -259,6 +404,17 @@ def _render_new_reports(ctx, shell) -> None:
         shell.reports_seen_seq = max(
             shell.reports_seen_seq, max(int(e.get("seq") or 0) for e in events)
         )
+
+
+def _utc(value, *, label: bool = True) -> str:
+    """An epoch time as ``YYYY-MM-DD HH:MM UTC``, or empty: schedules are in UTC."""
+    if value in (None, ""):
+        return ""
+    try:
+        text = datetime.fromtimestamp(float(value), tz=timezone.utc).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return str(value)
+    return f"{text} UTC" if label else text
 
 
 def _clock(value) -> str:
@@ -377,7 +533,8 @@ def register(shell) -> None:
         if subcommand == "run":
             parsed = _parse_run_args(args[1:])
             if isinstance(parsed, str):
-                ctx.renderer.error(parsed)
+                # Usage text holds [options], which Rich would read as markup.
+                ctx.renderer.error(escape(parsed))
                 return
             workflow_id = parsed["workflow_id"]
             if ctx.on_host:
@@ -388,16 +545,14 @@ def register(shell) -> None:
                         "Use /workflow list to see them."
                     )
                     return
-            schedule = parsed["schedule"]
             # A run the REPL doesn't follow to its end reports back to this
             # conversation with an exit event; one it follows needn't.
-            follow = parsed["follow"] and schedule is None
+            follow = parsed["follow"]
             report_back = ctx.interactive and not follow
             run = ctx.client.run_workflow(
                 workflow_id,
                 dedup_key=parsed["dedup_key"],
                 workflow_input=parsed["workflow_input"],
-                schedule=schedule,
                 max_attempts=parsed["max_attempts"],
                 origin_session_id=ctx.session_id if report_back else None,
                 # A workflow of code steps runs without an app or a policy.
@@ -407,11 +562,6 @@ def register(shell) -> None:
             ctx.renderer.info(f"Workflow: {run.get('workflow_id') or workflow_id}")
             run_id = str(run.get("run_id") or "")
             ctx.renderer.info(f"Run ID: {run_id}")
-            if schedule is not None:
-                ctx.renderer.info(
-                    f"Ticks every {_duration(schedule['every'])} until its last step "
-                    f"says done, or for {_duration(parsed['lifetime'])}"
-                )
             if not run_id or not follow:
                 ctx.renderer.info(f"Status: {run.get('status') or ''}")
                 if report_back:
@@ -456,16 +606,90 @@ def register(shell) -> None:
                     return
             return
 
+        if subcommand == "schedule":
+            parsed = _parse_schedule_args(args[1:])
+            if isinstance(parsed, str):
+                # Usage text holds [options], which Rich would read as markup.
+                ctx.renderer.error(escape(parsed))
+                return
+            workflow_id = parsed["workflow_id"]
+            if ctx.on_host and workflow_id not in _host_workflow_ids(ctx.client.get_host()):
+                ctx.renderer.error(
+                    f"Workflow '{workflow_id}' is not one of the host's workflows. "
+                    "Use /workflow list to see them."
+                )
+                return
+            schedule = ctx.client.schedule_workflow(
+                workflow_id,
+                cron=parsed["cron"],
+                until=parsed["until"],
+                run_now=parsed["run_now"],
+                dedup_key=parsed["dedup_key"],
+                workflow_input=parsed["workflow_input"],
+                max_attempts=parsed["max_attempts"],
+                # A schedule reports to the conversation that set it up.
+                origin_session_id=ctx.session_id if ctx.interactive else None,
+                app_id=ctx.app_id or None,
+                policy_id=ctx.policy_id or None,
+            )
+            ctx.renderer.info(f"Schedule ID: {schedule.get('schedule_id') or ''}")
+            ctx.renderer.info(
+                f"Runs {workflow_id} at cron {schedule.get('cron')} (UTC)"
+                + (f" until {_utc(schedule.get('until'))}" if schedule.get("until") else "")
+            )
+            if schedule.get("next_fire_at"):
+                ctx.renderer.info(f"Next run: {_utc(schedule.get('next_fire_at'))}")
+            elif schedule.get("fires"):
+                ctx.renderer.info("The first run has started.")
+            if ctx.interactive:
+                ctx.renderer.muted(
+                    "Its runs report here when they notify or fail; /workflow runs shows them."
+                )
+            return
+
+        if subcommand == "edit":
+            parsed = _parse_edit_args(args[1:])
+            if isinstance(parsed, str):
+                ctx.renderer.error(escape(parsed))
+                return
+            schedule = ctx.client.edit_workflow_schedule(parsed["schedule_id"], parsed["changes"])
+            _render_schedule(ctx, schedule)
+            return
+
+        if subcommand == "schedules":
+            schedules = ctx.client.list_workflow_schedules()
+            if not schedules:
+                ctx.renderer.warn("No workflow schedules.")
+                return
+            _render_schedules(ctx, schedules)
+            return
+
         if subcommand == "runs":
             _render_session_runs(ctx, shell)
+            return
+
+        ids = [arg.strip() for arg in args[1:3] if arg.strip()]
+        if subcommand in ("status", "pause", "resume", "cancel") and len(ids) == 1:
+            # One id: a schedule.
+            schedule_id = ids[0]
+            if subcommand == "status":
+                _render_schedule(ctx, ctx.client.get_workflow_schedule(schedule_id))
+                return
+            schedule = ctx.client.change_workflow_schedule(schedule_id, subcommand)
+            status = _schedule_status(schedule)
+            if subcommand == "resume" and schedule.get("next_fire_at"):
+                status += f", next run {_utc(schedule.get('next_fire_at'))}"
+            ctx.renderer.info(f"Schedule {schedule.get('schedule_id') or schedule_id}: {status}")
             return
 
         if subcommand in ("status", "resume", "cancel"):
             # Runs are read by id, so a composed run, which no host lists,
             # reads like a registered one.
-            ids = [arg.strip() for arg in args[1:3]]
-            if len(ids) < 2 or not all(ids):
-                ctx.renderer.error(f"Usage: /workflow {subcommand} <workflow_id> <run_id>")
+            if len(ids) < 2:
+                ctx.renderer.error(
+                    f"Usage: /workflow {subcommand} <schedule_id> | "
+                    f"/workflow {subcommand} <workflow_id> <run_id>"
+                )
                 return
             workflow_id, run_id = ids
             if subcommand == "status":
@@ -490,7 +714,11 @@ def register(shell) -> None:
                 )
             return
 
-        ctx.renderer.error("Usage: /workflow [list|run|runs|status|resume|cancel] ...")
+        ctx.renderer.error(
+            escape(
+                "Usage: /workflow [list|run|schedule|schedules|edit|runs|status|pause|resume|cancel] ..."
+            )
+        )
 
     def memory_command(ctx, args: list[str]) -> None:
         usage = "Usage: /memory | /memory add <text> | /memory forget <id>"
@@ -609,7 +837,7 @@ def register(shell) -> None:
     )
     add(
         "workflow",
-        "List, run, inspect and resume workflows",
+        "Run and schedule workflows; inspect, edit, pause, resume and cancel them",
         workflow_command,
         GROUP_DEPLOYMENT,
     )

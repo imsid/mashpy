@@ -463,6 +463,7 @@ class _WorkflowClient:
 
     def __init__(self, events: list[dict] | None = None) -> None:
         self.runs: list[dict] = []
+        self.schedules: list[dict] = []
         self.resumed: list[tuple[str, str]] = []
         self.status: list[tuple[str, str]] = []
         self.events = events if events is not None else [
@@ -479,16 +480,28 @@ class _WorkflowClient:
                  "step_preview": [{"step_id": "export", "kind": "code"}]}]
 
     def run_workflow(
-        self, workflow_id, *, dedup_key=None, workflow_input=None, schedule=None,
+        self, workflow_id, *, dedup_key=None, workflow_input=None,
         max_attempts=1, origin_session_id=None, app_id=None, policy_id=None
     ):
         run = {"workflow_id": workflow_id, "dedup_key": dedup_key,
                "workflow_input": workflow_input, "app_id": app_id, "policy_id": policy_id}
-        if schedule is not None or max_attempts != 1 or origin_session_id is not None:
-            run.update(schedule=schedule, max_attempts=max_attempts,
-                       origin_session_id=origin_session_id)
+        if max_attempts != 1 or origin_session_id is not None:
+            run.update(max_attempts=max_attempts, origin_session_id=origin_session_id)
         self.runs.append(run)
         return {"workflow_id": workflow_id, "run_id": "run-1", "status": "queued"}
+
+    def schedule_workflow(self, workflow_id, **kw):
+        self.schedules.append({"workflow_id": workflow_id, **kw})
+        return {"schedule_id": "ms:1", "workflow_id": workflow_id, "cron": kw["cron"],
+                "until": kw.get("until"), "status": "active", "next_fire_at": 9000.0}
+
+    def change_workflow_schedule(self, schedule_id, action):
+        self.schedules.append({"schedule_id": schedule_id, "action": action})
+        return {"schedule_id": schedule_id, "status": "paused"}
+
+    def edit_workflow_schedule(self, schedule_id, changes):
+        self.schedules.append({"schedule_id": schedule_id, "changes": changes})
+        return {"schedule_id": schedule_id, "status": "active", **changes}
 
     def stream_workflow_run(self, workflow_id, run_id):
         yield from self.events
@@ -554,18 +567,40 @@ def test_workflow_run_no_follow_prints_the_run_id_and_exits(capsys) -> None:
     assert "not read" not in out
 
 
-def test_workflow_run_schedules_without_reporting_back(capsys) -> None:
-    # Nothing reads a one-shot command's session, so the run posts no exit event.
-    client = _WorkflowClient(events=[{"event": "workflow.error", "data": {"error": "not read"}}])
+def test_workflow_schedule_creates_a_schedule_without_reporting_back(capsys) -> None:
+    # Nothing reads a one-shot command's session, so the schedule reports nowhere.
+    client = _WorkflowClient(events=[])
     assert _workflow(
-        ["run", "export", "--every", "10m", "--for", "1h", "--attempts", "2"], client
+        ["schedule", "export", "--cron", "*/10 * * * *", "--for", "1h", "--now",
+         "--attempts", "2", "--dedup-key", "k", "--input", '{"x": 1}'],
+        client,
     ) == 0
-    run = client.runs[0]
-    assert run["schedule"]["every"] == 600.0
-    assert run["max_attempts"] == 2
-    assert run["origin_session_id"] is None
+    [schedule] = client.schedules
+    assert schedule["cron"] == "*/10 * * * *"
+    assert schedule["until"] is not None and schedule["run_now"] is True
+    assert (schedule["max_attempts"], schedule["dedup_key"]) == (2, "k")
+    assert schedule["workflow_input"] == {"x": 1}
+    assert schedule["origin_session_id"] is None
     out = capsys.readouterr().out
-    assert "Ticks every 10m" in out and "not read" not in out
+    assert "Schedule ID: ms:1" in out and "cron */10 * * * * (UTC)" in out
+
+
+def test_workflow_pause_takes_a_schedule_id(capsys) -> None:
+    client = _WorkflowClient(events=[])
+    assert _workflow(["pause", "ms:1"], client) == 0
+    assert client.schedules == [{"schedule_id": "ms:1", "action": "pause"}]
+    assert "Schedule ms:1: paused" in capsys.readouterr().out
+
+
+def test_workflow_edit_runs_the_edit_command(capsys) -> None:
+    client = _WorkflowClient(events=[])
+    assert _workflow(
+        ["edit", "ms:1", "--cron", "0 9 * * *", "--no-end", "--attempts", "2"], client
+    ) == 0
+    assert client.schedules == [
+        {"schedule_id": "ms:1", "changes": {"cron": "0 9 * * *", "until": None, "max_attempts": 2}}
+    ]
+    assert "ms:1" in capsys.readouterr().out
 
 
 def test_workflow_cancel_runs_the_cancel_command(capsys) -> None:

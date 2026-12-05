@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { PageHeader, Card } from '../components/Page.jsx';
 import { Async } from '../components/State.jsx';
-import { Button, Select } from '../components/Form.jsx';
+import { Button } from '../components/Form.jsx';
 import { Chip } from '../components/Chip.jsx';
 import { CopyId } from '../components/CopyId.jsx';
 import { JsonBlock } from '../components/Json.jsx';
@@ -19,9 +19,7 @@ import { useApi } from '../lib/useApi.js';
 import { formatTime } from '../lib/format.js';
 import {
   durationSeconds,
-  formatEvery,
   mergeWorkflowSteps,
-  runTicks,
   TERMINAL_RUN_STATUSES,
 } from '../lib/workflow.js';
 
@@ -49,7 +47,6 @@ export default function WorkflowRunDetail() {
   const runState = useApi(() => api.getWorkflowRun(workflowId, runId), [workflowId, runId]);
   const eventsState = useApi(() => api.listWorkflowStepEvents(workflowId, runId), [workflowId, runId]);
   const [selectedStepId, setSelectedStepId] = useState(null);
-  const [pickedTick, setPickedTick] = useState(null);
   const [runAgainOpen, setRunAgainOpen] = useState(false);
   const [connection, setConnection] = useState('idle');
   const [actionError, setActionError] = useState(null);
@@ -96,19 +93,13 @@ export default function WorkflowRunDetail() {
   }, [resumePending, runState.data?.status]);
 
   const runSteps = runState.data?.steps || [];
-  const ticks = useMemo(() => runTicks(runSteps), [runSteps]);
-  // The latest tick, until one is picked.
-  const tick = pickedTick ?? (ticks.length ? ticks[ticks.length - 1] : 0);
   const mergedSteps = useMemo(
-    () => mergeWorkflowSteps(
-      runState.data?.definition?.steps,
-      runSteps.filter((step) => (Number(step.tick) || 0) === tick),
-    ),
-    [runState.data?.definition?.steps, runSteps, tick],
+    () => mergeWorkflowSteps(runState.data?.definition?.steps, runSteps),
+    [runState.data?.definition?.steps, runSteps],
   );
   const selectedStep = mergedSteps.find((step) => step.step_id === selectedStepId) || null;
   const selectedEvents = (eventsState.data?.events || []).filter(
-    (event) => event.step_id === selectedStepId && (Number(event.tick) || 0) === tick,
+    (event) => event.step_id === selectedStepId,
   );
 
   async function resumeRun() {
@@ -129,7 +120,7 @@ export default function WorkflowRunDetail() {
   }
 
   async function cancelRun() {
-    if (!window.confirm('Cancel this run? A run mid-tick stops at its next step.')) return;
+    if (!window.confirm('Cancel this run? A running run stops at its next step.')) return;
     setActionError(null);
     setCancelling(true);
     try {
@@ -172,7 +163,7 @@ export default function WorkflowRunDetail() {
                       {cancelling ? 'Cancelling…' : 'Cancel run'}
                     </Button>
                   ) : null}
-                  {run.status === 'failed' || run.status === 'cancelled' ? (
+                  {!run.schedule_id && (run.status === 'failed' || run.status === 'cancelled') ? (
                     <Button variant="secondary" onClick={resumeRun} disabled={resuming}>
                       {resuming ? 'Resuming…' : 'Resume run'}
                     </Button>
@@ -191,7 +182,6 @@ export default function WorkflowRunDetail() {
             <Card className="mb-6 p-4">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusBadge status={run.status} />
-                {run.exit_reason ? <Chip>exit: {run.exit_reason}</Chip> : null}
                 <CopyId value={run.run_id} />
                 {!terminal ? (
                   <Chip tone={connection === 'live' ? 'emerald' : 'amber'}>{connection}</Chip>
@@ -203,14 +193,15 @@ export default function WorkflowRunDetail() {
                 <Field label="Finished">{formatTime(run.finished_at)}</Field>
                 <Field label="Duration"><Duration run={run} /></Field>
                 <Field label="Schedule">
-                  {run.schedule
-                    ? `every ${formatEvery(run.schedule.every)} until ${formatTime(run.schedule.expires_at)}`
-                    : 'one tick'}
+                  {run.schedule_id ? (
+                    <Link
+                      to={`/schedules/${encodeURIComponent(run.schedule_id)}`}
+                      className="break-all font-mono text-xs text-indigo-600 hover:underline"
+                    >
+                      {run.schedule_id}
+                    </Link>
+                  ) : 'once'}
                 </Field>
-                {/* A waiting run's tick is the one it runs next. */}
-                {run.status === 'waiting' && run.next_tick_at ? (
-                  <Field label="Next tick">{run.tick} at {formatTime(run.next_tick_at)}</Field>
-                ) : run.schedule ? <Field label="Tick">{run.tick}</Field> : null}
                 <Field label="Attempts per step">{run.max_attempts}</Field>
                 {run.dedup_key ? <Field label="Dedup key">{run.dedup_key}</Field> : null}
                 {run.origin_session_id ? (
@@ -235,7 +226,7 @@ export default function WorkflowRunDetail() {
               </section>
               <section>
                 <h2 className="mb-2 font-display text-sm font-semibold">
-                  {terminal ? 'Result' : 'Last tick output'}
+                  {terminal ? 'Result' : 'Output'}
                 </h2>
                 {run.result !== null && run.result !== undefined ? (
                   <JsonBlock value={run.result} />
@@ -246,20 +237,6 @@ export default function WorkflowRunDetail() {
             <section>
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <h2 className="font-display text-base font-semibold">Steps</h2>
-                {ticks.length > 1 ? (
-                  <label className="flex items-center gap-2 text-sm text-slate-500">
-                    Tick
-                    <Select
-                      value={String(tick)}
-                      onChange={(event) => {
-                        setPickedTick(Number(event.target.value));
-                        setSelectedStepId(null);
-                      }}
-                    >
-                      {ticks.map((value) => <option key={value} value={value}>{value}</option>)}
-                    </Select>
-                  </label>
-                ) : null}
               </div>
               {run.definition ? (
                 <Pipeline

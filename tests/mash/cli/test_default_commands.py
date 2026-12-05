@@ -476,7 +476,8 @@ def test_the_argument_menu_offers_subcommands() -> None:
     async def script(d: ReplDriver) -> None:
         repl = d.repl
         assert [word for word, _ in repl._argument_menu("workflow", [])] == [
-            "list", "run", "status", "resume", "cancel", "runs",
+            "list", "run", "schedule", "schedules", "edit", "runs", "status", "pause", "resume",
+            "cancel",
         ]
         assert [word for word, _ in repl._argument_menu("copy", [])] == ["code"]
         assert repl._argument_menu("nope", []) == []

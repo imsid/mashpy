@@ -63,15 +63,47 @@ class CompactSessionRequest(BaseModel):
 
 
 class RunWorkflowRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     dedup_key: Optional[str] = None
     input: dict[str, Any] = Field(default_factory=dict)
-    # {"every": seconds, "expires_at": epoch seconds}; omitted runs one tick.
-    schedule: Optional[dict[str, Any]] = None
     max_attempts: int = 1
     # The session to post the run's exit event to.
     origin_session_id: Optional[str] = None
     app_id: Optional[str] = None
     policy_id: Optional[str] = None
+
+
+class ScheduleWorkflowRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # A 5-field cron expression, in UTC.
+    cron: str
+    # Epoch seconds after which the schedule fires no more.
+    until: Optional[float] = None
+    # Start the first run at once instead of at the first cron time.
+    run_now: bool = False
+    dedup_key: Optional[str] = None
+    input: dict[str, Any] = Field(default_factory=dict)
+    max_attempts: int = 1
+    # The session the schedule's reports are posted to.
+    origin_session_id: Optional[str] = None
+    app_id: Optional[str] = None
+    policy_id: Optional[str] = None
+
+
+class EditScheduleRequest(BaseModel):
+    """The fields an edit changes; a field left out keeps its value."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # A 5-field cron expression, in UTC.
+    cron: Optional[str] = None
+    # Epoch seconds after which the schedule fires no more; null removes the end.
+    until: Optional[float] = None
+    # Replaces the input whole; the next run starts from it.
+    input: Optional[dict[str, Any]] = None
+    max_attempts: Optional[int] = None
 
 
 class CommandEventIngest(BaseModel):

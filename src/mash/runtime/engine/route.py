@@ -22,6 +22,10 @@ The companion runs no agent loop. For each message its request:
      with the error (``chat.end`` 2), asks for required input it could not
      fill, starts it like a workflow route, and ends
    - ``runs``: ends with this session's workflow runs, with no model call
+   - ``schedule``: picks one of this session's open schedules and an edit,
+     pause, resume or cancel with a second structured output call
+     (``chat.end`` 1), applies it through the relay, writes one board entry
+     saying so, and ends
    - ``about``: ends with the host's agent and workflow descriptions
    - ``unclear``: asks the user to pick an agent, then routes to it
 
@@ -37,7 +41,8 @@ board entry with the exit line and the report, and ends with the report.
 Each step records its output as events with dedupe keys and each question's
 id is derived from its place in the request, so a recovered request reads its
 choice, its answers and its workflow run back instead of repeating them. The
-companion writes a board entry only for a run it starts or reports on.
+companion writes a board entry only for a run it starts or reports on and for
+a schedule it changes.
 """
 
 from __future__ import annotations
@@ -245,6 +250,7 @@ class Router:
             CLASSIFIER_PROMPT,
             COMPOSE,
             RUNS,
+            SCHEDULE,
             UNCLEAR,
             about_text,
             classifier_input,
@@ -304,6 +310,9 @@ class Router:
             return
         if choice == RUNS:
             await self._runs()
+            return
+        if choice == SCHEDULE:
+            await self._change_schedule(board)
             return
         if choice == COMPOSE:
             await self._compose(agents, workflows, board)
@@ -424,7 +433,7 @@ class Router:
         )
 
     async def _compose(self, agents: list[tuple[str, Any]], workflows: list[Any], board: str) -> None:
-        """Write a workflow for the message, check it, and start it."""
+        """Write a workflow for the message, check it, and start or schedule it."""
         from mash.agents.companion.classifier import (
             COMPOSE_PROMPT,
             ComposeError,
@@ -434,6 +443,7 @@ class Router:
             compose_schema,
             composed_plan,
             schema_missing_fields,
+            scheduled_reply,
             started_reply,
         )
         from mash.workflows.definition import (
@@ -459,12 +469,15 @@ class Router:
                 key=key,
             )
             self.events = await self.runtime.runtime_store.list_request_events(run.request_id)
-            # The schedule's expiry is counted from when the plan was recorded.
+            # The schedule's until is counted from when the plan was recorded.
             recorded = _recorded(self.events, f"route.{key}.completed")
             now = float(recorded.created_at) if recorded is not None else time.time()
             try:
                 candidate = composed_plan(output, refs, now=now)
-                validate_schedule(candidate["schedule"], now=now)
+                if candidate["schedule"] is not None:
+                    validate_schedule(
+                        candidate["schedule"]["cron"], candidate["schedule"]["until"], now=now
+                    )
                 validate_definition(
                     WorkflowDefinition.model_validate(candidate["definition"]),
                     registry,
@@ -496,24 +509,37 @@ class Router:
             return
         workflow_input = {k: v for k, v in {**values, **answers}.items() if v is not None}
         relay = self.access.get_workflow_client()
+        schedule = plan["schedule"]
         try:
-            started = await relay.post_composed_run(
-                definition,
-                parent_request_id=run.request_id,
-                workflow_input=workflow_input,
-                schedule=plan["schedule"],
-                max_attempts=plan["max_attempts"],
-                dedup_key=f"{run.request_id}-route",
-            )
+            if schedule is None:
+                started = await relay.post_composed_run(
+                    definition,
+                    parent_request_id=run.request_id,
+                    workflow_input=workflow_input,
+                    max_attempts=plan["max_attempts"],
+                    dedup_key=f"{run.request_id}-route",
+                )
+            else:
+                started = await relay.post_composed_schedule(
+                    definition,
+                    parent_request_id=run.request_id,
+                    workflow_input=workflow_input,
+                    cron=schedule["cron"],
+                    until=schedule["until"],
+                    run_now=schedule["run_now"],
+                    max_attempts=plan["max_attempts"],
+                    dedup_key=f"{run.request_id}-route",
+                )
         except (WorkflowInputError, WorkflowDefinitionRefusedError) as exc:
             detail = exc.errors if isinstance(exc, WorkflowInputError) else str(exc)
             await self._complete(f"I couldn't start the workflow I built: {detail}")
             return
-        await self._record_start(
-            workflow_id, started, workflow_input,
-            started_reply(workflow_id, workflow_id, started, workflow_input),
-            definition=definition,
+        text = (
+            started_reply(workflow_id, workflow_id, started, workflow_input)
+            if schedule is None
+            else scheduled_reply(workflow_id, started, workflow_input)
         )
+        await self._record_start(workflow_id, started, workflow_input, text, definition=definition)
 
     async def _record_start(
         self,
@@ -524,31 +550,28 @@ class Router:
         *,
         definition: dict[str, Any] | None = None,
     ) -> None:
-        """Write the started run's board entry and end with ``text``."""
+        """Write the started run's or schedule's board entry and end with ``text``."""
         metadata: dict[str, Any] = {
             "type": WORKFLOW_RESULT,
             "workflow_id": workflow_id,
-            "run_id": started.get("run_id"),
             "input": workflow_input,
             "status": started.get("status"),
-            "schedule": started.get("schedule"),
         }
+        started_ids: dict[str, Any] = {"workflow_id": workflow_id, "status": started.get("status")}
+        if started.get("schedule_id"):
+            for key in ("schedule_id", "cron", "until", "next_fire_at"):
+                metadata[key] = started.get(key)
+            started_ids["schedule_id"] = started.get("schedule_id")
+        else:
+            metadata["run_id"] = started.get("run_id")
+            started_ids["run_id"] = started.get("run_id")
         if definition is not None:
             metadata["definition"] = definition
         await self._write_entry(text, metadata)
-        await self._complete(
-            text,
-            {
-                "workflow_run": {
-                    "workflow_id": workflow_id,
-                    "run_id": started.get("run_id"),
-                    "status": started.get("status"),
-                }
-            },
-        )
+        await self._complete(text, {"workflow_run": started_ids})
 
     async def _report(self, board: str) -> None:
-        """Report on the run whose exit event this request answers, and end.
+        """Report on the run or schedule whose event this request answers, and end.
 
         One structured call writes the report from the board and the run as
         its exit event left it; the board entry holds the exit line and the
@@ -559,6 +582,7 @@ class Router:
             _workflow_name,
             report_input,
             report_schema,
+            schedule_id_of,
         )
 
         exit_event = dict(self.metadata.get("metadata") or {})
@@ -577,25 +601,14 @@ class Router:
         text = str(output.get("report") or "").strip()
         if not text:
             raise RuntimeError("the companion's report call returned no report")
-        await self._write_entry(
-            text,
-            {
-                "type": WORKFLOW_REPORT,
-                "workflow_id": workflow_id,
-                "run_id": exit_event.get("run_id"),
-                "exit_reason": exit_event.get("exit_reason"),
-            },
-        )
-        await self._complete(
-            text,
-            {
-                "workflow_report": {
-                    "workflow_id": workflow_id,
-                    "run_id": exit_event.get("run_id"),
-                    "exit_reason": exit_event.get("exit_reason"),
-                }
-            },
-        )
+        report = {
+            "workflow_id": workflow_id,
+            "run_id": exit_event.get("run_id"),
+            "status": exit_event.get("status"),
+            "schedule_id": schedule_id_of(exit_event),
+        }
+        await self._write_entry(text, {"type": WORKFLOW_REPORT, **report})
+        await self._complete(text, {"workflow_report": report})
 
     async def _write_entry(self, text: str, metadata: dict[str, Any]) -> None:
         """Write the companion's board entry for this request: its message and ``text``.
@@ -631,7 +644,97 @@ class Router:
         runs = await retry_transient(
             lambda: relay.list_session_runs(parent_request_id=self.run.request_id)
         )
-        await self._complete(runs_text(runs))
+        schedules = await retry_transient(
+            lambda: relay.list_session_schedules(parent_request_id=self.run.request_id)
+        )
+        await self._complete(runs_text(runs, schedules))
+
+    async def _change_schedule(self, board: str) -> None:
+        """Edit, pause, resume or cancel one of this conversation's open schedules.
+
+        One structured call picks the schedule and the change; the relay
+        applies it as this request, so only this conversation's schedules
+        can change. A change writes a board entry so later turns see it.
+        """
+        from mash.agents.companion.classifier import (
+            SCHEDULE_PROMPT,
+            schedule_changed_reply,
+            schedule_edit_args,
+            schedule_input,
+            schedule_schema,
+        )
+        from mash.runtime.client import AgentClientError
+        from mash.tools.workflow_runs import schedule_changes
+
+        run = self.run
+        relay = self.access.get_workflow_client()
+        schedules = await retry_transient(
+            lambda: relay.list_session_schedules(parent_request_id=run.request_id)
+        )
+        open_schedules = [s for s in schedules if s.get("status") in ("active", "paused")]
+        if not open_schedules:
+            await self._complete("This conversation has no open workflow schedules to change.")
+            return
+        output = await self._structured_call(
+            loop_index=1,
+            system=SCHEDULE_PROMPT,
+            text=schedule_input(schedules=open_schedules, board=board, message=run.message),
+            schema=schedule_schema([str(s.get("schedule_id")) for s in open_schedules]),
+            key="schedule",
+        )
+        self.events = await self.runtime.runtime_store.list_request_events(run.request_id)
+        action = str(output.get("action") or "")
+        schedule_id = str(output.get("schedule_id") or "")
+        if action == "none" or not schedule_id:
+            await self._complete(
+                str(output.get("reply") or "").strip()
+                or "Which schedule do you mean, and what should change?"
+            )
+            return
+        try:
+            if action == "edit":
+                args = schedule_edit_args(output)
+                # The end is counted from when the change was decided.
+                recorded = _recorded(self.events, "route.schedule.completed")
+                now = float(recorded.created_at) if recorded is not None else time.time()
+                changes = args if isinstance(args, str) else schedule_changes(args, now=now)
+                if isinstance(changes, str):
+                    await self._complete(f"I didn't change the schedule: {changes}.")
+                    return
+                changed = await retry_transient(
+                    lambda: relay.edit_session_schedule(
+                        schedule_id, changes, parent_request_id=run.request_id
+                    )
+                )
+            else:
+                changed = await retry_transient(
+                    lambda: relay.change_session_schedule(
+                        schedule_id, action, parent_request_id=run.request_id
+                    )
+                )
+        except WorkflowInputError as exc:
+            await self._complete(f"I didn't change the schedule: its input was refused: {exc.errors}")
+            return
+        except AgentClientError as exc:
+            await self._complete(f"I didn't change the schedule: {exc}")
+            return
+        text = schedule_changed_reply(action, changed)
+        await self._write_entry(
+            text,
+            {
+                "workflow_schedule": {
+                    "schedule_id": changed.get("schedule_id"),
+                    "workflow_id": changed.get("workflow_id"),
+                    "action": action,
+                    "status": changed.get("status"),
+                    "cron": changed.get("cron"),
+                    "until": changed.get("until"),
+                }
+            },
+        )
+        await self._complete(
+            text, {"workflow_schedule": {"schedule_id": changed.get("schedule_id"), "action": action}}
+        )
 
 
 class _AccessRegistry:

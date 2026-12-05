@@ -1,4 +1,5 @@
-"""Postgres-backed store for workflow runs, steps, and the step audit log.
+"""Postgres-backed store for workflow runs, steps, the step audit log, and
+schedules.
 
 These tables are a run's durable state: the engine resumes a run from its
 completed ``workflow_steps`` rows. The connection-taking functions
@@ -13,34 +14,32 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from mash.storage.pool import acquire_pool, release_pool
 
 
-# Run statuses (workflow-level). A run is queued, then running a tick, then
-# waiting for its next tick or ended.
+# Run statuses. A run is queued, then running, then ended.
 RUN_QUEUED = "queued"
 RUN_RUNNING = "running"
-RUN_WAITING = "waiting"
 RUN_COMPLETED = "completed"
 RUN_FAILED = "failed"
 RUN_CANCELLED = "cancelled"
-RUN_EXPIRED = "expired"
-RUN_TERMINAL = frozenset({RUN_COMPLETED, RUN_FAILED, RUN_CANCELLED, RUN_EXPIRED})
-RUN_ACTIVE = frozenset({RUN_QUEUED, RUN_RUNNING, RUN_WAITING})
+RUN_TERMINAL = frozenset({RUN_COMPLETED, RUN_FAILED, RUN_CANCELLED})
+RUN_ACTIVE = frozenset({RUN_QUEUED, RUN_RUNNING})
 
-# Why a run ended, by its terminal status.
-EXIT_DONE = "done"
-EXIT_EXPIRED = "expired"
-EXIT_FAILED = "failed"
-EXIT_CANCELLED = "cancelled"
-EXIT_REASONS = {
-    RUN_COMPLETED: EXIT_DONE,
-    RUN_EXPIRED: EXIT_EXPIRED,
-    RUN_FAILED: EXIT_FAILED,
-    RUN_CANCELLED: EXIT_CANCELLED,
-}
+# Schedule statuses. An active schedule fires at its cron times; a paused one
+# fires nothing until it is resumed; an ended one never fires again.
+SCHEDULE_ACTIVE = "active"
+SCHEDULE_PAUSED = "paused"
+SCHEDULE_ENDED = "ended"
+SCHEDULE_OPEN = frozenset({SCHEDULE_ACTIVE, SCHEDULE_PAUSED})
+
+# Why a schedule ended.
+END_DONE = "done"
+END_UNTIL = "until"
+END_CANCELLED = "cancelled"
+END_FAILED = "failed"
 
 # Step statuses.
 STEP_PENDING = "pending"
@@ -63,14 +62,13 @@ class WorkflowRunRecord:
     workflow_input: dict[str, Any] = field(default_factory=dict)
     # The WorkflowDefinition the run executes, as JSON.
     definition: dict[str, Any] = field(default_factory=dict)
-    # {"every": seconds, "expires_at": epoch seconds}; None runs one tick.
-    schedule: dict[str, Any] | None = None
-    tick: int = 0
-    next_tick_at: float | None = None
-    exit_reason: str | None = None
-    # Attempts a step gets before its tick fails.
+    # The schedule that fired the run; None for a one-off run.
+    schedule_id: str | None = None
+    # The previous run's last output, merged into the first step's input.
+    carry: dict[str, Any] | None = None
+    # Attempts a step gets before the run fails.
     max_attempts: int = 1
-    # The last finished tick's last output, or the final result once ended.
+    # The last step's output.
     result: dict[str, Any] | None = None
     error: str | None = None
     dedup_key: str | None = None
@@ -86,6 +84,37 @@ class WorkflowRunRecord:
 
 
 @dataclass
+class WorkflowScheduleRecord:
+    schedule_id: str
+    workflow_id: str
+    cron: str
+    status: str
+    # The WorkflowDefinition each run copies, as JSON.
+    definition: dict[str, Any] = field(default_factory=dict)
+    workflow_input: dict[str, Any] = field(default_factory=dict)
+    max_attempts: int = 1
+    # Epoch seconds after which the schedule fires no more; None runs on.
+    until: float | None = None
+    end_reason: str | None = None
+    # When the next run is due; None while a run is in flight or not active.
+    next_fire_at: float | None = None
+    fires: int = 0
+    # Failed runs in a row.
+    failures: int = 0
+    last_run_id: str | None = None
+    # The last run whose end the schedule took in.
+    settled_run_id: str | None = None
+    # The last completed run's last output; the next run starts from it.
+    last_output: dict[str, Any] | None = None
+    origin_session_id: str | None = None
+    app_id: str | None = None
+    policy_id: str | None = None
+    dedup_key: str | None = None
+    created_at: float = 0.0
+    ended_at: float | None = None
+
+
+@dataclass
 class WorkflowStepRecord:
     run_id: str
     workflow_id: str
@@ -93,7 +122,6 @@ class WorkflowStepRecord:
     ordinal: int
     kind: str
     status: str
-    tick: int = 0
     input_snapshot: dict[str, Any] | None = None
     output_snapshot: dict[str, Any] | None = None
     error: str | None = None
@@ -113,7 +141,6 @@ class WorkflowStepEventRecord:
     seq: int
     at: float
     payload: dict[str, Any] = field(default_factory=dict)
-    tick: int = 0
 
 
 def _json(value: Any) -> str | None:
@@ -140,11 +167,11 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
             """
             INSERT INTO workflow_runs (
                 run_id, workflow_id, status, workflow_input, definition,
-                schedule, tick, next_tick_at, exit_reason, max_attempts, result,
-                error, dedup_key, origin_session_id, app_id, policy_id, policy,
-                created_at, started_at, finished_at
+                schedule_id, carry, max_attempts, result, error, dedup_key,
+                origin_session_id, app_id, policy_id, policy, created_at,
+                started_at, finished_at
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                      %s, %s, %s, %s, %s)
+                      %s, %s, %s)
             ON CONFLICT DO NOTHING
             RETURNING run_id
             """,
@@ -154,10 +181,8 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
                 run.status,
                 _json(run.workflow_input or {}),
                 _json(run.definition or {}),
-                _json(run.schedule),
-                run.tick,
-                run.next_tick_at,
-                run.exit_reason,
+                run.schedule_id,
+                _json(run.carry),
                 run.max_attempts,
                 _json(run.result),
                 run.error,
@@ -177,7 +202,7 @@ async def insert_run(conn: Any, run: WorkflowRunRecord) -> None:
             """
             SELECT run_id FROM workflow_runs
             WHERE workflow_id = %s AND dedup_key = %s
-              AND status IN ('queued', 'running', 'waiting')
+              AND status IN ('queued', 'running')
             """,
             (run.workflow_id, run.dedup_key),
         )
@@ -192,8 +217,8 @@ async def mark_run_started(conn: Any, run_id: str, started_at: float) -> bool:
         await cursor.execute(
             """
             UPDATE workflow_runs
-            SET status = %s, started_at = COALESCE(started_at, %s), next_tick_at = NULL
-            WHERE run_id = %s AND status IN ('queued', 'running', 'waiting')
+            SET status = %s, started_at = COALESCE(started_at, %s)
+            WHERE run_id = %s AND status IN ('queued', 'running')
             RETURNING run_id
             """,
             (RUN_RUNNING, started_at, run_id),
@@ -215,35 +240,13 @@ async def finish_run(
         await cursor.execute(
             """
             UPDATE workflow_runs
-            SET status = %s, exit_reason = %s, result = COALESCE(%s, result),
-                error = %s, finished_at = %s, next_tick_at = NULL,
+            SET status = %s, result = COALESCE(%s, result),
+                error = %s, finished_at = %s,
                 finished_seq = nextval('workflow_run_finished_seq')
-            WHERE run_id = %s AND status IN ('queued', 'running', 'waiting')
+            WHERE run_id = %s AND status IN ('queued', 'running')
             RETURNING run_id
             """,
-            (status, EXIT_REASONS[status], _json(result), error, finished_at, run_id),
-        )
-        return await cursor.fetchone() is not None
-
-
-async def mark_run_waiting(
-    conn: Any,
-    run_id: str,
-    *,
-    tick: int,
-    next_tick_at: float,
-    result: dict[str, Any],
-) -> bool:
-    """Park a running run until ``next_tick_at``; False when it already ended."""
-    async with conn.cursor() as cursor:
-        await cursor.execute(
-            """
-            UPDATE workflow_runs
-            SET status = %s, tick = %s, next_tick_at = %s, result = %s
-            WHERE run_id = %s AND status = %s
-            RETURNING run_id
-            """,
-            (RUN_WAITING, tick, next_tick_at, _json(result), run_id, RUN_RUNNING),
+            (status, _json(result), error, finished_at, run_id),
         )
         return await cursor.fetchone() is not None
 
@@ -253,11 +256,11 @@ async def upsert_step(conn: Any, step: WorkflowStepRecord) -> None:
         await cursor.execute(
             """
             INSERT INTO workflow_steps (
-                run_id, tick, workflow_id, step_id, ordinal, kind, status,
+                run_id, workflow_id, step_id, ordinal, kind, status,
                 input_snapshot, output_snapshot, error, attempt,
                 agent_request_id, started_at, finished_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (run_id, tick, step_id) DO UPDATE SET
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (run_id, step_id) DO UPDATE SET
                 status = EXCLUDED.status,
                 input_snapshot = EXCLUDED.input_snapshot,
                 output_snapshot = EXCLUDED.output_snapshot,
@@ -273,7 +276,6 @@ async def upsert_step(conn: Any, step: WorkflowStepRecord) -> None:
             """,
             (
                 step.run_id,
-                step.tick,
                 step.workflow_id,
                 step.step_id,
                 step.ordinal,
@@ -298,13 +300,12 @@ async def append_step_event(
     step_id: str,
     event_type: str,
     at: float,
-    tick: int = 0,
     attempt: int = 1,
     payload: dict[str, Any] | None = None,
 ) -> int:
     """Append one step lifecycle event, assigning the next per-step seq.
 
-    Idempotent on ``(run_id, tick, step_id, attempt, event_type)``: a rerun of the
+    Idempotent on ``(run_id, step_id, attempt, event_type)``: a rerun of the
     step after a crash re-appends the same transition and ON CONFLICT DO NOTHING makes it a
     no-op. Returns the seq of the (existing or newly inserted) event. Must run
     inside a transaction; the advisory lock serializes concurrent appends for the
@@ -313,37 +314,36 @@ async def append_step_event(
     async with conn.cursor() as cursor:
         await cursor.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-            (f"{run_id}:{tick}:{step_id}",),
+            (f"{run_id}:{step_id}",),
         )
         await cursor.execute(
             """
             SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
             FROM workflow_step_events
-            WHERE run_id = %s AND tick = %s AND step_id = %s
+            WHERE run_id = %s AND step_id = %s
             """,
-            (run_id, tick, step_id),
+            (run_id, step_id),
         )
         row = await cursor.fetchone()
         seq = int(row["next_seq"]) if row is not None else 1
         await cursor.execute(
             """
             INSERT INTO workflow_step_events (
-                run_id, tick, workflow_id, step_id, attempt, event_type, seq, at, payload
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (run_id, tick, step_id, attempt, event_type) DO NOTHING
+                run_id, workflow_id, step_id, attempt, event_type, seq, at, payload
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (run_id, step_id, attempt, event_type) DO NOTHING
             """,
             (
-                run_id, tick, workflow_id, step_id, attempt, event_type, seq, at,
+                run_id, workflow_id, step_id, attempt, event_type, seq, at,
                 _json(payload or {}),
             ),
         )
         await cursor.execute(
             """
             SELECT seq FROM workflow_step_events
-            WHERE run_id = %s AND tick = %s AND step_id = %s AND attempt = %s
-              AND event_type = %s
+            WHERE run_id = %s AND step_id = %s AND attempt = %s AND event_type = %s
             """,
-            (run_id, tick, step_id, attempt, event_type),
+            (run_id, step_id, attempt, event_type),
         )
         existing = await cursor.fetchone()
         return int(existing["seq"]) if existing is not None else seq
@@ -359,10 +359,8 @@ def _run_from_row(row: dict[str, Any]) -> WorkflowRunRecord:
         status=row["status"],
         workflow_input=row.get("workflow_input") or {},
         definition=row.get("definition") or {},
-        schedule=row.get("schedule"),
-        tick=int(row.get("tick") or 0),
-        next_tick_at=_opt_float(row.get("next_tick_at")),
-        exit_reason=row.get("exit_reason"),
+        schedule_id=row.get("schedule_id"),
+        carry=row.get("carry"),
         max_attempts=int(row.get("max_attempts") or 1),
         result=row.get("result"),
         error=row.get("error"),
@@ -385,7 +383,6 @@ def _step_from_row(row: dict[str, Any]) -> WorkflowStepRecord:
         ordinal=int(row["ordinal"]),
         kind=row["kind"],
         status=row["status"],
-        tick=int(row.get("tick") or 0),
         input_snapshot=row.get("input_snapshot"),
         output_snapshot=row.get("output_snapshot"),
         error=row.get("error"),
@@ -406,12 +403,57 @@ def _event_from_row(row: dict[str, Any]) -> WorkflowStepEventRecord:
         seq=int(row["seq"]),
         at=float(row["at"]),
         payload=row.get("payload") or {},
-        tick=int(row.get("tick") or 0),
     )
 
 
 def _opt_float(value: Any) -> float | None:
     return None if value is None else float(value)
+
+
+def _schedule_from_row(row: dict[str, Any]) -> WorkflowScheduleRecord:
+    return WorkflowScheduleRecord(
+        schedule_id=row["schedule_id"],
+        workflow_id=row["workflow_id"],
+        cron=row["cron"],
+        status=row["status"],
+        definition=row.get("definition") or {},
+        workflow_input=row.get("workflow_input") or {},
+        max_attempts=int(row.get("max_attempts") or 1),
+        until=_opt_float(row.get("until")),
+        end_reason=row.get("end_reason"),
+        next_fire_at=_opt_float(row.get("next_fire_at")),
+        fires=int(row.get("fires") or 0),
+        failures=int(row.get("failures") or 0),
+        last_run_id=row.get("last_run_id"),
+        settled_run_id=row.get("settled_run_id"),
+        last_output=row.get("last_output"),
+        origin_session_id=row.get("origin_session_id"),
+        app_id=row.get("app_id"),
+        policy_id=row.get("policy_id"),
+        dedup_key=row.get("dedup_key"),
+        created_at=float(row.get("created_at") or 0.0),
+        ended_at=_opt_float(row.get("ended_at")),
+    )
+
+
+class ScheduleDeduplicatedError(RuntimeError):
+    """An active or paused schedule already has the workflow's dedup key."""
+
+    def __init__(self, schedule_id: str) -> None:
+        self.schedule_id = schedule_id
+        super().__init__(
+            f"workflow schedule '{schedule_id}' is already open for this dedup key"
+        )
+
+
+# The schedule fields a conditional update may set.
+_SCHEDULE_UPDATABLE = frozenset(
+    {
+        "status", "end_reason", "next_fire_at", "failures", "last_output",
+        "settled_run_id", "ended_at", "cron", "until", "workflow_input", "max_attempts",
+    }
+)
+_SCHEDULE_JSON = frozenset({"last_output", "workflow_input"})
 
 
 # --- Store wrapper -----------------------------------------------------------
@@ -475,23 +517,6 @@ class WorkflowStore:
         self._wake_run(run_id)
         return started
 
-    async def mark_run_waiting(
-        self,
-        run_id: str,
-        *,
-        tick: int,
-        next_tick_at: float,
-        result: dict[str, Any],
-    ) -> bool:
-        await self.open()
-        async with self._pool.connection() as conn:
-            async with conn.transaction():
-                parked = await mark_run_waiting(
-                    conn, run_id, tick=tick, next_tick_at=next_tick_at, result=result
-                )
-        self._wake_run(run_id)
-        return parked
-
     async def finish_run(
         self,
         run_id: str,
@@ -529,7 +554,6 @@ class WorkflowStore:
         step_id: str,
         event_type: str,
         at: float,
-        tick: int = 0,
         attempt: int = 1,
         payload: dict[str, Any] | None = None,
     ) -> int:
@@ -543,7 +567,6 @@ class WorkflowStore:
                     step_id=step_id,
                     event_type=event_type,
                     at=at,
-                    tick=tick,
                     attempt=attempt,
                     payload=payload,
                 )
@@ -565,38 +588,6 @@ class WorkflowStore:
                 )
                 rows = await cursor.fetchall()
         return [_run_from_row(row) for row in rows]
-
-    async def list_due_runs(self, run_id_prefix: str, now: float) -> list[WorkflowRunRecord]:
-        """Waiting runs whose next tick is due, under ``run_id_prefix``, soonest first."""
-        await self.open()
-        async with self._pool.connection() as conn:
-            async with conn.cursor() as cursor:
-                await cursor.execute(
-                    """
-                    SELECT * FROM workflow_runs
-                    WHERE status = 'waiting' AND next_tick_at <= %s
-                      AND starts_with(run_id, %s)
-                    ORDER BY next_tick_at, run_id
-                    """,
-                    (now, run_id_prefix),
-                )
-                rows = await cursor.fetchall()
-        return [_run_from_row(row) for row in rows]
-
-    async def next_tick_due_at(self, run_id_prefix: str) -> float | None:
-        """When the soonest waiting run under ``run_id_prefix`` is due, if any."""
-        await self.open()
-        async with self._pool.connection() as conn:
-            async with conn.cursor() as cursor:
-                await cursor.execute(
-                    """
-                    SELECT MIN(next_tick_at) AS due FROM workflow_runs
-                    WHERE status = 'waiting' AND starts_with(run_id, %s)
-                    """,
-                    (run_id_prefix,),
-                )
-                row = await cursor.fetchone()
-        return _opt_float(row["due"]) if row is not None else None
 
     async def count_recovery(self, run_id: str) -> int:
         """Count one more recovery of the run and return the total."""
@@ -621,7 +612,7 @@ class WorkflowStore:
                 await cursor.execute(
                     """
                     UPDATE workflow_runs
-                    SET status = %s, error = NULL, finished_at = NULL, exit_reason = NULL
+                    SET status = %s, error = NULL, finished_at = NULL
                     WHERE run_id = %s
                     """,
                     (RUN_QUEUED, run_id),
@@ -672,15 +663,20 @@ class WorkflowStore:
         offset: int = 0,
         sort_desc: bool = True,
         origin_session_id: str | None = None,
+        schedule_id: str | None = None,
     ) -> list[WorkflowRunRecord]:
         """Runs newest (or oldest) first; every workflow's when ``workflow_id`` is
-        None. ``origin_session_id`` keeps the runs that session started."""
+        None. ``origin_session_id`` keeps the runs that session started,
+        ``schedule_id`` the runs that schedule fired."""
         await self.open()
         clauses = ["TRUE"]
         params: list[Any] = []
         if workflow_id is not None:
             clauses.append("workflow_id = %s")
             params.append(workflow_id)
+        if schedule_id is not None:
+            clauses.append("schedule_id = %s")
+            params.append(schedule_id)
         if origin_session_id is not None:
             clauses.append("origin_session_id = %s")
             params.append(origin_session_id)
@@ -759,23 +755,15 @@ class WorkflowStore:
                 row = await cursor.fetchone()
         return int(row["seq"])
 
-    async def get_run_steps(
-        self, run_id: str, *, tick: int | None = None
-    ) -> list[WorkflowStepRecord]:
-        """The run's steps, every tick's or one tick's, in tick and step order."""
+    async def get_run_steps(self, run_id: str) -> list[WorkflowStepRecord]:
+        """The run's steps, in step order."""
         await self.open()
-        clauses, params = ["run_id = %s"], [run_id]
-        if tick is not None:
-            clauses.append("tick = %s")
-            params.append(tick)
-        query = (
-            "SELECT * FROM workflow_steps WHERE "
-            + " AND ".join(clauses)
-            + " ORDER BY tick, ordinal"
-        )
         async with self._pool.connection() as conn:
             async with conn.cursor() as cursor:
-                await cursor.execute(query, tuple(params))
+                await cursor.execute(
+                    "SELECT * FROM workflow_steps WHERE run_id = %s ORDER BY ordinal",
+                    (run_id,),
+                )
                 rows = await cursor.fetchall()
         return [_step_from_row(row) for row in rows]
 
@@ -797,7 +785,7 @@ class WorkflowStore:
         query = (
             "SELECT * FROM workflow_step_events WHERE "
             + " AND ".join(clauses)
-            + " ORDER BY at, tick, step_id, seq"
+            + " ORDER BY at, step_id, seq"
         )
         async with self._pool.connection() as conn:
             async with conn.cursor() as cursor:
@@ -805,21 +793,267 @@ class WorkflowStore:
                 rows = await cursor.fetchall()
         return [_event_from_row(row) for row in rows]
 
+    # --- Schedules -----------------------------------------------------------
+
+    async def create_schedule(self, schedule: WorkflowScheduleRecord) -> None:
+        """Insert the schedule, or raise ``ScheduleDeduplicatedError``."""
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        """
+                        INSERT INTO workflow_schedules (
+                            schedule_id, workflow_id, definition, workflow_input,
+                            max_attempts, cron, until, status, next_fire_at,
+                            origin_session_id, app_id, policy_id, dedup_key, created_at
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT DO NOTHING
+                        RETURNING schedule_id
+                        """,
+                        (
+                            schedule.schedule_id,
+                            schedule.workflow_id,
+                            _json(schedule.definition or {}),
+                            _json(schedule.workflow_input or {}),
+                            schedule.max_attempts,
+                            schedule.cron,
+                            schedule.until,
+                            schedule.status,
+                            schedule.next_fire_at,
+                            schedule.origin_session_id,
+                            schedule.app_id,
+                            schedule.policy_id,
+                            schedule.dedup_key,
+                            schedule.created_at,
+                        ),
+                    )
+                    if await cursor.fetchone() is not None or schedule.dedup_key is None:
+                        return
+                    await cursor.execute(
+                        """
+                        SELECT schedule_id FROM workflow_schedules
+                        WHERE workflow_id = %s AND dedup_key = %s
+                          AND status IN ('active', 'paused')
+                        """,
+                        (schedule.workflow_id, schedule.dedup_key),
+                    )
+                    row = await cursor.fetchone()
+                    if row is not None:
+                        raise ScheduleDeduplicatedError(str(row["schedule_id"]))
+
+    async def get_schedule(self, schedule_id: str) -> WorkflowScheduleRecord | None:
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cursor:
+                await cursor.execute(
+                    "SELECT * FROM workflow_schedules WHERE schedule_id = %s",
+                    (schedule_id,),
+                )
+                row = await cursor.fetchone()
+        return _schedule_from_row(row) if row is not None else None
+
+    async def list_schedules(
+        self,
+        *,
+        workflow_id: str | None = None,
+        origin_session_id: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[WorkflowScheduleRecord]:
+        """Schedules, newest first."""
+        await self.open()
+        clauses = ["TRUE"]
+        params: list[Any] = []
+        for column, value in (
+            ("workflow_id", workflow_id),
+            ("origin_session_id", origin_session_id),
+            ("status", status),
+        ):
+            if value is not None:
+                clauses.append(f"{column} = %s")
+                params.append(value)
+        params.extend([max(1, int(limit)), max(0, int(offset))])
+        query = (
+            "SELECT * FROM workflow_schedules WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY created_at DESC, schedule_id DESC LIMIT %s OFFSET %s"
+        )
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cursor:
+                await cursor.execute(query, tuple(params))
+                rows = await cursor.fetchall()
+        return [_schedule_from_row(row) for row in rows]
+
+    async def list_due_schedules(
+        self, schedule_id_prefix: str, now: float
+    ) -> list[WorkflowScheduleRecord]:
+        """Active schedules under ``schedule_id_prefix`` due by ``now``, soonest first."""
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cursor:
+                await cursor.execute(
+                    """
+                    SELECT * FROM workflow_schedules
+                    WHERE status = 'active' AND next_fire_at <= %s
+                      AND starts_with(schedule_id, %s)
+                    ORDER BY next_fire_at, schedule_id
+                    """,
+                    (now, schedule_id_prefix),
+                )
+                rows = await cursor.fetchall()
+        return [_schedule_from_row(row) for row in rows]
+
+    async def next_fire_due_at(self, schedule_id_prefix: str) -> float | None:
+        """When the soonest active schedule under the prefix is due, if any."""
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cursor:
+                await cursor.execute(
+                    """
+                    SELECT MIN(next_fire_at) AS due FROM workflow_schedules
+                    WHERE status = 'active' AND starts_with(schedule_id, %s)
+                    """,
+                    (schedule_id_prefix,),
+                )
+                row = await cursor.fetchone()
+        return _opt_float(row["due"]) if row is not None else None
+
+    async def list_unsettled_schedules(
+        self, schedule_id_prefix: str
+    ) -> list[WorkflowScheduleRecord]:
+        """Open schedules whose last run ended but was never settled."""
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.cursor() as cursor:
+                await cursor.execute(
+                    """
+                    SELECT s.* FROM workflow_schedules s
+                    JOIN workflow_runs r ON r.run_id = s.last_run_id
+                    WHERE s.status IN ('active', 'paused')
+                      AND starts_with(s.schedule_id, %s)
+                      AND s.settled_run_id IS DISTINCT FROM s.last_run_id
+                      AND r.status IN ('completed', 'failed', 'cancelled')
+                    ORDER BY s.created_at, s.schedule_id
+                    """,
+                    (schedule_id_prefix,),
+                )
+                rows = await cursor.fetchall()
+        return [_schedule_from_row(row) for row in rows]
+
+    async def fire_schedule(
+        self,
+        schedule_id: str,
+        *,
+        now: float,
+        make_run: Callable[[WorkflowScheduleRecord], WorkflowRunRecord],
+    ) -> WorkflowRunRecord | None:
+        """Write the schedule's next run and clear its due time, in one transaction.
+
+        Fires only an active schedule due by ``now``; otherwise returns None.
+        ``make_run`` builds the run from the locked schedule row, so its run
+        number counts from the row's ``fires``.
+        """
+        await self.open()
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        """
+                        SELECT * FROM workflow_schedules WHERE schedule_id = %s
+                        FOR UPDATE
+                        """,
+                        (schedule_id,),
+                    )
+                    row = await cursor.fetchone()
+                    if row is None:
+                        return None
+                    schedule = _schedule_from_row(row)
+                    if (
+                        schedule.status != SCHEDULE_ACTIVE
+                        or schedule.next_fire_at is None
+                        or schedule.next_fire_at > now
+                    ):
+                        return None
+                    run = make_run(schedule)
+                    await insert_run(conn, run)
+                    await cursor.execute(
+                        """
+                        UPDATE workflow_schedules
+                        SET next_fire_at = NULL, fires = fires + 1, last_run_id = %s
+                        WHERE schedule_id = %s
+                        """,
+                        (run.run_id, schedule_id),
+                    )
+        return run
+
+    async def update_schedule(
+        self,
+        schedule_id: str,
+        *,
+        statuses: frozenset[str] | set[str],
+        values: dict[str, Any],
+        unsettled_run_id: str | None = None,
+        expected: dict[str, Any] | None = None,
+    ) -> WorkflowScheduleRecord | None:
+        """Set ``values`` on the schedule if its status is in ``statuses``.
+
+        With ``unsettled_run_id``, only while that run is the schedule's last
+        run and not yet settled. With ``expected``, only while each of those
+        columns still holds its value. Returns the updated schedule, or None
+        when a condition didn't hold.
+        """
+        unknown = set(values) - _SCHEDULE_UPDATABLE
+        if unknown:
+            raise ValueError(f"schedule fields can't be updated: {sorted(unknown)}")
+        await self.open()
+        assignments = ", ".join(f"{column} = %s" for column in values)
+        params: list[Any] = [
+            _json(value) if column in _SCHEDULE_JSON else value
+            for column, value in values.items()
+        ]
+        clauses = ["schedule_id = %s", "status = ANY(%s)"]
+        params.extend([schedule_id, list(statuses)])
+        if unsettled_run_id is not None:
+            clauses.append("last_run_id = %s")
+            clauses.append("settled_run_id IS DISTINCT FROM %s")
+            params.extend([unsettled_run_id, unsettled_run_id])
+        for column, value in (expected or {}).items():
+            if column not in _SCHEDULE_UPDATABLE:
+                raise ValueError(f"schedule field can't be matched: {column}")
+            clauses.append(f"{column} IS NOT DISTINCT FROM %s")
+            params.append(_json(value) if column in _SCHEDULE_JSON else value)
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        f"UPDATE workflow_schedules SET {assignments} WHERE "
+                        + " AND ".join(clauses)
+                        + " RETURNING *",
+                        tuple(params),
+                    )
+                    row = await cursor.fetchone()
+        return _schedule_from_row(row) if row is not None else None
+
 
 __all__ = [
-    "EXIT_CANCELLED",
-    "EXIT_DONE",
-    "EXIT_EXPIRED",
-    "EXIT_FAILED",
-    "EXIT_REASONS",
+    "END_CANCELLED",
+    "END_DONE",
+    "END_FAILED",
+    "END_UNTIL",
+    "SCHEDULE_ACTIVE",
+    "SCHEDULE_ENDED",
+    "SCHEDULE_OPEN",
+    "SCHEDULE_PAUSED",
+    "ScheduleDeduplicatedError",
+    "WorkflowScheduleRecord",
     "RUN_ACTIVE",
     "RUN_QUEUED",
     "RUN_RUNNING",
-    "RUN_WAITING",
     "RUN_COMPLETED",
     "RUN_FAILED",
     "RUN_CANCELLED",
-    "RUN_EXPIRED",
     "RUN_TERMINAL",
     "STEP_PENDING",
     "STEP_RUNNING",
@@ -835,7 +1069,6 @@ __all__ = [
     "WorkflowStore",
     "insert_run",
     "mark_run_started",
-    "mark_run_waiting",
     "finish_run",
     "upsert_step",
     "append_step_event",

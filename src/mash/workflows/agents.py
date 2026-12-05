@@ -1,7 +1,7 @@
 """Agent requests started by workflow steps.
 
 An agent step, and a code step that starts agent requests itself, submits
-under a request id fixed by the run, the tick, the step and the step's attempt, so a
+under a request id fixed by the run, the step and the step's attempt, so a
 step that runs again after a crash reattaches to the request it started.
 """
 
@@ -26,11 +26,9 @@ _WORKFLOW_TASK_STRUCTURED_OUTPUT = {
 }
 
 
-def agent_step_request_id(
-    workflow_run_id: str, task_id: str, attempt: int = 1, tick: int = 0
-) -> str:
-    """The request id an agent step submits under: stable per run, tick, step and attempt."""
-    base = f"{workflow_run_id}-t{tick}-{task_id}"
+def agent_step_request_id(workflow_run_id: str, task_id: str, attempt: int = 1) -> str:
+    """The request id an agent step submits under: stable per run, step and attempt."""
+    base = f"{workflow_run_id}-{task_id}"
     return base if attempt <= 1 else f"{base}-{attempt}"
 
 
@@ -47,7 +45,6 @@ async def post_inline_agent_request(
     app_id: str,
     policy_id: str,
     policy: dict[str, Any],
-    tick: int = 0,
     attempt: int = 1,
 ) -> str:
     """Submit one agent request on behalf of a workflow step and return its id.
@@ -67,7 +64,7 @@ async def post_inline_agent_request(
         policy_id=policy_id,
         policy=policy,
         structured_output=normalized,
-        request_id=agent_step_request_id(workflow_run_id, task_id, attempt, tick),
+        request_id=agent_step_request_id(workflow_run_id, task_id, attempt),
         parent={
             "kind": "workflow",
             "workflow_id": workflow_id,

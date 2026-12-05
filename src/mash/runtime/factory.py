@@ -130,10 +130,10 @@ def build_turn_agent(
     app, and ``search_cortex`` for its app. The request's policy narrows the
     sandbox and browser tools. A request the companion routed gets
     ``read_board`` and ``search_board`` over its session, and
-    ``workflow_runs`` and ``cancel_workflow_run`` for its session's runs. A
-    request a workflow
-    step started runs in auto mode: nobody watches it, so it gets no tool that
-    needs a person.
+    ``workflow_runs``, ``cancel_workflow_run`` and ``change_workflow_schedule``
+    for its session's runs and schedules. A request a workflow step started
+    runs in auto mode: nobody watches it, so it gets no tool that needs a
+    person.
     """
     base = self.agent
     config = replace(base.config)
@@ -148,7 +148,8 @@ def build_turn_agent(
         configure_runtime_tools(self, agent, session_id=session_id, app_id=app_id)
     if parent_kind == "conversation":
         # A request the companion routed reads its conversation's board, and
-        # lists and cancels the workflow runs its conversation started.
+        # lists and changes the workflow runs and schedules its conversation
+        # started.
         for tool in board_tools(self.memory_store, session_id):
             agent.tools.register(tool)
         access = self.get_host_access()

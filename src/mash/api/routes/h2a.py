@@ -2,8 +2,10 @@
 
 The companion starts the request of the agent it routed a message to through
 these routes, never directly, and starts the workflow runs it routes to or
-composes; a run reports back to the parent request's session. Routed agents
-list and cancel their session's runs here. They speak H2A as ``AgentServer`` does (no ``{data}`` envelope), so the
+composes and the schedules it composes; a run or schedule reports back to the
+parent request's session. Routed agents list and cancel their session's runs,
+and list, pause, resume and cancel its schedules, here. They speak H2A as
+``AgentServer`` does (no ``{data}`` envelope), so the
 companion uses a plain ``AgentClient`` pointed at ``{host}/h2a``. Each call
 authenticates with the caller's agent token; the host checks it against the
 request's ``parent`` as stored and against its own members, not the caller's
@@ -30,14 +32,18 @@ from mash.runtime.requests import parent_request_metadata, validate_request_id
 from pydantic import ValidationError
 
 from mash.workflows.definition import WorkflowDefinition
+from mash.workflows.schedule import WorkflowScheduleError
 from mash.workflows.service import (
     DuplicateWorkflowRunError,
+    DuplicateWorkflowScheduleError,
     WorkflowDefinitionError,
     WorkflowInputValidationError,
     WorkflowNotFoundError,
+    WorkflowScheduleEndedError,
 )
 
 from .common import state_from_request
+from .workflow import schedule_edits
 
 
 def h2a_error(status_code: int, code: str, message: str) -> JSONResponse:
@@ -241,7 +247,6 @@ def build_h2a_router() -> APIRouter:
         return {
             "workflow_input": workflow_input,
             "dedup_key": dedup_key,
-            "schedule": body.get("schedule"),
             "max_attempts": body.get("max_attempts", 1),
         }
 
@@ -327,6 +332,63 @@ def build_h2a_router() -> APIRouter:
             return options
         return await _start(request, definition, identity, options)
 
+    @router.post("/workflow-schedules")
+    async def schedule_composed_workflow(request: Request) -> Response:
+        """Schedule a workflow the companion composed, for the parent request.
+
+        The schedule takes the parent request's app, policy and session; its
+        reports come back to that session.
+        """
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        parent = body.get("parent")
+        parent_request_id = parent.get("request_id") if isinstance(parent, dict) else None
+        owned = await _own_parent(request, parent_request_id)
+        if isinstance(owned, JSONResponse):
+            return owned
+        caller, _, identity = owned
+        if caller != COMPANION_AGENT_ID:
+            return h2a_error(403, "FORBIDDEN", "only the companion schedules composed workflows")
+        try:
+            definition = WorkflowDefinition.model_validate(body.get("definition"))
+        except ValidationError as exc:
+            return h2a_error(400, "INVALID_DEFINITION", str(exc))
+        options = _run_options(body, str(parent_request_id))
+        if isinstance(options, JSONResponse):
+            return options
+        service = state_from_request(request).host.get_workflow_service()
+        try:
+            schedule = await service.create_schedule(
+                definition,
+                cron=body.get("cron"),  # type: ignore[arg-type]
+                until=body.get("until"),
+                run_now=bool(body.get("run_now")),
+                **options,
+                origin_session_id=identity.session_id,
+                app_id=identity.app_id,
+                policy_id=identity.policy_id,
+            )
+            status_code = 202
+        except DuplicateWorkflowScheduleError as exc:
+            schedule, status_code = exc.existing_schedule, 200
+        except WorkflowInputValidationError as exc:
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "INVALID_INPUT",
+                        "message": str(exc),
+                        "details": exc.errors,
+                    }
+                },
+                status_code=422,
+            )
+        except (WorkflowDefinitionError, WorkflowScheduleError) as exc:
+            return h2a_error(400, "INVALID_DEFINITION", str(exc))
+        except ValueError as exc:
+            return h2a_error(400, "INVALID_REQUEST", str(exc))
+        return JSONResponse(_schedule_payload(schedule), status_code=status_code)
+
     def _same_owner(run, identity) -> bool:
         return (
             run.origin_session_id == identity.session_id
@@ -370,6 +432,81 @@ def build_h2a_router() -> APIRouter:
         run = await service.cancel_run(run.workflow_id, run.run_id)
         return JSONResponse(_run_payload(run))
 
+    @router.get("/schedules")
+    async def list_session_schedules(request: Request) -> Response:
+        """The schedules the parent request's session set up, newest first."""
+        owned = await _own_parent(request, request.query_params.get("parent_request_id"))
+        if isinstance(owned, JSONResponse):
+            return owned
+        _, _, identity = owned
+        if not identity.session_id:
+            return JSONResponse({"schedules": []})
+        service = state_from_request(request).host.get_workflow_service()
+        schedules = await service.list_schedules(origin_session_id=identity.session_id)
+        return JSONResponse(
+            {
+                "schedules": [
+                    _schedule_payload(schedule)
+                    for schedule in schedules
+                    if _same_owner(schedule, identity)
+                ]
+            }
+        )
+
+    @router.post("/schedules/{schedule_id:path}/{action}")
+    async def change_session_schedule(request: Request, schedule_id: str, action: str) -> Response:
+        """Edit, pause, resume or cancel one of the parent request's session's schedules.
+
+        An edit's body names the fields it changes (``cron``, ``until``,
+        ``input``, ``max_attempts``); a null ``until`` removes the end.
+        """
+        if action not in ("edit", "pause", "resume", "cancel"):
+            return h2a_error(404, "NOT_FOUND", f"unknown schedule action '{action}'")
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        parent = body.get("parent")
+        parent_request_id = parent.get("request_id") if isinstance(parent, dict) else None
+        owned = await _own_parent(request, parent_request_id)
+        if isinstance(owned, JSONResponse):
+            return owned
+        _, _, identity = owned
+        service = state_from_request(request).host.get_workflow_service()
+        try:
+            schedule = await service.get_schedule(schedule_id, runs=1)
+        except WorkflowNotFoundError:
+            return h2a_error(404, "SCHEDULE_NOT_FOUND", "Workflow schedule not found")
+        if not _same_owner(schedule, identity):
+            return h2a_error(404, "SCHEDULE_NOT_FOUND", "Workflow schedule not found")
+        try:
+            if action == "edit":
+                unknown = set(body) - {"parent", "cron", "until", "input", "max_attempts"}
+                if unknown:
+                    return h2a_error(
+                        400, "INVALID_REQUEST", f"unknown edit fields: {sorted(unknown)}"
+                    )
+                schedule = await service.edit_schedule(
+                    schedule.schedule_id,
+                    **schedule_edits({k: v for k, v in body.items() if k != "parent"}),
+                )
+            else:
+                change = {
+                    "pause": service.pause_schedule,
+                    "resume": service.resume_schedule,
+                    "cancel": service.cancel_schedule,
+                }[action]
+                schedule = await change(schedule.schedule_id)
+        except WorkflowScheduleEndedError as exc:
+            return h2a_error(409, "SCHEDULE_ENDED", str(exc))
+        except WorkflowInputValidationError as exc:
+            return JSONResponse(
+                {"error": {"code": "INVALID_INPUT", "message": str(exc), "details": exc.errors}},
+                status_code=422,
+            )
+        except ValueError as exc:
+            return h2a_error(400, "INVALID_REQUEST", str(exc))
+        return JSONResponse(_schedule_payload(schedule))
+
     return router
 
 
@@ -378,13 +515,29 @@ def _run_payload(run) -> dict:
         "run_id": run.run_id,
         "workflow_id": run.workflow_id,
         "status": run.status,
-        "exit_reason": run.exit_reason,
-        "tick": run.tick,
-        "next_tick_at": run.next_tick_at,
-        "schedule": run.schedule,
+        "schedule_id": run.schedule_id,
         "created_at": run.created_at,
         "result": run.result,
         "error": run.error,
+    }
+
+
+def _schedule_payload(schedule) -> dict:
+    return {
+        "schedule_id": schedule.schedule_id,
+        "workflow_id": schedule.workflow_id,
+        "cron": schedule.cron,
+        "until": schedule.until,
+        "status": schedule.status,
+        "end_reason": schedule.end_reason,
+        "next_fire_at": schedule.next_fire_at,
+        "fires": schedule.fires,
+        "failures": schedule.failures,
+        "last_run_id": schedule.last_run_id,
+        "last_output": schedule.last_output,
+        "workflow_input": schedule.workflow_input,
+        "max_attempts": schedule.max_attempts,
+        "created_at": schedule.created_at,
     }
 
 
