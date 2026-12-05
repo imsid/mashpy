@@ -33,11 +33,12 @@ Answer with one route:
   an earlier entry, such as a question about its answer or a change to it,
   goes to the agent that wrote that entry.
 - a workflow id: the message asks for exactly what the workflow does.
-- compose: the message asks for work to repeat or watch for over time
-  ("monitor", "notify me when", "check every hour"), or for a multi-step job
-  the agents can do together, that no single agent or workflow does alone.
-- runs: the message asks about the workflow runs this conversation started:
-  their status, progress or results so far.
+- compose: the message asks for work to repeat on a schedule or watch for
+  over time ("monitor", "notify me when", "check every hour", "every morning
+  at 7"), or for a multi-step job the agents can do together, that no single
+  agent or workflow does alone.
+- runs: the message asks about the workflow runs or schedules this
+  conversation started: their status, progress, next run or results so far.
 - about: the message asks what you, the agents or the workflows can do.
 - unclear: no agent or workflow fits, or more than one fits equally well.
 """
@@ -193,18 +194,36 @@ def coerce_answer(workflow: Any, name: str, answer: str) -> Any:
 
 def started_reply(name: str, workflow_id: str, run: dict[str, Any], workflow_input: dict[str, Any]) -> str:
     """A run the companion started, as the user sees it and its board entry records it."""
-    lines = [
-        f"Started {name} ({workflow_id}) as run {run.get('run_id')}.",
-        f"Input: {json.dumps(workflow_input, ensure_ascii=False, default=str)}",
-    ]
-    schedule = run.get("schedule")
-    if schedule:
-        lines.append(
-            f"It checks every {_duration(schedule.get('every'))} until it's done or "
-            f"{_when(schedule.get('expires_at'))}."
-        )
-    lines.append("Its result will come back to this conversation when it ends.")
-    return "\n\n".join(lines)
+    return "\n\n".join(
+        [
+            f"Started {name} ({workflow_id}) as run {run.get('run_id')}.",
+            f"Input: {json.dumps(workflow_input, ensure_ascii=False, default=str)}",
+            "Its result will come back to this conversation when it ends.",
+        ]
+    )
+
+
+def scheduled_reply(name: str, schedule: dict[str, Any], workflow_input: dict[str, Any]) -> str:
+    """A schedule the companion set up, as the user sees it and its board entry records it."""
+    timing = f"It runs at cron `{schedule.get('cron')}` (UTC)"
+    if schedule.get("until"):
+        timing += f" until {_when(schedule.get('until'))}"
+    timing += "."
+    if schedule.get("next_fire_at"):
+        timing += f" Next run {_when(schedule.get('next_fire_at'))}."
+    elif schedule.get("fires"):
+        timing += " The first run has started."
+    return "\n\n".join(
+        [
+            f"Scheduled {name} ({schedule.get('workflow_id')}) as {schedule.get('schedule_id')}.",
+            f"Input: {json.dumps(workflow_input, ensure_ascii=False, default=str)}",
+            timing,
+            (
+                "A run reports here when it has something to tell you or fails, and the "
+                "schedule reports when it ends. Ask me to pause, resume or cancel it."
+            ),
+        ]
+    )
 
 
 def refused_reply(name: str, workflow_id: str, error: Any) -> str:
@@ -213,36 +232,51 @@ def refused_reply(name: str, workflow_id: str, error: Any) -> str:
     return f"I could not start {name} ({workflow_id}): {error}"
 
 
-def runs_text(runs: list[dict[str, Any]]) -> str:
-    """This conversation's runs, newest first, with no model call."""
-    if not runs:
-        return "This conversation hasn't started any workflow runs."
-    lines = ["Workflow runs in this conversation, newest first:"]
-    for run in runs:
-        status = str(run.get("status") or "")
-        head = f"- {run.get('workflow_id')} ({run.get('run_id')}): {status}"
-        if run.get("exit_reason") and run.get("exit_reason") not in (status, "done"):
-            head += f", {run.get('exit_reason')}"
-        head += f", tick {int(run.get('tick') or 0)}"
-        if status == "waiting" and run.get("next_tick_at"):
-            head += f", next tick {_when(run.get('next_tick_at'))}"
-        lines.append(head)
-        if run.get("result") is not None:
-            lines.append(
-                f"  Last output: {json.dumps(run.get('result'), ensure_ascii=False, default=str)}"
+def runs_text(runs: list[dict[str, Any]], schedules: list[dict[str, Any]] | None = None) -> str:
+    """This conversation's schedules and runs, newest first, with no model call."""
+    schedules = schedules or []
+    if not runs and not schedules:
+        return "This conversation hasn't started any workflow runs or schedules."
+    lines: list[str] = []
+    if schedules:
+        lines.append("Workflow schedules in this conversation, newest first:")
+        for schedule in schedules:
+            status = str(schedule.get("status") or "")
+            head = (
+                f"- {schedule.get('workflow_id')} ({schedule.get('schedule_id')}): {status}, "
+                f"cron `{schedule.get('cron')}` UTC"
             )
-        if run.get("error"):
-            lines.append(f"  Error: {run.get('error')}")
+            if schedule.get("end_reason"):
+                head += f", ended: {schedule.get('end_reason')}"
+            if schedule.get("until"):
+                head += f", until {_when(schedule.get('until'))}"
+            if status == "active" and schedule.get("next_fire_at"):
+                head += f", next run {_when(schedule.get('next_fire_at'))}"
+            head += f", {int(schedule.get('fires') or 0)} run(s)"
+            if schedule.get("failures"):
+                head += f", {int(schedule.get('failures'))} failed in a row"
+            lines.append(head)
+            if schedule.get("last_output") is not None:
+                lines.append(
+                    "  Last output: "
+                    + json.dumps(schedule.get("last_output"), ensure_ascii=False, default=str)
+                )
+    if runs:
+        if lines:
+            lines.append("")
+        lines.append("Workflow runs in this conversation, newest first:")
+        for run in runs:
+            head = f"- {run.get('workflow_id')} ({run.get('run_id')}): {run.get('status')}"
+            if run.get("schedule_id"):
+                head += f", from schedule {run.get('schedule_id')}"
+            lines.append(head)
+            if run.get("result") is not None:
+                lines.append(
+                    f"  Output: {json.dumps(run.get('result'), ensure_ascii=False, default=str)}"
+                )
+            if run.get("error"):
+                lines.append(f"  Error: {run.get('error')}")
     return "\n".join(lines)
-
-
-def _duration(seconds: Any) -> str:
-    value = float(seconds or 0)
-    if value >= 3600 and value % 3600 == 0:
-        return f"{int(value // 3600)} hour(s)"
-    if value >= 60:
-        return f"{round(value / 60)} minute(s)"
-    return f"{int(value)} second(s)"
 
 
 def _when(epoch: Any) -> str:
@@ -271,11 +305,20 @@ Schemas (input_schema, output_schema, and the workflow's input_schema) are JSON
 Schema objects written as JSON text, with "type": "object" and "properties".
 An empty input_schema passes the whole input through.
 
-Schedule: for work to repeat or watch for, set every_seconds (at least 300)
-and expires_in_seconds (at most 86400); the run repeats until its last step
-outputs "done": true or it expires. Then the last step's output_schema must
-have a boolean "done" property. For a one-time job leave both null; the run
-goes once.
+Schedule: for work to repeat or watch for, set cron to a 5-field cron
+expression (minute hour day-of-month month day-of-week) in UTC. Each run starts
+from the previous run's last output. Write times in UTC: when the user gives a
+time zone or offset, convert to UTC; when they give a clock time with no zone,
+take it as UTC. Cron times are at least 5 minutes apart. A schedule that runs
+more than once an hour is a watch: set until_in_seconds, at most 86400. A
+schedule that runs hourly or less often may leave until_in_seconds null to run
+until it is cancelled. Set run_now true to start the first run at once instead
+of at the first cron time (usual for a watch). The last step's output_schema
+must have a boolean "done" property, a boolean "notify" property, or both:
+"done": true ends the schedule (a watch that found what it looked for);
+"notify": true tells the user about this run (a recurring report notifies
+every time; a check notifies only when something needs the user). For a
+one-time job leave cron and until_in_seconds null; the run goes once.
 
 Workflow input: put what the user gave in input_schema and input (JSON text of
 an object). Leave a value null when the user didn't give it; don't guess.
@@ -326,13 +369,14 @@ def compose_schema(agent_ids: list[str], refs: list[str]) -> dict[str, Any]:
             "steps": {"type": "array", "items": step},
             "input_schema": {"type": "string"},
             "input": {"type": "string"},
-            "every_seconds": nullable_number,
-            "expires_in_seconds": nullable_number,
+            "cron": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "until_in_seconds": nullable_number,
+            "run_now": {"type": "boolean"},
             "max_attempts": {"type": "integer"},
         },
         "required": [
-            "name", "steps", "input_schema", "input", "every_seconds",
-            "expires_in_seconds", "max_attempts",
+            "name", "steps", "input_schema", "input", "cron",
+            "until_in_seconds", "run_now", "max_attempts",
         ],
         "additionalProperties": False,
     }
@@ -366,6 +410,9 @@ class ComposeError(ValueError):
 
 def composed_plan(output: dict[str, Any], refs: dict[str, Any], *, now: float) -> dict[str, Any]:
     """The compose call's output as a definition, input, schedule and attempts.
+
+    ``schedule`` is ``{"cron", "until", "run_now"}`` for a scheduled workflow
+    and None for a run that goes once.
 
     Raises :class:`ComposeError` for output that can't be read as a workflow.
     """
@@ -425,11 +472,15 @@ def composed_plan(output: dict[str, Any], refs: dict[str, Any], *, now: float) -
         raise ComposeError(f"input is not JSON: {exc.msg}") from exc
     if not isinstance(values, dict):
         raise ComposeError("input must be a JSON object")
-    every = output.get("every_seconds")
+    cron = str(output.get("cron") or "").strip()
     schedule = None
-    if every is not None:
-        expires_in = output.get("expires_in_seconds") or 24 * 60 * 60
-        schedule = {"every": float(every), "expires_at": now + float(expires_in)}
+    if cron:
+        until_in = output.get("until_in_seconds")
+        schedule = {
+            "cron": cron,
+            "until": now + float(until_in) if until_in else None,
+            "run_now": bool(output.get("run_now")),
+        }
     attempts = output.get("max_attempts")
     max_attempts = min(5, max(1, int(attempts))) if isinstance(attempts, int) else 1
     return {
@@ -481,19 +532,28 @@ def _coerce(kind: Any, answer: str) -> Any:
 
 # --- run reports --------------------------------------------------------------
 
-REPORT_PROMPT = """A workflow run this conversation started has ended. Tell the user what it
-found. You get the conversation's board, where the run's start and the user's
-request usually are, and the run as it ended: its workflow, input, schedule,
-exit reason, error and last output.
+REPORT_PROMPT = """A workflow run this conversation started has ended, or a workflow schedule it
+set up has ended. Tell the user what it found. You get the conversation's
+board, where the start and the user's request usually are, and the run as it
+ended: its workflow, input, status, error and output; for a scheduled run,
+also its schedule: cron (UTC), status, next run and why it ended.
 
 Write the report to the user, in a few sentences: the result that answers
-what they asked for. When the run failed, expired or was cancelled, say so
-and why, and what it found before it ended, if anything. Use only what the
-run and the board say; don't guess beyond them.
+what they asked for. When the run failed or was cancelled, say so and why.
+When the schedule ended or paused, say so and why, and what its last run
+found, if anything. When the schedule goes on, you may say when it runs next.
+Use only what the run, the schedule and the board say; don't guess beyond
+them.
 """
 
 # The most characters of the run's output a report call reads.
 REPORT_OUTPUT_CHARS = 8000
+
+
+def schedule_id_of(exit_event: dict[str, Any]) -> str | None:
+    """The schedule a workflow event is about, if any."""
+    schedule = exit_event.get("schedule")
+    return schedule.get("schedule_id") if isinstance(schedule, dict) else None
 
 
 def report_schema() -> dict[str, Any]:
@@ -511,22 +571,36 @@ def report_input(*, name: str, exit_event: dict[str, Any], board: str) -> str:
     output = json.dumps(exit_event.get("output") or {}, ensure_ascii=False, sort_keys=True)
     if len(output) > REPORT_OUTPUT_CHARS:
         output = output[: REPORT_OUTPUT_CHARS - 1] + "…"
+    lines = [f"Workflow: {name} ({exit_event.get('workflow_id')})"]
     schedule = exit_event.get("schedule")
-    lines = [
-        f"Workflow: {name} ({exit_event.get('workflow_id')})",
-        f"Run: {exit_event.get('run_id')}",
-        f"Input: {json.dumps(exit_event.get('input') or {}, ensure_ascii=False, sort_keys=True)}",
-        (
-            f"Schedule: every {_duration(schedule.get('every'))} until "
-            f"{_when(schedule.get('expires_at'))}"
-            if isinstance(schedule, dict)
-            else "Schedule: one tick"
-        ),
-        f"Exit reason: {exit_event.get('exit_reason') or exit_event.get('status')}",
-    ]
+    if isinstance(schedule, dict):
+        line = (
+            f"Schedule: {schedule.get('schedule_id')}, cron `{schedule.get('cron')}` UTC, "
+            f"status {schedule.get('status')}"
+        )
+        if schedule.get("end_reason"):
+            line += f", ended: {schedule.get('end_reason')}"
+        if schedule.get("status") == "paused":
+            line += f" after {int(schedule.get('failures') or 0)} failed runs in a row"
+        if schedule.get("next_fire_at"):
+            line += f", next run {_when(schedule.get('next_fire_at'))}"
+        if schedule.get("until"):
+            line += f", until {_when(schedule.get('until'))}"
+        lines.append(line)
+    else:
+        lines.append("Schedule: none, the run went once")
+    if exit_event.get("run_id"):
+        lines += [
+            f"Run: {exit_event.get('run_id')}",
+            f"Input: {json.dumps(exit_event.get('input') or {}, ensure_ascii=False, sort_keys=True)}",
+            f"Status: {exit_event.get('status')}",
+        ]
+    else:
+        lines.append("Run: none")
     if exit_event.get("error"):
         lines.append(f"Error: {exit_event['error']}")
-    lines.append(f"Last output: {output}")
+    if exit_event.get("run_id"):
+        lines.append(f"Output: {output}")
     return "\n".join(["BOARD", board or "(no entries yet)", "", "RUN", *lines])
 
 
@@ -548,6 +622,8 @@ __all__ = [
     "report_input",
     "report_schema",
     "runs_text",
+    "schedule_id_of",
+    "scheduled_reply",
     "schema_missing_fields",
     "started_reply",
     "WORKFLOW_INPUT_PROMPT",

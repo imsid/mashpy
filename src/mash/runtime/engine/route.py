@@ -424,7 +424,7 @@ class Router:
         )
 
     async def _compose(self, agents: list[tuple[str, Any]], workflows: list[Any], board: str) -> None:
-        """Write a workflow for the message, check it, and start it."""
+        """Write a workflow for the message, check it, and start or schedule it."""
         from mash.agents.companion.classifier import (
             COMPOSE_PROMPT,
             ComposeError,
@@ -434,6 +434,7 @@ class Router:
             compose_schema,
             composed_plan,
             schema_missing_fields,
+            scheduled_reply,
             started_reply,
         )
         from mash.workflows.definition import (
@@ -459,12 +460,15 @@ class Router:
                 key=key,
             )
             self.events = await self.runtime.runtime_store.list_request_events(run.request_id)
-            # The schedule's expiry is counted from when the plan was recorded.
+            # The schedule's until is counted from when the plan was recorded.
             recorded = _recorded(self.events, f"route.{key}.completed")
             now = float(recorded.created_at) if recorded is not None else time.time()
             try:
                 candidate = composed_plan(output, refs, now=now)
-                validate_schedule(candidate["schedule"], now=now)
+                if candidate["schedule"] is not None:
+                    validate_schedule(
+                        candidate["schedule"]["cron"], candidate["schedule"]["until"], now=now
+                    )
                 validate_definition(
                     WorkflowDefinition.model_validate(candidate["definition"]),
                     registry,
@@ -496,24 +500,37 @@ class Router:
             return
         workflow_input = {k: v for k, v in {**values, **answers}.items() if v is not None}
         relay = self.access.get_workflow_client()
+        schedule = plan["schedule"]
         try:
-            started = await relay.post_composed_run(
-                definition,
-                parent_request_id=run.request_id,
-                workflow_input=workflow_input,
-                schedule=plan["schedule"],
-                max_attempts=plan["max_attempts"],
-                dedup_key=f"{run.request_id}-route",
-            )
+            if schedule is None:
+                started = await relay.post_composed_run(
+                    definition,
+                    parent_request_id=run.request_id,
+                    workflow_input=workflow_input,
+                    max_attempts=plan["max_attempts"],
+                    dedup_key=f"{run.request_id}-route",
+                )
+            else:
+                started = await relay.post_composed_schedule(
+                    definition,
+                    parent_request_id=run.request_id,
+                    workflow_input=workflow_input,
+                    cron=schedule["cron"],
+                    until=schedule["until"],
+                    run_now=schedule["run_now"],
+                    max_attempts=plan["max_attempts"],
+                    dedup_key=f"{run.request_id}-route",
+                )
         except (WorkflowInputError, WorkflowDefinitionRefusedError) as exc:
             detail = exc.errors if isinstance(exc, WorkflowInputError) else str(exc)
             await self._complete(f"I couldn't start the workflow I built: {detail}")
             return
-        await self._record_start(
-            workflow_id, started, workflow_input,
-            started_reply(workflow_id, workflow_id, started, workflow_input),
-            definition=definition,
+        text = (
+            started_reply(workflow_id, workflow_id, started, workflow_input)
+            if schedule is None
+            else scheduled_reply(workflow_id, started, workflow_input)
         )
+        await self._record_start(workflow_id, started, workflow_input, text, definition=definition)
 
     async def _record_start(
         self,
@@ -524,31 +541,28 @@ class Router:
         *,
         definition: dict[str, Any] | None = None,
     ) -> None:
-        """Write the started run's board entry and end with ``text``."""
+        """Write the started run's or schedule's board entry and end with ``text``."""
         metadata: dict[str, Any] = {
             "type": WORKFLOW_RESULT,
             "workflow_id": workflow_id,
-            "run_id": started.get("run_id"),
             "input": workflow_input,
             "status": started.get("status"),
-            "schedule": started.get("schedule"),
         }
+        started_ids: dict[str, Any] = {"workflow_id": workflow_id, "status": started.get("status")}
+        if started.get("schedule_id"):
+            for key in ("schedule_id", "cron", "until", "next_fire_at"):
+                metadata[key] = started.get(key)
+            started_ids["schedule_id"] = started.get("schedule_id")
+        else:
+            metadata["run_id"] = started.get("run_id")
+            started_ids["run_id"] = started.get("run_id")
         if definition is not None:
             metadata["definition"] = definition
         await self._write_entry(text, metadata)
-        await self._complete(
-            text,
-            {
-                "workflow_run": {
-                    "workflow_id": workflow_id,
-                    "run_id": started.get("run_id"),
-                    "status": started.get("status"),
-                }
-            },
-        )
+        await self._complete(text, {"workflow_run": started_ids})
 
     async def _report(self, board: str) -> None:
-        """Report on the run whose exit event this request answers, and end.
+        """Report on the run or schedule whose event this request answers, and end.
 
         One structured call writes the report from the board and the run as
         its exit event left it; the board entry holds the exit line and the
@@ -559,6 +573,7 @@ class Router:
             _workflow_name,
             report_input,
             report_schema,
+            schedule_id_of,
         )
 
         exit_event = dict(self.metadata.get("metadata") or {})
@@ -577,25 +592,14 @@ class Router:
         text = str(output.get("report") or "").strip()
         if not text:
             raise RuntimeError("the companion's report call returned no report")
-        await self._write_entry(
-            text,
-            {
-                "type": WORKFLOW_REPORT,
-                "workflow_id": workflow_id,
-                "run_id": exit_event.get("run_id"),
-                "exit_reason": exit_event.get("exit_reason"),
-            },
-        )
-        await self._complete(
-            text,
-            {
-                "workflow_report": {
-                    "workflow_id": workflow_id,
-                    "run_id": exit_event.get("run_id"),
-                    "exit_reason": exit_event.get("exit_reason"),
-                }
-            },
-        )
+        report = {
+            "workflow_id": workflow_id,
+            "run_id": exit_event.get("run_id"),
+            "status": exit_event.get("status"),
+            "schedule_id": schedule_id_of(exit_event),
+        }
+        await self._write_entry(text, {"type": WORKFLOW_REPORT, **report})
+        await self._complete(text, {"workflow_report": report})
 
     async def _write_entry(self, text: str, metadata: dict[str, Any]) -> None:
         """Write the companion's board entry for this request: its message and ``text``.
@@ -631,7 +635,10 @@ class Router:
         runs = await retry_transient(
             lambda: relay.list_session_runs(parent_request_id=self.run.request_id)
         )
-        await self._complete(runs_text(runs))
+        schedules = await retry_transient(
+            lambda: relay.list_session_schedules(parent_request_id=self.run.request_id)
+        )
+        await self._complete(runs_text(runs, schedules))
 
 
 class _AccessRegistry:
