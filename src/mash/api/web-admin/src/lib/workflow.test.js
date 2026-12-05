@@ -6,11 +6,15 @@ import {
   initialWorkflowInput,
   mergeWorkflowSteps,
   parseJsonObject,
+  scheduleActions,
+  scheduleStatusLabel,
+  scheduleStatusTone,
   schemaFields,
   validateWorkflowInput,
   workflowEventKey,
   workflowType,
 } from './workflow.js';
+import { formatUtc } from './format.js';
 import { agentAnchor, buildAgentUsage } from './agent.js';
 
 const schema = {
@@ -110,4 +114,22 @@ test('agent usage includes host membership and workflow step dependencies', () =
     { type: 'workflow', id: 'run-experiment', role: 'judge-rows' },
   ]);
   assert.equal(agentAnchor('eval-agent/judge'), 'agent-eval-agent%2Fjudge');
+});
+
+test('schedule actions follow its status', () => {
+  assert.deepEqual(scheduleActions('active'), ['pause', 'cancel']);
+  assert.deepEqual(scheduleActions('paused'), ['resume', 'cancel']);
+  assert.deepEqual(scheduleActions('ended'), []);
+});
+
+test('an ended schedule shows why it ended', () => {
+  assert.equal(scheduleStatusLabel({ status: 'ended', end_reason: 'done' }), 'ended: done');
+  assert.equal(scheduleStatusLabel({ status: 'paused', end_reason: null }), 'paused');
+  assert.equal(scheduleStatusTone({ status: 'ended', end_reason: 'failed' }), 'rose');
+  assert.equal(scheduleStatusTone({ status: 'paused' }), 'amber');
+});
+
+test('schedule times print in UTC', () => {
+  assert.equal(formatUtc(Date.UTC(2026, 11, 7, 7, 0) / 1000), '2026-12-07 07:00 UTC');
+  assert.equal(formatUtc(null), '—');
 });

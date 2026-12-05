@@ -1,6 +1,29 @@
 export const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'cancelled']);
 export const RUN_STATUSES = ['queued', 'running', 'completed', 'failed', 'cancelled'];
 
+export const SCHEDULE_STATUSES = ['active', 'paused', 'ended'];
+
+// What an operator can do to a schedule in each status.
+export function scheduleActions(status) {
+  if (status === 'active') return ['pause', 'cancel'];
+  if (status === 'paused') return ['resume', 'cancel'];
+  return [];
+}
+
+// "ended" alone hides why: a schedule that failed out reads differently from
+// one whose workflow said done.
+export function scheduleStatusLabel(schedule) {
+  if (schedule.status === 'ended' && schedule.end_reason) return `ended: ${schedule.end_reason}`;
+  return schedule.status;
+}
+
+export function scheduleStatusTone(schedule) {
+  if (schedule.status === 'active') return 'emerald';
+  if (schedule.status === 'paused') return 'amber';
+  if (schedule.end_reason === 'failed') return 'rose';
+  return 'slate';
+}
+
 export function statusTone(status) {
   if (status === 'completed') return 'emerald';
   if (status === 'failed') return 'rose';

@@ -37,7 +37,7 @@ feeds it, without duplicating component source. For HTTP route internals see
 
 Nav order is defined in `components/Shell.jsx`. The sidebar is grouped into
 **Deployment** (Host, Agents, Workflows, Tools, Skills: what the host is made
-of) and **Activity** (Logs, Thoughts, Feedback, Evals — what the deployment
+of) and **Activity** (Runs, Schedules, Logs, Thoughts, Feedback, Evals — what the deployment
 did), with Overview on top and Reference below a divider. Each tab is a route
 component in `src/routes/`.
 
@@ -47,6 +47,7 @@ component in `src/routes/`.
 | Host | `/host` (`Host.jsx`) | The host's id and the agents and workflows the companion routes to; post a test message as an event in a session, with an app and a policy, which the companion routes. | `getHost` → `GET /host`; `postEvent` → `POST /sessions/{id}/events` |
 | Agents | `/agents` (`Agents.jsx`) | Every agent on the host, what routes to it or uses it, with View logs and View thoughts shortcuts. | `listAgents` → `GET /agent`, `getHost` → `GET /host` |
 | Workflows | `/workflows` (`Workflows.jsx`), `/workflows/:workflowId` (`WorkflowDetail.jsx`), `/workflows/:workflowId/runs` (`WorkflowRuns.jsx`), `/workflows/:workflowId/runs/:runId` (`WorkflowRunDetail.jsx`) | Registered workflow definitions, typed step pipelines, schema-driven run submission, store-backed run history, live step status, snapshots, audit events, results, and resume/run-again actions. | `listWorkflows` → `GET /workflow`; `getWorkflow` → `GET /workflow/{id}`; `runWorkflow` → `POST /workflow/{id}/run`; run/history/audit methods under `/workflow/{id}/runs` |
+| Schedules | `/schedules` (`Schedules.jsx`), `/schedules/:scheduleId` (`ScheduleDetail.jsx`) | Workflow schedules filtered by status: cron (UTC), next run, end time, run count and failures in a row; one schedule's input, last output and newest runs, with pause, resume and cancel. Schedule times print in UTC. | `listWorkflowSchedules` → `GET /workflow-schedules`; `getWorkflowSchedule` → `GET /workflow-schedules/{id}`; `changeWorkflowSchedule` → `POST /workflow-schedules/{id}/{pause,resume,cancel}` |
 | Tools | `/tools` (`Tools.jsx`), `/tools/:toolName` (`ToolDetail.jsx`) | Tool catalog as cards with invocation counts; detail view per tool. | `listTools` → `GET /tools`; `listToolInvocations` → `GET /telemetry/tool-invocations` |
 | Skills | `/skills` (`Skills.jsx`), `/skills/:skillName` (`SkillDetail.jsx`) | Skill catalog as cards with invocation counts; detail view per skill. | `listSkills` → `GET /skills`; `listSkillInvocations` → `GET /telemetry/skill-invocations` |
 | Logs | `/logs` (`Logs.jsx`) | Session rollups with their traces (tokens plus cache read/write at both levels), filterable by participating agent and by workflow, with a session count; plus CLI command activity. | `listSessionRollups` → `GET /telemetry/sessions` (`agent_id`, `workflow_id`, returns `total`); `listTraces` → `GET /telemetry/traces` |

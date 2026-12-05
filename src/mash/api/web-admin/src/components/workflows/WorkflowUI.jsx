@@ -4,12 +4,26 @@ import { Card } from '../Page.jsx';
 import { Chip, Mono } from '../Chip.jsx';
 import { CopyId } from '../CopyId.jsx';
 import { Table } from '../Table.jsx';
-import { formatTime } from '../../lib/format.js';
-import { durationSeconds, schemaFields, statusTone } from '../../lib/workflow.js';
+import { formatTime, formatUtc } from '../../lib/format.js';
+import {
+  durationSeconds,
+  schemaFields,
+  scheduleStatusLabel,
+  scheduleStatusTone,
+  statusTone,
+} from '../../lib/workflow.js';
 
 export function StatusBadge({ status }) {
   const value = String(status || 'unknown');
   return <Chip tone={statusTone(value)}>{value}</Chip>;
+}
+
+export function ScheduleStatusBadge({ schedule }) {
+  return (
+    <Chip tone={scheduleStatusTone(schedule)} className="whitespace-nowrap">
+      {scheduleStatusLabel(schedule)}
+    </Chip>
+  );
 }
 
 export function KindBadge({ kind }) {
@@ -200,7 +214,7 @@ function formatStepDuration(step) {
   return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
 }
 
-export function RunTable({ runs, onSelect, showWorkflow = false }) {
+export function RunTable({ runs, onSelect, showWorkflow = false, showSchedule = true }) {
   const muted = <span className="text-slate-300">—</span>;
   return (
     <Table
@@ -211,11 +225,11 @@ export function RunTable({ runs, onSelect, showWorkflow = false }) {
         }] : []),
         { key: 'started', header: 'Started', render: (run) => formatTime(run.started_at || run.created_at) },
         { key: 'duration', header: 'Duration', render: (run) => formatStepDuration(run) },
-        {
+        ...(showSchedule ? [{
           key: 'schedule',
           header: 'Schedule',
           render: (run) => (run.schedule_id ? <CopyId value={run.schedule_id} /> : 'once'),
-        },
+        }] : []),
         { key: 'run_id', header: 'Run ID', primary: true, render: (run) => <CopyId value={run.run_id} /> },
         { key: 'dedup_key', header: 'Dedup key', render: (run) => run.dedup_key || muted },
         {
@@ -228,6 +242,33 @@ export function RunTable({ runs, onSelect, showWorkflow = false }) {
       ]}
       rows={runs}
       getRowKey={(run) => run.run_id}
+      onRowClick={onSelect}
+    />
+  );
+}
+
+export function ScheduleTable({ schedules, onSelect }) {
+  const muted = <span className="text-slate-300">—</span>;
+  return (
+    <Table
+      columns={[
+        {
+          key: 'status', header: 'Status', primary: true,
+          render: (schedule) => <ScheduleStatusBadge schedule={schedule} />,
+        },
+        {
+          key: 'workflow_id', header: 'Workflow', primary: true,
+          render: (schedule) => <Mono>{schedule.workflow_id}</Mono>,
+        },
+        { key: 'cron', header: 'Cron (UTC)', primary: true, render: (schedule) => <Mono className="whitespace-nowrap">{schedule.cron}</Mono> },
+        { key: 'next', header: 'Next run', render: (schedule) => (schedule.next_fire_at ? formatUtc(schedule.next_fire_at) : muted) },
+        { key: 'until', header: 'Until', render: (schedule) => (schedule.until ? formatUtc(schedule.until) : 'no end') },
+        { key: 'fires', header: 'Runs', render: (schedule) => schedule.fires },
+        { key: 'failures', header: 'Failures in a row', render: (schedule) => schedule.failures || muted },
+        { key: 'schedule_id', header: 'Schedule ID', render: (schedule) => <CopyId value={schedule.schedule_id} /> },
+      ]}
+      rows={schedules}
+      getRowKey={(schedule) => schedule.schedule_id}
       onRowClick={onSelect}
     />
   );

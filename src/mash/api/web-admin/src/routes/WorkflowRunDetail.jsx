@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { PageHeader, Card } from '../components/Page.jsx';
 import { Async } from '../components/State.jsx';
@@ -193,7 +193,14 @@ export default function WorkflowRunDetail() {
                 <Field label="Finished">{formatTime(run.finished_at)}</Field>
                 <Field label="Duration"><Duration run={run} /></Field>
                 <Field label="Schedule">
-                  {run.schedule_id ? <CopyId value={run.schedule_id} /> : 'once'}
+                  {run.schedule_id ? (
+                    <Link
+                      to={`/schedules/${encodeURIComponent(run.schedule_id)}`}
+                      className="break-all font-mono text-xs text-indigo-600 hover:underline"
+                    >
+                      {run.schedule_id}
+                    </Link>
+                  ) : 'once'}
                 </Field>
                 <Field label="Attempts per step">{run.max_attempts}</Field>
                 {run.dedup_key ? <Field label="Dedup key">{run.dedup_key}</Field> : null}

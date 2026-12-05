@@ -28,6 +28,13 @@ export function formatTime(unixSeconds) {
   });
 }
 
+// Schedule times print in UTC, the zone their cron is read in.
+export function formatUtc(unixSeconds) {
+  if (!unixSeconds) return '—';
+  const iso = new Date(Number(unixSeconds) * 1000).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+}
+
 export function formatDuration(ms) {
   const value = Number(ms) || 0;
   if (value >= 1000) return `${(value / 1000).toFixed(2)}s`;
