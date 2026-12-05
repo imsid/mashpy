@@ -543,18 +543,16 @@ Mash uses an ordered-file migration runner rather than a third-party tool. All M
 3. Reads all `.sql` files from `src/mash/storage/migrations/` in filename order.
 4. Applies any file not yet recorded in `_mash_migrations` and records the filename and timestamp so it is not applied again. The whole run is one transaction.
 
-The baseline (`001_baseline.sql`) holds the whole schema. Earlier releases shipped 32 numbered migrations; they were folded into the baseline before any outside deployment existed.
+The baseline (`001_baseline.sql`) holds the whole schema.
 
 **Adding a migration:** Create a new file named `NNN_description.sql` (e.g. `002_add_model_column.sql`) in `src/mash/storage/migrations/`. The next startup applies it automatically. Write it to be rollback-safe.
-
-**Upgrading from an earlier deployment:** A database that applied all 32 old migrations already has this schema and already records `001_baseline.sql`, so it starts normally. Any other database should be dropped and recreated. `MASH_DATABASE_URL` is required; the agent raises `RuntimeError` at startup if it is unset.
 
 ## Environment variables
 
 | Variable | Set on | Default | Purpose |
 |----------|--------|---------|---------|
 | `MASH_HOST_APP` | host | none | `module:attribute` for `build_host()`; agent processes import the same one |
-| `MASH_DATABASE_URL` | host | none | PostgreSQL connection string; agent processes inherit it. Each deployment needs a database of its own |
+| `MASH_DATABASE_URL` | host | none | PostgreSQL connection string; agent processes inherit it. Each deployment needs a database of its own. Startup raises `RuntimeError` if it is unset |
 | `MASH_DB_POOL_MAX_SIZE` | host | `10` | Most Postgres connections each process holds: the host and every agent process |
 | `MASH_AGENT_MAX_RUNNING` | host | `32` | Most requests each agent process works on at once; agent processes inherit it |
 | `MASH_RETENTION_DAYS` | host | none | Delete finished requests, their events and finished workflow runs older than this many days; unset keeps everything |
