@@ -171,38 +171,46 @@ companion asks: "To run Weekly metrics digest I need week_start: The Monday
 the week starts on, as YYYY-MM-DD". The answer is coerced to the field's JSON
 type. The companion starts the run through the relay under the event's app
 and policy, with the event's session as the run's origin, and returns at
-once. Its reply says the run started, with its input and schedule, and that
-its result will come back to the conversation. It writes one board entry with
+once. Its reply says the run started, with its input, and that its result
+will come back to the conversation. It writes one board entry with
 that reply. The run's steps never read or write the board.
 
 `compose` makes the workflow first. One structured output call writes it from
 the host's agents, its registered code steps, and short sandbox programs: up to
-six steps, a workflow input, an optional schedule (`every_seconds` at least
-300, `expires_in_seconds` at most a day), and `max_attempts`. Schemas come
-back as JSON text and are parsed after the call. The companion checks the
-schedule and the definition with `validate_definition`, against the host's
-agents and code steps, and on a failure calls again once with the error. The
-relay checks the definition again when it starts the run. It asks for any required input still
-missing, starts the run like a workflow route, and writes the same kind of
-board entry, with the definition in its metadata.
+six steps, a workflow input, an optional schedule, and `max_attempts`. The
+schedule is a 5-field `cron` in UTC, an optional `until_in_seconds`, and
+`run_now`. The prompt asks for UTC times: the model converts a time only when
+the user names a zone. `every morning at 7 UTC` becomes `0 7 * * *`; `tell me
+when the build passes` becomes `*/10 * * * *` with `run_now` and a few hours
+of `until_in_seconds`. Schemas come back as JSON text and are parsed after
+the call. The companion checks the cron and the definition with
+`validate_definition`, against the host's agents and code steps, and on a
+failure calls again once with the error. The relay checks both again. It asks
+for any required input still missing, then starts the run like a workflow
+route, or creates the schedule when the plan has a cron. The reply for a
+schedule gives its id, its cron and its next run. Either way it writes the
+same kind of board entry, with the definition in its metadata.
 [Workflows](workflows-as-step-pipelines.md#composed-workflows) covers what a
 composed run looks like.
 
-`runs` answers with no model call. It lists the conversation's runs, newest
-first, with each one's status, tick, next tick, last output and error.
+`runs` answers with no model call. It lists the conversation's schedules,
+with each one's cron, status, next run and last output, then its runs, with
+each one's status, schedule, output and error, newest first.
 
 ## Run reports
 
 A run the companion started reports back to the thread with an exit event
-when it ends. The event's `source` is `workflow`, and the companion doesn't
-classify it. It makes one structured output call with `REPORT_PROMPT`, which
-asks for a few sentences to the user about what the run found, or why it
-failed, expired or was cancelled. The input is the board, which holds the
-user's request and the run's start entry, and the run as it ended, from the
-event's metadata: the workflow, its input, schedule, exit reason, error and
-up to 8,000 characters of its last output.
+when it ends. A schedule's run reports when its last step says `notify: true`
+or it fails, and the schedule reports once when it ends. The event's `source`
+is `workflow`, and the companion doesn't classify it. It makes one structured
+output call with `REPORT_PROMPT`, which asks for a few sentences to the user
+about what the run found, or why it failed or was cancelled, or why the
+schedule ended or paused. The input is the board, which holds the user's
+request and the start entry, and the run as it ended, from the event's
+metadata: the workflow, its input, status, error and up to 8,000 characters
+of its output, and for a schedule its cron, status and next run.
 
-The companion writes one board entry with the exit line and the report,
+The companion writes one board entry with the event line and the report,
 labelled `workflow exit`, and ends with the report as the event's response.
 A run's result never reaches an agent as a user message and never starts
 another run. When Carol replies `ok, what's the annual price?`, that is a

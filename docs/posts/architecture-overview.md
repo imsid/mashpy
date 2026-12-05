@@ -81,7 +81,7 @@ companion reads each message and hands it to the agent or workflow that fits
 it, and every agent in the conversation reads what was said before, whichever
 agent said it. Workflows cover the work that should run the same way every
 time, as typed steps with agents where they are needed. A workflow can run
-once or repeat on a schedule until its last step says it's done, and it
+once, or a schedule can run it at the times of a cron expression, and it
 reports back to the conversation that started it. The companion can also
 write one from the host's agents when a user asks for something to be
 watched.
@@ -187,17 +187,18 @@ covers how a build runs and how the app edits the result.
 **Workflows.** On Monday the bot posts `@bot run the weekly metrics digest`.
 The companion picks the `weekly-metrics` workflow, fills its input from the
 message with a second structured output call, asks for any required field it
-could not fill, starts the run and returns. A scheduler can also start the
-same workflow directly with `POST /api/v1/workflow/weekly-metrics/run`, under
+could not fill, starts the run and returns. A schedule can also run the same
+workflow every Monday at 9:00 UTC, created with
+`POST /api/v1/workflow/weekly-metrics/schedules` and cron `0 9 * * 1`, under
 an app and a policy. On Tuesday Carol asks the bot to watch a competitor's
 team plan price every hour today. The companion writes that workflow from
 the host's agents, an agent step that finds the price and a sandbox step that
-compares it, and starts it on a schedule. Each tick runs the steps, and the
-run stops when the last step says it's done or the day ends. When a run
-ends, the host posts an exit event to the thread it came from, and the
-companion turns it into a report for the user.
-[Workflows](workflows-as-step-pipelines.md) covers steps, schedules and exit
-events.
+compares it, and schedules it hourly until the end of the day. Each run
+checks once, and the schedule ends when the last step says it's done or the
+day ends. The host posts a report event to the thread when a run has
+something to say and when the schedule ends, and the companion turns it into
+a report for the user. [Workflows](workflows-as-step-pipelines.md) covers
+steps, schedules and reports.
 
 ## The core agent loop
 

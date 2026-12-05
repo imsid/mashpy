@@ -108,19 +108,20 @@ The companion's requests take another path through `RequestRun`: `route.py`
 compacts the board when it is full, records the board position, classifies
 the message with one structured output call (`chat.end` 0), and starts the
 routed request, starts a workflow run (filling its input with `chat.end` 1),
-composes and starts one (`chat.end` 1, and 2 for its one retry), lists the
-session's runs, answers `about` or asks the user to pick an agent. It never
-waits for a run: the run posts an exit event to the session when it ends. That
-event's request (`source` `workflow`) skips the classifier: one structured
-output call (`chat.end` 0) writes a report from the board and the run as the
-event's metadata left it, and the companion writes a `workflow_report` board
-entry with the exit line and the report, and ends with the report. Its
+composes and starts or schedules one (`chat.end` 1, and 2 for its one
+retry), lists the session's schedules and runs, answers `about` or asks the
+user to pick an agent. It never waits for a run: a run posts an event to the
+session when it reports, and a schedule when it ends. That event's request
+(`source` `workflow`) skips the classifier: one structured output call
+(`chat.end` 0) writes a report from the board and the run and schedule as the
+event's metadata left them, and the companion writes a `workflow_report`
+board entry with the event line and the report, and ends with the report. Its
 events carry dedupe keys like the loop's (`context.loaded`,
 `route.classify.completed`, `route.workflow_input.completed`,
 `route.compose.completed`, `route.compose.retry.completed`,
-`route.report.completed`), and a run starts
-under the dedup key `{request_id}-route`, so a recovered companion request
-reads its choice back and gets back the run it started.
+`route.report.completed`), and a run or schedule starts under the dedup key `{request_id}-route`, so a recovered
+companion request reads its choice back and gets back the run or schedule it
+started.
 
 An exception from any step ends the request with `fail_request`, whose payload
 is `classify_error(...)`: `error`, `error_type`, `error_code`, `retryable`.

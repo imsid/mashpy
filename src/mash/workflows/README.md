@@ -137,14 +137,15 @@ steps work this way.
 
 ## Composed workflows
 
-`start_run` also takes a `WorkflowDefinition` instead of a workflow id: a
-workflow the companion composed from the host's agents (agent steps), its
-registered code steps (code references) and sandbox code. It runs without
-being registered. Its `workflow_id` is a lowercase slug (the companion's start
-with `composed-`) that no registered workflow uses; its input is checked
-against the definition's `input_schema`. Only the companion starts one,
-through `POST /h2a/workflow-runs`, which copies the parent request's app,
-policy and session. Run reads (`get_run`, `list_runs`, `cancel_run`,
+`start_run` and `create_schedule` also take a `WorkflowDefinition` instead
+of a workflow id: a workflow the companion composed from the host's agents
+(agent steps), its registered code steps (code references) and sandbox code.
+It runs without being registered. Its `workflow_id` is a lowercase slug (the
+companion's start with `composed-`) that no registered workflow uses; its
+input is checked against the definition's `input_schema`. Only the companion
+starts or schedules one, through `POST /h2a/workflow-runs` and
+`POST /h2a/workflow-schedules`, which copy the parent request's app, policy
+and session. Run reads (`get_run`, `list_runs`, `cancel_run`,
 `resume_run`, the step events and the stream) work for composed runs as for
 registered ones, and `list_session_runs(origin_session_id)` lists the runs a
 conversation started.
@@ -168,8 +169,9 @@ Before a run starts, `validate_definition` checks the definition: unique step
 ids, every agent id on the host, every code reference resolving, valid JSON
 schemas, adjacent steps fitting (each required input field comes from the
 workflow input or the previous step's output, when the input schema is
-known), and, for a scheduled run, a `done` field on the last step's output. A
-failure is `WorkflowDefinitionError` (`400 WORKFLOW_DEFINITION_INVALID`).
+known), and, for a scheduled workflow, a `done` or `notify` field on the last
+step's output. A failure is `WorkflowDefinitionError`
+(`400 WORKFLOW_DEFINITION_INVALID`).
 
 The engine runs every step from this definition, never from the registry, so
 a resume or a recovery after a redeploy runs the steps the run started with.
@@ -177,78 +179,116 @@ The registry is read only to look up the Python code steps the definition
 references. A run whose referenced code step is no longer registered, or that
 has no stored definition, fails when the host starts it.
 
-## Ticks, schedules and exits
+## Runs
 
-A run repeats its steps once per **tick** until it exits. `start_run` takes an
-optional `schedule`, `{"every": seconds, "expires_at": epoch seconds}`
-([`schedule.py`](./schedule.py)):
+A run is one pass through the steps. `start_run` writes a `queued` row,
+starts the run and returns. Run statuses are `queued`, `running`, and the
+terminal `completed`, `failed` and `cancelled`; `result` holds the last
+step's output.
 
-- Without a schedule the run ticks once and completes.
-- With one, the first tick runs at once. After each tick the last step's
-  output decides: `done: true` completes the run; otherwise the run goes
-  `waiting` with `next_tick_at = now + every`, or `expired` when that would
-  fall past `expires_at`. A scheduled run's last step must declare a `done`
-  output field (`WorkflowScheduleError`, `400 WORKFLOW_SCHEDULE_INVALID`).
-- Bounds: `every` at least 5 minutes, `expires_at` at most 24 hours after the
-  run starts.
-- A tick's first step sees the previous tick's last output merged over
-  `workflow_input`. `ctx.tick` and the agent-step envelope's `tick` say which
-  tick it is.
 - `max_attempts` (1 to 5, default 1) is how many attempts each step gets.
-  When a step runs out, the tick fails and the run exits `failed`.
-- `cancel_run(workflow_id, run_id)` ends a waiting or queued run at once and
-  stops a tick in flight at its next step boundary.
+  When a step runs out, the run fails.
+- `cancel_run(workflow_id, run_id)` ends a queued run at once and stops a
+  running one at its next step boundary.
 
-## Exit events
+The runner runs each run as a task, at most 8 at a time per host.
 
-A run started with an `origin_session_id` reports back to that session. When
-the run ends, for any reason, the runner posts an event there through
-`EventService.post_event`:
+## Schedules
 
-- `event_id` `run:<run_id>:exit`, so posting it again is a no-op;
+A schedule repeats a workflow: it starts a new run at the times of a cron
+expression. `create_schedule(workflow, cron=..., until=None, run_now=False,
+...)` takes the same workflow, input, attempts, app, policy and origin
+session as `start_run` ([`schedule.py`](./schedule.py)).
+
+- `cron` has 5 fields (minute, hour, day of month, month, day of week) and is
+  read in UTC. Mash does no time zone conversion: an application that wants
+  7am Pacific sends `0 15 * * *`. Parsing uses `croniter`.
+- The first run is due at the first cron time after the schedule is created,
+  or at once with `run_now`. Each next run is due at the first cron time
+  after the previous run ended, so runs never overlap: a cron time that
+  passes while a run goes on is skipped, and a host that was down at a cron
+  time runs once when it is back.
+- Bounds: cron times at least 5 minutes apart. Cron times less than an hour
+  apart need an `until` at most 24 hours away; hourly or rarer ones may run
+  until cancelled (`WorkflowScheduleError`, `400 WORKFLOW_SCHEDULE_INVALID`).
+- The last step outputs `done`, `notify` or both. `done: true` ends the
+  schedule. `notify: true` reports the run to the schedule's session.
+- A run starts from the previous completed run's last output, merged over the
+  schedule's input.
+- Each run copies the schedule's definition and reads its policy when it
+  starts, so policy changes apply to the next run. A schedule whose policy no
+  longer exists ends `failed`.
+- Three failed runs in a row pause the schedule.
+- A run's id is the schedule's token and a run number
+  (`mw:<runner>:<workflow>:<token>-<n>`), so firing twice writes one run.
+
+A schedule is `active`, `paused` or `ended`, with an `end_reason` of `done`,
+`until`, `cancelled` or `failed`.
+
+- `pause_schedule(id)` stops it firing. A run in flight finishes and books
+  nothing.
+- `resume_schedule(id)` sets the next run to the first cron time after now;
+  cron times missed while paused are skipped. A schedule resumed after its
+  `until` ends.
+- `cancel_schedule(id)` ends it and stops its run in flight at the next step
+  boundary.
+- Pausing or resuming an ended schedule raises `WorkflowScheduleEndedError`
+  (`409`). A `dedup_key` admits one open (active or paused) schedule per
+  workflow and key (`DuplicateWorkflowScheduleError`, `409`).
+
+A scheduler loop on the host fires each active schedule whose next run is
+due: in one transaction it writes the run and clears the due time. When the
+run ends, the runner settles the schedule once (`settled_run_id`): it saves
+the output, counts failures, decides whether the schedule ends, pauses or
+runs next, and posts the report. On start the host settles any schedule
+whose last run ended unsettled.
+
+## Reports
+
+A one-off run started with an `origin_session_id` reports back to that
+session when it ends. A schedule's run reports there when its last step says
+`notify: true` or it fails, and the schedule reports once when it ends. The
+runner posts each through `EventService.post_event`:
+
+- `event_id` `run:<run_id>:exit` for a run, `schedule:<schedule_id>:end` for
+  a schedule's end, so posting it again is a no-op. When a run's `done` ends
+  its schedule, the end event is the only report;
 - `source` `workflow` (clients can post only `user`);
-- `message`: one line with the workflow, the exit reason and the last output;
+- `message`: one line with the workflow, how it ended, the next run for a
+  schedule that goes on, and the output;
 - `metadata`: the run as it ended: `run_id`, `workflow_id`, `status`,
-  `exit_reason`, `error`, `input`, `schedule`, `tick`, `output` (in full);
-- the run's `app_id` and `policy_id`.
+  `error`, `input`, `output` (in full), and for a schedule's run or end,
+  `schedule` (`schedule_id`, `cron`, `until`, `status`, `end_reason`,
+  `next_fire_at`, `fires`, `failures`);
+- the app and policy.
 
 The event queues behind whatever runs in the session. The companion doesn't
-classify it: it writes the user a report on the run from the board and the
-event's metadata, and puts the exit line and the report on the board as one
-entry, labelled `workflow exit`. Agent steps
-never run in the origin session: they share `run_session_id(run_id)`, so ticks
-never write to the conversation's board.
-
-Run statuses are `queued`, `running`, `waiting` (between ticks), and the
-terminal `completed`, `failed`, `cancelled`, `expired`. A run that ended has
-an `exit_reason`: `done`, `failed`, `cancelled` or `expired`. `result` holds
-the last finished tick's last output.
-
-The runner runs each tick as a task, at most 8 at a time per host; a waiting
-run holds no slot. A scheduler loop on the host starts each waiting run's tick
-when it is due.
+classify it: it writes the user a report from the board and the event's
+metadata, and puts the event line and the report on the board as one entry,
+labelled `workflow exit`. Agent steps never run in the origin session: they
+share `run_session_id(run_id)`, so runs never write to the conversation's
+board.
 
 ## Durability and resume
 
 A run's durable state is its rows in the workflow store. Each step records its
-input and output in `workflow_steps`, per tick, so a tick continues from them:
-a `completed` step is skipped and its stored output feeds the next step.
+input and output in `workflow_steps`, so a run continues from them: a
+`completed` step is skipped and its stored output feeds the next step.
 
 - On start, after the API server has bound what code steps use, the host
   continues the runs under its runner id that are `queued` or `running`
-  (`Host.recover_workflow_runs()`). A run continued 10 times without finishing
-  fails. The runner id (`MASH_RUNNER_ID`, default `default`) must stay the
-  same across restarts.
-- `resume_run(run_id)` puts a failed or cancelled run back in the queue under
-  the same `run_id`; it reruns its tick from the first step that did not
-  complete. An agent step submits under a request id fixed by run, tick, step
-  and attempt, so after a crash it reattaches to the request it started, and
-  after a resume it starts a new one. A completed or expired run is rejected
-  with `WorkflowResumeNotSupportedError` (HTTP 409).
-- `start_run(workflow_id, ...)` writes a `queued` row with a fresh `run_id`,
-  starts its first tick and returns. A `dedup_key` admits one queued, running
-  or waiting run per workflow and key; a second gets
-  `DuplicateWorkflowRunError` (HTTP 409).
+  (`Host.recover_workflow_runs()`) and fires the schedules under it. A run
+  continued 10 times without finishing fails. The runner id
+  (`MASH_RUNNER_ID`, default `default`) must stay the same across restarts.
+- `resume_run(run_id)` puts a failed or cancelled one-off run back in the
+  queue under the same `run_id`; it reruns from the first step that did not
+  complete. An agent step submits under a request id fixed by run, step and
+  attempt, so after a crash it reattaches to the request it started, and
+  after a resume it starts a new one. A completed run, and any run a schedule
+  fired, is rejected with `WorkflowResumeNotSupportedError` (HTTP 409): a
+  schedule's next run is its retry.
+- A `dedup_key` admits one queued or running run per workflow and key; a
+  second gets `DuplicateWorkflowRunError` (HTTP 409).
 
 A step may declare `timeout_s`; exceeding it fails the step, not a retry.
 A sync `CodeStep` body runs in a thread of its own, off the host's event
@@ -260,47 +300,58 @@ cancelled at the deadline.
 
 ## Storage
 
-Three tables (in the shared schema baseline `001_baseline.sql`), owned by the
-workflow layer:
+Four tables, owned by the workflow layer (the shared schema baseline
+`001_baseline.sql` and `002_workflow_schedules.sql`):
 
-- `workflow_runs` — one row per run (status, `workflow_input`, `definition`,
-  `schedule`, `tick`, `next_tick_at`, `exit_reason`, `max_attempts`,
-  `origin_session_id`, `dedup_key`,
-  `app_id`, `policy_id`, `policy`, `result`, timing, and `recoveries`).
-- `workflow_steps` — one row per tick and step, keyed by
-  `(run_id, tick, step_id)` (status, input/output snapshots, attempt,
-  `agent_request_id`).
-- `workflow_step_events` — append-only lifecycle audit keyed by
-  `(run_id, tick, step_id, attempt, event_type)`. This is what makes **code** steps
+- `workflow_runs`: one row per run (status, `workflow_input`, `definition`,
+  `schedule_id`, `carry` (the previous run's output it started from),
+  `max_attempts`, `origin_session_id`, `dedup_key`, `app_id`, `policy_id`,
+  `policy`, `result`, timing, and `recoveries`).
+- `workflow_steps`: one row per step, keyed by `(run_id, step_id)` (status,
+  input/output snapshots, attempt, `agent_request_id`).
+- `workflow_step_events`: append-only lifecycle audit keyed by
+  `(run_id, step_id, attempt, event_type)`. This is what makes **code** steps
   observable, since they emit no agent runtime events.
+- `workflow_schedules`: one row per schedule (`definition`, `workflow_input`,
+  `max_attempts`, `cron`, `until`, `status`, `end_reason`, `next_fire_at`,
+  `fires`, `failures`, `last_run_id`, `settled_run_id`, `last_output`,
+  `origin_session_id`, `app_id`, `policy_id`, `dedup_key`, timing).
 
 `WorkflowStore` ([`store.py`](./store.py)) is opened and shared by `Host`.
 
 A run that finishes takes a `finished_seq`, and the
 host's OTLP exporter, when one is configured, exports runs in that order: a
-`mash.workflow <workflow_id>` root span with one `mash.workflow.step <step_id>`
-span per step, and each agent step's request nested under its step. See
+`mash.workflow <workflow_id>` root span (with `mash.workflow_schedule_id` for
+a schedule's run) and one `mash.workflow.step <step_id>` span per step, and
+each agent step's request nested under its step. See
 [`../otel/workflows.py`](../otel/workflows.py).
 
 ## Service and API
 
 `WorkflowService`:
 
-- `list_workflows()` / `list_runs(workflow_id, ...)` / `get_run(workflow_id, run_id)`
-  — runs read from the store, queued ones included.
-- `start_run(workflow_id, ...)` — start a run, optionally on a schedule.
-- `cancel_run(workflow_id, run_id)` — cancel a run that hasn't ended.
-- `resume_run(workflow_id, run_id)` — continue a failed or cancelled run from
-  its completed steps; rejects a completed or expired one.
-- `list_run_step_events(...)` — the step audit trail.
-- `stream_run_events(...)` — SSE from the store, so code steps are visible. The store wakes a run's streams when it records a step event or finishes the run; a quiet stream sends a keep-alive every 15 s.
+- `list_workflows()` / `list_runs(workflow_id, ...)` / `get_run(workflow_id, run_id)`:
+  runs read from the store, queued ones included; `list_runs` filters by
+  `origin_session_id` or `schedule_id`.
+- `start_run(workflow_id, ...)`: start one run.
+- `cancel_run(workflow_id, run_id)`: cancel a run that hasn't ended.
+- `resume_run(workflow_id, run_id)`: continue a failed or cancelled one-off
+  run from its completed steps.
+- `create_schedule(workflow, cron=..., ...)`, `list_schedules(...)`,
+  `get_schedule(id)` (with its newest runs), `pause_schedule(id)`,
+  `resume_schedule(id)`, `cancel_schedule(id)`.
+- `list_run_step_events(...)`: the step audit trail.
+- `stream_run_events(...)`: SSE from the store, so code steps are visible. The store wakes a run's streams when it records a step event or finishes the run; a quiet stream sends a keep-alive every 15 s.
 
 HTTP (via `mash.api`):
 
 - `GET  /api/v1/workflow`
 - `GET  /api/v1/workflow/{workflow_id}`
-- `POST /api/v1/workflow/{workflow_id}/run` (`input`, `schedule`, `max_attempts`, `app_id`, `policy_id`, `dedup_key`)
-- `GET  /api/v1/workflow/{workflow_id}/runs`
+- `POST /api/v1/workflow/{workflow_id}/run` (`input`, `max_attempts`, `app_id`, `policy_id`, `dedup_key`, `origin_session_id`)
+- `POST /api/v1/workflow/{workflow_id}/schedules` (`cron`, `until`, `run_now`, `input`, `max_attempts`, `app_id`, `policy_id`, `dedup_key`, `origin_session_id`)
+- `GET  /api/v1/workflow-schedules`, `GET /api/v1/workflow-schedules/{schedule_id}`
+- `POST /api/v1/workflow-schedules/{schedule_id}/pause`, `.../resume`, `.../cancel`
+- `GET  /api/v1/workflow/{workflow_id}/runs`, `GET /api/v1/workflow-runs`
 - `GET  /api/v1/workflow/{workflow_id}/runs/{run_id}`
 - `POST /api/v1/workflow/{workflow_id}/runs/{run_id}/resume`
 - `POST /api/v1/workflow/{workflow_id}/runs/{run_id}/cancel`
@@ -315,7 +366,6 @@ An agent step receives a JSON message:
 {
   "workflow_id": "changelog",
   "workflow_run_id": "mw:...:changelog:abc",
-  "tick": 0,
   "step_id": "summarize",
   "instruction": "...the step's instruction, when it has one...",
   "workflow_input": { ... },
@@ -323,16 +373,19 @@ An agent step receives a JSON message:
 }
 ```
 
-A tick's first step also sees the previous tick's last output in `input`;
-runs share nothing. The agent must return
-structured output matching the step's stored output schema; that becomes the next
-step's threaded input.
+A schedule's run's first step also sees the previous run's last output in
+`input`; one-off runs share nothing. The agent must return structured output
+matching the step's stored output schema; that becomes the next step's
+threaded input.
 
 ## CLI
 
 - `/workflow list`
-- `/workflow run <workflow_id> [dedup_key] [--every 10m --for 2h] [--attempts N] [--no-follow] [--input JSON_OBJECT]`
-- `/workflow runs`: this conversation's runs, and the reports of runs that ended
-- `/workflow status <workflow_id> <run_id>`
-- `/workflow resume <workflow_id> <run_id>`
-- `/workflow cancel <workflow_id> <run_id>`
+- `/workflow run <workflow_id> [dedup_key] [--attempts N] [--no-follow] [--input JSON_OBJECT]`
+- `/workflow schedule <workflow_id> --cron MIN HOUR DAY MONTH WEEKDAY [--for 2h] [--now] [--key KEY] [--attempts N] [--input JSON_OBJECT]`
+- `/workflow schedules`: every schedule on the host
+- `/workflow runs`: this conversation's schedules and runs, and their reports
+- `/workflow status <schedule_id>` or `/workflow status <workflow_id> <run_id>`
+- `/workflow pause <schedule_id>`
+- `/workflow resume <schedule_id>` or `/workflow resume <workflow_id> <run_id>`
+- `/workflow cancel <schedule_id>` or `/workflow cancel <workflow_id> <run_id>`

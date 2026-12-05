@@ -183,24 +183,27 @@ finds the events it was following.
 ## Events the host posts
 
 When Carol asks the bot to watch a competitor's price every hour, the
-companion starts a workflow run and the event ends. The run goes on for
-hours, and when it ends the host posts an event to Carol's thread itself:
+companion schedules a workflow and the event ends. The schedule runs a check
+every hour, and when a check finds the price below $20 its `done` ends the
+schedule and the host posts an event to Carol's thread itself:
 
 ```json
 {
   "session_id": "slack:C42:1731950400.0002",
-  "event_id": "run:mw:default:composed-team-price-watch:Xk2…:exit",
+  "event_id": "schedule:ms:default:composed-team-price-watch:Xk2…:end",
   "source": "workflow",
   "app_id": "growth",
-  "message": "Workflow 'composed-team-price-watch' run mw:… exited: done. Last output: {\"done\": true, \"price\": 18}"
+  "message": "Workflow 'composed-team-price-watch' schedule ms:… ended: done. Last run mw:…-4: completed. Output: {\"done\": true, \"price\": 18}"
 }
 ```
 
-The event id is built from the run id, so posting it twice is a no-op. It
-takes the run's app and policy, and its metadata holds the run as it ended.
-It queues behind whatever runs in the thread and starts on the companion like
-any event. The companion reads its `source`, writes Carol a report on the run
-instead of routing the message, and the report is the event's response.
+The event id is built from the schedule id, and a run's report from the run
+id (`run:<run_id>:exit`), so posting one twice is a no-op. It takes the
+schedule's app and policy, and its metadata holds the run and the schedule as
+they ended. It queues behind whatever runs in the thread and starts on the
+companion like any event. The companion reads its `source`, writes Carol a
+report instead of routing the message, and the report is the event's
+response.
 [Companion](companion.md#run-reports) covers the report.
 
 The bot didn't post this event, so it doesn't know the event id ahead of

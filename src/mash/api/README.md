@@ -32,7 +32,7 @@ This README lists the exposed routes, the common request/response conventions, a
 
 Raw H2A (no `{data}` envelope), so an agent process calls it with a plain `AgentClient` at `{host}/h2a`.
 
-The companion's process starts the request it routes a message to here, and starts and reads the workflow runs it routes to.
+The companion's process starts the request it routes a message to here, and starts and reads the workflow runs and schedules it routes to or composes. Routed agents read and change their session's runs and schedules here.
 
 `POST /h2a/agent/{agent_id}/request`
 - Body: an H2A request (section 6.1 of the RFC) with `parent.kind` `conversation` and the request's `host` snapshot. The companion sends one for each agent route.
@@ -43,18 +43,28 @@ The companion's process starts the request it routes a message to here, and star
 - Forwards to the agent's client and returns `202` with the accepted payload.
 
 `POST /h2a/workflow/{workflow_id}/run`
-- Body: `{parent: {request_id}, input, dedup_key?, schedule?, max_attempts?}`. Sent by the companion, with its token, for a workflow route; its dedup key is `{request_id}-route`.
+- Body: `{parent: {request_id}, input, dedup_key?, max_attempts?}`. Sent by the companion, with its token, for a workflow route; its dedup key is `{request_id}-route`.
 - The parent request must belong to the caller, and the workflow must be one of the host's members. The run acts for the parent request's app and policy and reports to its session: its exit event goes there. `dedup_key` must begin with the parent request id; a key that names an active run returns that run with `200` instead of starting another.
-- Returns `{run_id, workflow_id, status, exit_reason, tick, next_tick_at, schedule, created_at, result, error}` with `202`. An input the workflow's `input_model` refuses is `422 INVALID_INPUT` with the validation errors in `error.details`; a definition or schedule the host refuses is `400`.
+- Returns `{run_id, workflow_id, status, schedule_id, created_at, result, error}` with `202`. An input the workflow's `input_model` refuses is `422 INVALID_INPUT` with the validation errors in `error.details`; a definition the host refuses is `400`.
 
 `POST /h2a/workflow-runs`
-- Body: `{parent: {request_id}, definition, input, dedup_key?, schedule?, max_attempts?}`: a workflow the companion composed. Only the companion may call it (`403` otherwise). The definition runs without being registered; the host checks it as it checks a registered one (`400 INVALID_DEFINITION`). Otherwise as above.
+- Body: `{parent: {request_id}, definition, input, dedup_key?, max_attempts?}`: a workflow the companion composed. Only the companion may call it (`403` otherwise). The definition runs without being registered; the host checks it as it checks a registered one (`400 INVALID_DEFINITION`). Otherwise as above.
+
+`POST /h2a/workflow-schedules`
+- Body: `{parent: {request_id}, definition, input, cron, until?, run_now?, dedup_key?, max_attempts?}`: a composed workflow to run at the times of `cron` (UTC). Only the companion may call it (`403` otherwise). The schedule acts for the parent request's app and policy and reports to its session. A definition or cron the host refuses is `400 INVALID_DEFINITION`; a key that names an open schedule returns it with `200`.
+- Returns `{schedule_id, workflow_id, cron, until, status, end_reason, next_fire_at, fires, failures, last_run_id, last_output, created_at}` with `202`.
 
 `GET /h2a/runs?parent_request_id=`
 - The runs the parent request's session started, for its app and policy, newest first, as `{runs: [...]}`. Routed agents' `workflow_runs` tool and the companion's `runs` route read it.
 
 `POST /h2a/runs/{run_id}/cancel`
 - Body: `{parent: {request_id}}`. Cancels one of the parent request's session's runs; `404 RUN_NOT_FOUND` for any other run.
+
+`GET /h2a/schedules?parent_request_id=`
+- The schedules the parent request's session set up, for its app and policy, newest first, as `{schedules: [...]}`. Routed agents' `workflow_runs` tool and the companion's `runs` route read it.
+
+`POST /h2a/schedules/{schedule_id}/{pause|resume|cancel}`
+- Body: `{parent: {request_id}}`. Changes one of the parent request's session's schedules; `404 SCHEDULE_NOT_FOUND` for any other, `409 SCHEDULE_ENDED` to pause or resume one that ended. Routed agents' `change_workflow_schedule` tool calls it.
 
 ## Sandbox Relay
 
@@ -551,13 +561,8 @@ Requests start only from a session's queue. These routes read them.
 - Body fields:
   - `dedup_key` optional string
   - `input` optional JSON object
-  - `schedule` optional `{every, expires_at}`: the run ticks every `every`
-    seconds (at least 300) until its last step outputs `done: true` or
-    `expires_at` (at most 24 hours away) passes. Absent → one tick.
-    `400 WORKFLOW_SCHEDULE_INVALID` outside the bounds; `400
-    WORKFLOW_DEFINITION_INVALID` when the last step declares no `done`.
   - `max_attempts` optional, 1 to 5 (default 1): attempts each step gets
-    before its tick fails the run.
+    before the run fails.
   - `origin_session_id` optional: when the run ends, the host posts its exit
     event to this session. Agent steps always run in the run's own session.
   - `app_id` and `policy_id`: the app the run acts for and the policy it runs
@@ -568,10 +573,61 @@ Requests start only from a session's queue. These routes read them.
     `404 POLICY_NOT_FOUND` for an unknown policy. The run keeps a snapshot of
     the policy, every agent step submits under them, and a resumed run keeps
     both.
+- Any other field is `422`. A run goes once; to repeat it, create a schedule.
 - Returns:
   - `run_id`
   - `workflow_id`
   - `status`
+
+`POST /api/v1/workflow/{workflow_id}/schedules`
+- Schedules the workflow: a new run at each time of a cron expression.
+- Body fields:
+  - `cron` required: 5 fields (minute hour day-of-month month day-of-week),
+    read in UTC. Mash converts no time zones.
+  - `until` optional epoch seconds: no run is due after it. Cron times at
+    least 5 minutes apart; cron times less than an hour apart need an
+    `until` at most 24 hours away (`400 WORKFLOW_SCHEDULE_INVALID`).
+  - `run_now` optional, default `false`: start the first run at once instead
+    of at the first cron time.
+  - `input`, `max_attempts`, `app_id`, `policy_id`, `dedup_key` as for a run.
+    A `dedup_key` admits one active or paused schedule per workflow and key
+    (`409 WORKFLOW_DUPLICATE_SCHEDULE`, with the open one's `schedule_id`).
+  - `origin_session_id` optional: the session its reports go to. A run
+    reports when its last step outputs `notify: true` or it fails; the
+    schedule reports when it ends.
+- The workflow's last step must output `done`, `notify` or both
+  (`400 WORKFLOW_DEFINITION_INVALID`). `done: true` ends the schedule. Each
+  run is due at the first cron time after the previous one ended, starts
+  from its last output, and reads the policy when it starts. Three failed
+  runs in a row pause the schedule.
+- Returns the schedule, as `GET /api/v1/workflow-schedules/{schedule_id}`.
+
+`GET /api/v1/workflow-schedules`
+- Lists schedules newest first, as `{schedules, limit, offset, has_more}`.
+- Query params: `workflow_id`, `origin_session_id`, `status` (`active`,
+  `paused`, `ended`), `limit` (default `50`, up to `200`), `offset`.
+- A schedule has `schedule_id`, `workflow_id`, `cron`, `until`, `status`,
+  `end_reason` (`done`, `until`, `cancelled`, `failed`), `next_fire_at`,
+  `fires`, `failures` (in a row), `last_run_id`, `last_output`,
+  `workflow_input`, `max_attempts`, `dedup_key`, `origin_session_id`,
+  `app_id`, `policy_id`, `created_at` and `ended_at`.
+
+`GET /api/v1/workflow-schedules/{schedule_id}`
+- One schedule, with its 20 newest `runs` (run summaries) and the
+  `definition` its runs copy. `404 WORKFLOW_NOT_FOUND` for an unknown id.
+
+`POST /api/v1/workflow-schedules/{schedule_id}/pause`
+- Stops the schedule firing; a run in flight finishes. Returns the schedule.
+
+`POST /api/v1/workflow-schedules/{schedule_id}/resume`
+- Fires the schedule again from the first cron time after now; cron times
+  missed while paused are skipped. A schedule resumed after its `until` ends.
+  Returns the schedule.
+
+`POST /api/v1/workflow-schedules/{schedule_id}/cancel`
+- Ends the schedule and stops its run in flight at the next step boundary.
+  An ended schedule is returned as it is. Pausing or resuming an ended one is
+  `409 WORKFLOW_SCHEDULE_ENDED`.
 
 `GET /api/v1/workflow/{workflow_id}/runs`
 - Lists previous run summaries for one workflow.
@@ -584,20 +640,21 @@ Requests start only from a session's queue. These routes read them.
   - `offset` optional, default `0`
   - `sort_desc` optional, default `true`
 - Returns `workflow_id`, summary `runs`, and `limit`, `offset`, and `has_more`.
-  A summary has the run's id, workflow, dedup key, status, exit reason, tick,
-  next tick, schedule, origin session, times and error.
+  A summary has the run's id, workflow, dedup key, status, schedule id,
+  origin session, times and error.
 - Does not include the run result; call the run detail endpoint for it.
 
 `GET /api/v1/workflow-runs`
 - Lists run summaries across every workflow, composed ones included, in the
   same shape as the per-workflow list (without `workflow_id` at the top).
 - Query params: the per-workflow list's, and `origin_session_id` optional,
-  which keeps the runs that session started.
+  which keeps the runs that session started, and `schedule_id` optional,
+  which keeps the runs that schedule fired.
 
 `GET /api/v1/workflow/{workflow_id}/runs/{run_id}`
 - Returns one workflow run with immutable `workflow_input`, `origin_session_id`, `app_id`, `policy_id`,
-  `schedule`, `tick`, `next_tick_at`, `exit_reason`, `max_attempts`, the last
-  tick's `result`, the step snapshots in tick and step order, the stored
+  `schedule_id`, `max_attempts`, the `result`, the step snapshots in step
+  order, the stored
   `definition` it runs (code steps as references, with their schemas while
   still registered) and `agent_session_id`, the session its agent steps share.
 - Path params:
@@ -605,13 +662,16 @@ Requests start only from a session's queue. These routes read them.
   - `run_id`
 
 `POST /api/v1/workflow/{workflow_id}/runs/{run_id}/resume`
-- Resumes a failed step pipeline under the same run id.
+- Resumes a failed or cancelled one-off run under the same run id. A
+  completed run, and a run a schedule fired, is `409
+  WORKFLOW_RESUME_NOT_SUPPORTED`: a schedule's next run is its retry.
 
 `POST /api/v1/workflow/{workflow_id}/runs/{run_id}/cancel`
-- Cancels a run that hasn't ended: a waiting or queued run at once, a tick in
-  flight at its next step boundary. The run's `cancelled` exit event goes to
-  its origin session. A run that already ended is returned as it is.
-- Returns `run_id`, `workflow_id`, `status`, `exit_reason`.
+- Cancels a run that hasn't ended: a queued run at once, a running one at its
+  next step boundary. A one-off run's `cancelled` exit event goes to its
+  origin session. A run that already ended is returned as it is. Cancelling
+  a schedule's run leaves the schedule as it is.
+- Returns `run_id`, `workflow_id`, `status`.
 
 `GET /api/v1/workflow/{workflow_id}/runs/{run_id}/step-events`
 - Returns the persisted step lifecycle audit, including code steps.
