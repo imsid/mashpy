@@ -96,6 +96,26 @@ def _runtime_state(client: TestClient) -> Any:
     return cast(FastAPI, client.app).state.runtime_state
 
 
+class _DigestIn(BaseModel):
+    topic: str = "news"
+
+
+class _DigestOut(BaseModel):
+    summary: str
+    notify: bool
+
+
+def _digest_workflow() -> WorkflowSpec:
+    def _summarize(inp: _DigestIn, ctx: StepContext) -> _DigestOut:
+        return _DigestOut(summary=f"{inp.topic} digest", notify=True)
+
+    return WorkflowSpec(
+        workflow_id="digest",
+        input_model=_DigestIn,
+        steps=[CodeStep(step_id="summarize", run=_summarize, input=_DigestIn, output=_DigestOut)],
+    )
+
+
 @contextmanager
 def _build_test_client(
     root: Path,
@@ -104,6 +124,7 @@ def _build_test_client(
     workflow_enabled: bool = False,
     evals: bool = False,
     workflow_response_text: str = '{"last_run_ts":"2026-05-14T00:00:00Z"}',
+    digest: bool = False,
 ):
     with patch.dict(
         os.environ,
@@ -146,6 +167,8 @@ def _build_test_client(
                     )
                 )
             )
+        if digest:
+            builder = builder.workflow(_digest_workflow())
         if evals:
             builder = builder.enable_evals()
         host = builder.build()
@@ -1304,6 +1327,74 @@ def test_workflow_run_returns_conflict_for_duplicate_active_dedup_key() -> None:
             assert payload["details"]["run_id"] == first.json()["data"]["run_id"]
 
 
+def test_workflow_schedule_routes_create_list_pause_resume_and_cancel() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with _build_test_client(Path(tmp), workflow_enabled=True, digest=True) as client:
+            created = client.post(
+                "/api/v1/workflow/digest/schedules",
+                json={"cron": "0 7 * * 1-5", "input": {"topic": "tech"}, "dedup_key": "daily"},
+            )
+            assert created.status_code == 200, created.text
+            schedule = created.json()["data"]
+            schedule_id = schedule["schedule_id"]
+            assert (schedule["cron"], schedule["status"], schedule["until"]) == (
+                "0 7 * * 1-5",
+                "active",
+                None,
+            )
+            assert schedule["next_fire_at"] > time.time()
+            assert schedule["runs"] == []
+            assert schedule["definition"]["steps"][0]["step_id"] == "summarize"
+
+            again = client.post(
+                "/api/v1/workflow/digest/schedules", json={"cron": "0 7 * * *", "dedup_key": "daily"}
+            )
+            assert again.status_code == 409
+            assert again.json()["error"]["code"] == "WORKFLOW_DUPLICATE_SCHEDULE"
+            assert again.json()["error"]["details"]["schedule_id"] == schedule_id
+
+            listed = client.get("/api/v1/workflow-schedules", params={"workflow_id": "digest"})
+            assert [s["schedule_id"] for s in listed.json()["data"]["schedules"]] == [schedule_id]
+
+            paused = client.post(f"/api/v1/workflow-schedules/{schedule_id}/pause").json()["data"]
+            assert (paused["status"], paused["next_fire_at"]) == ("paused", None)
+            resumed = client.post(f"/api/v1/workflow-schedules/{schedule_id}/resume").json()["data"]
+            assert resumed["status"] == "active" and resumed["next_fire_at"] is not None
+            cancelled = client.post(f"/api/v1/workflow-schedules/{schedule_id}/cancel").json()["data"]
+            assert (cancelled["status"], cancelled["end_reason"]) == ("ended", "cancelled")
+            ended = client.post(f"/api/v1/workflow-schedules/{schedule_id}/pause")
+            assert ended.status_code == 409
+            assert ended.json()["error"]["code"] == "WORKFLOW_SCHEDULE_ENDED"
+
+            detail = client.get(f"/api/v1/workflow-schedules/{schedule_id}")
+            assert detail.json()["data"]["status"] == "ended"
+            assert client.get("/api/v1/workflow-schedules/ms:nope").status_code == 404
+
+
+def test_workflow_schedule_routes_refuse_bad_crons_and_unschedulable_workflows() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with _build_test_client(Path(tmp), workflow_enabled=True, digest=True) as client:
+            too_often = client.post(
+                "/api/v1/workflow/digest/schedules", json={"cron": "*/10 * * * *"}
+            )
+            assert too_often.status_code == 400
+            assert too_often.json()["error"]["code"] == "WORKFLOW_SCHEDULE_INVALID"
+            assert "needs an until" in too_often.json()["error"]["message"]
+
+            no_done = client.post(
+                "/api/v1/workflow/changelog/schedules",
+                json={"cron": "0 7 * * *", "app_id": "app-1", "policy_id": "p-1"},
+            )
+            assert no_done.status_code == 400
+            assert no_done.json()["error"]["code"] == "WORKFLOW_DEFINITION_INVALID"
+
+            # A run takes no schedule; a schedule is its own resource.
+            old_shape = client.post(
+                "/api/v1/workflow/digest/run", json={"schedule": {"every": 600}}
+            )
+            assert old_shape.status_code == 422
+
+
 def test_workflow_run_status_endpoint_reads_the_store() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -1338,7 +1429,7 @@ def test_workflow_runs_endpoint_lists_every_workflows_runs_with_their_definition
             store._runs[composed_id] = WorkflowRunRecord(
                 run_id=composed_id,
                 workflow_id="composed-watch",
-                status="waiting",
+                status="running",
                 definition={
                     "workflow_id": "composed-watch",
                     "steps": [
@@ -1353,9 +1444,7 @@ def test_workflow_runs_endpoint_lists_every_workflows_runs_with_their_definition
                         }
                     ],
                 },
-                schedule={"every": 600.0, "expires_at": 9000.0},
-                tick=2,
-                next_tick_at=3000.0,
+                schedule_id=f"ms:{host.runner_id}:composed-watch:abc",
                 created_at=2.0,
             )
             registered_id = f"mw:{host.runner_id}:changelog:abc"
@@ -1365,10 +1454,14 @@ def test_workflow_runs_endpoint_lists_every_workflows_runs_with_their_definition
 
             payload = client.get("/api/v1/workflow-runs").json()["data"]
             assert [run["run_id"] for run in payload["runs"]] == [composed_id, registered_id]
-            assert payload["runs"][0]["schedule"] == {"every": 600.0, "expires_at": 9000.0}
-            assert payload["runs"][0]["tick"] == 2
-            waiting = client.get("/api/v1/workflow-runs", params={"status": "waiting"})
-            assert [run["run_id"] for run in waiting.json()["data"]["runs"]] == [composed_id]
+            assert payload["runs"][0]["schedule_id"] == f"ms:{host.runner_id}:composed-watch:abc"
+            running = client.get("/api/v1/workflow-runs", params={"status": "running"})
+            assert [run["run_id"] for run in running.json()["data"]["runs"]] == [composed_id]
+            scheduled = client.get(
+                "/api/v1/workflow-runs",
+                params={"schedule_id": f"ms:{host.runner_id}:composed-watch:abc"},
+            )
+            assert [run["run_id"] for run in scheduled.json()["data"]["runs"]] == [composed_id]
             store._runs[registered_id].origin_session_id = "s-9"
             mine = client.get("/api/v1/workflow-runs", params={"origin_session_id": "s-9"})
             assert [run["run_id"] for run in mine.json()["data"]["runs"]] == [registered_id]
@@ -1427,7 +1520,6 @@ def test_workflow_runs_endpoint_lists_store_runs() -> None:
             assert changelog["latest_run"] == {
                 "run_id": run_id,
                 "status": "completed",
-                "exit_reason": None,
                 "created_at": 1.0,
                 "started_at": 1.0,
                 "finished_at": 2.0,

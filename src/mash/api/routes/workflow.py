@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from mash.workflows import (
     DuplicateWorkflowRunError,
+    DuplicateWorkflowScheduleError,
     WorkflowDefinitionError,
     WorkflowInputValidationError,
     WorkflowNotFoundError,
@@ -22,6 +23,7 @@ from mash.workflows.runs import run_session_id
 from .common import (
     APIError,
     RunWorkflowRequest,
+    ScheduleWorkflowRequest,
     build_runtime_event_sse_payload,
     get_workflow_service,
     normalize_optional_text,
@@ -38,16 +40,43 @@ def _run_summary(run: Any) -> dict[str, Any]:
         "workflow_id": run.workflow_id,
         "dedup_key": run.dedup_key,
         "status": run.status,
-        "exit_reason": run.exit_reason,
-        "tick": run.tick,
-        "next_tick_at": run.next_tick_at,
-        "schedule": run.schedule,
+        "schedule_id": run.schedule_id,
         "origin_session_id": run.origin_session_id,
         "created_at": run.created_at,
         "started_at": run.started_at,
         "finished_at": run.finished_at,
         "error": run.error,
     }
+
+
+def schedule_payload(schedule: Any) -> dict[str, Any]:
+    """A schedule as the API returns it; its runs and definition on a single read."""
+    payload: dict[str, Any] = {
+        "schedule_id": schedule.schedule_id,
+        "workflow_id": schedule.workflow_id,
+        "cron": schedule.cron,
+        "until": schedule.until,
+        "status": schedule.status,
+        "end_reason": schedule.end_reason,
+        "next_fire_at": schedule.next_fire_at,
+        "fires": schedule.fires,
+        "failures": schedule.failures,
+        "last_run_id": schedule.last_run_id,
+        "last_output": schedule.last_output,
+        "workflow_input": schedule.workflow_input,
+        "max_attempts": schedule.max_attempts,
+        "dedup_key": schedule.dedup_key,
+        "origin_session_id": schedule.origin_session_id,
+        "app_id": schedule.app_id,
+        "policy_id": schedule.policy_id,
+        "created_at": schedule.created_at,
+        "ended_at": schedule.ended_at,
+    }
+    if schedule.runs is not None:
+        payload["runs"] = [_run_summary(run) for run in schedule.runs]
+    if schedule.definition is not None:
+        payload["definition"] = schedule.definition
+    return payload
 
 
 def build_workflow_router() -> APIRouter:
@@ -84,7 +113,6 @@ def build_workflow_router() -> APIRouter:
                 workflow_id.strip(),
                 dedup_key=normalize_optional_text(body.dedup_key),
                 workflow_input=body.input,
-                schedule=body.schedule,
                 max_attempts=body.max_attempts,
                 origin_session_id=normalize_optional_text(body.origin_session_id),
                 app_id=app_id,
@@ -94,7 +122,6 @@ def build_workflow_router() -> APIRouter:
             WorkflowNotFoundError,
             WorkflowInputValidationError,
             WorkflowIdentityRequiredError,
-            WorkflowScheduleError,
             WorkflowDefinitionError,
             DuplicateWorkflowRunError,
             PolicyNotFoundError,
@@ -118,6 +145,102 @@ def build_workflow_router() -> APIRouter:
             }
         )
 
+    @router.post("/workflow/{workflow_id}/schedules")
+    async def schedule_workflow(
+        request: Request,
+        workflow_id: str,
+        body: ScheduleWorkflowRequest,
+    ) -> dict[str, Any]:
+        """Schedule a workflow to run at the times of a UTC cron expression."""
+        workflow_service = get_workflow_service(request)
+        app_id = require_app_id(body.app_id) if body.app_id is not None else None
+        policy_id = require_policy_id(body.policy_id) if body.policy_id is not None else None
+        try:
+            schedule = await workflow_service.create_schedule(
+                workflow_id.strip(),
+                cron=body.cron,
+                until=body.until,
+                run_now=body.run_now,
+                dedup_key=normalize_optional_text(body.dedup_key),
+                workflow_input=body.input,
+                max_attempts=body.max_attempts,
+                origin_session_id=normalize_optional_text(body.origin_session_id),
+                app_id=app_id,
+                policy_id=policy_id,
+            )
+        except (
+            WorkflowNotFoundError,
+            WorkflowInputValidationError,
+            WorkflowIdentityRequiredError,
+            WorkflowScheduleError,
+            WorkflowDefinitionError,
+            DuplicateWorkflowScheduleError,
+            PolicyNotFoundError,
+        ):
+            raise
+        except ValueError as exc:
+            raise APIError(
+                code="INVALID_REQUEST", message=str(exc), status_code=400
+            ) from exc
+        return success(schedule_payload(schedule))
+
+    @router.get("/workflow-schedules")
+    async def list_workflow_schedules(
+        request: Request,
+        workflow_id: Optional[str] = Query(default=None),
+        origin_session_id: Optional[str] = Query(default=None),
+        status: Optional[str] = Query(default=None),
+        limit: Optional[int] = Query(default=50),
+        offset: Optional[int] = Query(default=0),
+    ) -> dict[str, Any]:
+        """Schedules newest first, filtered by workflow, session or status."""
+        workflow_service = get_workflow_service(request)
+        resolved_limit = parse_limit(limit, default=50, max_value=200)
+        resolved_offset = max(0, int(offset or 0))
+        schedules = await workflow_service.list_schedules(
+            workflow_id=workflow_id,
+            origin_session_id=origin_session_id,
+            status=status,
+            limit=resolved_limit + 1,
+            offset=resolved_offset,
+        )
+        return success(
+            {
+                "schedules": [schedule_payload(s) for s in schedules[:resolved_limit]],
+                "limit": resolved_limit,
+                "offset": resolved_offset,
+                "has_more": len(schedules) > resolved_limit,
+            }
+        )
+
+    @router.get("/workflow-schedules/{schedule_id}")
+    async def get_workflow_schedule(request: Request, schedule_id: str) -> dict[str, Any]:
+        """One schedule with its newest runs."""
+        workflow_service = get_workflow_service(request)
+        schedule = await workflow_service.get_schedule(schedule_id.strip())
+        return success(schedule_payload(schedule))
+
+    @router.post("/workflow-schedules/{schedule_id}/pause")
+    async def pause_workflow_schedule(request: Request, schedule_id: str) -> dict[str, Any]:
+        """Stop firing; a run in flight finishes."""
+        workflow_service = get_workflow_service(request)
+        schedule = await workflow_service.pause_schedule(schedule_id.strip())
+        return success(schedule_payload(schedule))
+
+    @router.post("/workflow-schedules/{schedule_id}/resume")
+    async def resume_workflow_schedule(request: Request, schedule_id: str) -> dict[str, Any]:
+        """Fire again from the next cron time."""
+        workflow_service = get_workflow_service(request)
+        schedule = await workflow_service.resume_schedule(schedule_id.strip())
+        return success(schedule_payload(schedule))
+
+    @router.post("/workflow-schedules/{schedule_id}/cancel")
+    async def cancel_workflow_schedule(request: Request, schedule_id: str) -> dict[str, Any]:
+        """End the schedule and stop its run in flight at the next step boundary."""
+        workflow_service = get_workflow_service(request)
+        schedule = await workflow_service.cancel_schedule(schedule_id.strip())
+        return success(schedule_payload(schedule))
+
     async def _list_runs(
         request: Request,
         workflow_id: str | None,
@@ -129,6 +252,7 @@ def build_workflow_router() -> APIRouter:
         offset: Optional[int],
         sort_desc: bool,
         origin_session_id: Optional[str] = None,
+        schedule_id: Optional[str] = None,
     ) -> dict[str, Any]:
         workflow_service = get_workflow_service(request)
         resolved_limit = parse_limit(limit, default=50, max_value=200)
@@ -142,6 +266,7 @@ def build_workflow_router() -> APIRouter:
             offset=resolved_offset,
             sort_desc=sort_desc,
             origin_session_id=origin_session_id,
+            schedule_id=schedule_id,
         )
         return {
             "runs": [_run_summary(run) for run in runs[:resolved_limit]],
@@ -160,9 +285,11 @@ def build_workflow_router() -> APIRouter:
         offset: Optional[int] = Query(default=0),
         sort_desc: bool = Query(default=True),
         origin_session_id: Optional[str] = Query(default=None),
+        schedule_id: Optional[str] = Query(default=None),
     ) -> dict[str, Any]:
         """Every workflow's runs, composed ones included, newest first;
-        ``origin_session_id`` keeps the runs that session started."""
+        ``origin_session_id`` keeps the runs that session started,
+        ``schedule_id`` the runs that schedule fired."""
         return success(
             await _list_runs(
                 request,
@@ -174,6 +301,7 @@ def build_workflow_router() -> APIRouter:
                 offset=offset,
                 sort_desc=sort_desc,
                 origin_session_id=origin_session_id,
+                schedule_id=schedule_id,
             )
         )
 
@@ -225,10 +353,7 @@ def build_workflow_router() -> APIRouter:
                 "app_id": run.app_id,
                 "policy_id": run.policy_id,
                 "result": run.result,
-                "schedule": run.schedule,
-                "tick": run.tick,
-                "next_tick_at": run.next_tick_at,
-                "exit_reason": run.exit_reason,
+                "schedule_id": run.schedule_id,
                 "max_attempts": run.max_attempts,
                 "steps": run.steps,
                 "definition": run.definition,
@@ -264,7 +389,8 @@ def build_workflow_router() -> APIRouter:
         workflow_id: str,
         run_id: str,
     ) -> dict[str, Any]:
-        """Cancel a run: at once when it waits, at the next step boundary mid-tick."""
+        """Cancel a run: at once when it is queued, at the next step boundary
+        when it runs."""
         workflow_service = get_workflow_service(request)
         run = await workflow_service.cancel_run(workflow_id.strip(), run_id.strip())
         return success(
@@ -272,7 +398,6 @@ def build_workflow_router() -> APIRouter:
                 "run_id": run.run_id,
                 "workflow_id": run.workflow_id,
                 "status": run.status,
-                "exit_reason": run.exit_reason,
             }
         )
 

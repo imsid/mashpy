@@ -69,11 +69,13 @@ from mash.sandbox.provider import DockerSandboxProvider
 from mash.storage.retention import Retention, retention_days
 from mash.workflows import (
     DuplicateWorkflowRunError,
+    DuplicateWorkflowScheduleError,
     WorkflowDefinitionError,
     WorkflowInputValidationError,
     WorkflowNotFoundError,
     WorkflowIdentityRequiredError,
     WorkflowResumeNotSupportedError,
+    WorkflowScheduleEndedError,
     WorkflowScheduleError,
 )
 
@@ -401,6 +403,30 @@ def create_app(host: Host, *, config: MashHostConfig | None = None) -> FastAPI:
                 "WORKFLOW_DUPLICATE_RUN",
                 str(exc),
                 {"run_id": exc.existing_run.run_id},
+            ),
+        )
+
+    @app.exception_handler(DuplicateWorkflowScheduleError)
+    async def _duplicate_workflow_schedule_handler(
+        _: Request, exc: DuplicateWorkflowScheduleError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content=error_payload(
+                "WORKFLOW_DUPLICATE_SCHEDULE",
+                str(exc),
+                {"schedule_id": exc.existing_schedule.schedule_id},
+            ),
+        )
+
+    @app.exception_handler(WorkflowScheduleEndedError)
+    async def _workflow_schedule_ended_handler(
+        _: Request, exc: WorkflowScheduleEndedError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content=error_payload(
+                "WORKFLOW_SCHEDULE_ENDED", str(exc), {"schedule_id": exc.schedule_id}
             ),
         )
 

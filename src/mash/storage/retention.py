@@ -8,7 +8,8 @@ statement holds locks for long:
   their events and their seq counter;
 - events that belong to no request, created before the window;
 - finished workflow runs before the window, with their steps and step
-  events, unless an eval experiment points at the run.
+  events, unless an eval experiment points at the run;
+- workflow schedules that ended before the window.
 
 Conversation turns (``memory_turns``), Cortex, feedback and evals are kept.
 A deleted request can no longer be read or shown in traces.
@@ -115,6 +116,17 @@ _PURGE_WORKFLOW_RUNS = """
     RETURNING run_id
 """
 
+_PURGE_WORKFLOW_SCHEDULES = """
+    DELETE FROM workflow_schedules
+    WHERE schedule_id IN (
+        SELECT schedule_id FROM workflow_schedules
+        WHERE status = 'ended' AND ended_at < %(cutoff)s
+        ORDER BY ended_at
+        LIMIT %(batch)s
+    )
+    RETURNING schedule_id
+"""
+
 async def _drain(pool: Any, sql: str, *, cutoff: float, batch: int) -> int:
     """Run one batched delete until a batch comes back short; rows deleted."""
     total = 0
@@ -137,6 +149,9 @@ async def purge(pool: Any, *, cutoff: float) -> dict[str, int]:
         ),
         "workflow_runs": await _drain(
             pool, _PURGE_WORKFLOW_RUNS, cutoff=cutoff, batch=OWNER_BATCH
+        ),
+        "workflow_schedules": await _drain(
+            pool, _PURGE_WORKFLOW_SCHEDULES, cutoff=cutoff, batch=OWNER_BATCH
         ),
     }
     return counts

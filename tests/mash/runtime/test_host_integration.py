@@ -626,11 +626,11 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     )
                     # The step submits under a request id fixed by run and step.
                     self.assertEqual(
-                        {e.request_id for e in events}, {f"{run_id}-t0-task"}
+                        {e.request_id for e in events}, {f"{run_id}-task"}
                     )
                     # ... for the run's app, under its policy.
                     identity = await worker.runtime_store.get_request_identity(
-                        f"{run_id}-t0-task"
+                        f"{run_id}-task"
                     )
                     self.assertEqual(
                         (identity.app_id, identity.policy_id, identity.policy),
