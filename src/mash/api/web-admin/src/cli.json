@@ -652,7 +652,7 @@
       },
       {
         "name": "workflow",
-        "help": "Run, inspect, resume and cancel workflow runs",
+        "help": "Run and schedule workflows; inspect, pause, resume and cancel them",
         "args": [
           {
             "flags": [
@@ -767,12 +767,41 @@
               },
               {
                 "flags": [
-                  "--every"
+                  "--attempts"
                 ],
-                "name": "every",
-                "help": "Tick on a schedule this often (at least 5m): 300, 10m, 1h",
+                "name": "attempts",
+                "help": "Tries each step gets (1-5, default 1)",
                 "positional": false,
                 "required": false,
+                "default": null,
+                "choices": null
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "name": "schedule",
+            "help": "Run a workflow at the times of a cron expression, in UTC",
+            "args": [
+              {
+                "flags": [
+                  "workflow_id"
+                ],
+                "name": "workflow_id",
+                "help": "",
+                "positional": true,
+                "required": true,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--cron"
+                ],
+                "name": "cron",
+                "help": "Five fields in UTC: minute hour day month weekday, such as \"0 7 * * 1-5\"",
+                "positional": false,
+                "required": true,
                 "default": null,
                 "choices": null
               },
@@ -781,7 +810,40 @@
                   "--for"
                 ],
                 "name": "lifetime",
-                "help": "With --every: how long the run may keep ticking (at most 24h)",
+                "help": "How long the schedule lasts: 2h, 7d. Needed (at most 24h) when it runs more than once an hour",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--now"
+                ],
+                "name": "now",
+                "help": "Start the first run now, not at the first cron time",
+                "positional": false,
+                "required": false,
+                "default": false,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--dedup-key"
+                ],
+                "name": "dedup_key",
+                "help": "A key that allows one open schedule",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--input"
+                ],
+                "name": "input",
+                "help": "The workflow's input: a JSON object, or @file to read one",
                 "positional": false,
                 "required": false,
                 "default": null,
@@ -802,15 +864,21 @@
             "subcommands": []
           },
           {
+            "name": "schedules",
+            "help": "List the workflow schedules",
+            "args": [],
+            "subcommands": []
+          },
+          {
             "name": "status",
-            "help": "Show a run's status, steps and result",
+            "help": "Show a schedule, or a run's status, steps and result",
             "args": [
               {
                 "flags": [
-                  "workflow_id"
+                  "id"
                 ],
-                "name": "workflow_id",
-                "help": "",
+                "name": "id",
+                "help": "A schedule id, or a workflow id followed by a run id",
                 "positional": true,
                 "required": true,
                 "default": null,
@@ -832,14 +900,14 @@
           },
           {
             "name": "resume",
-            "help": "Resume a failed run from its failed step",
+            "help": "Resume a paused schedule, or a failed run from its failed step",
             "args": [
               {
                 "flags": [
-                  "workflow_id"
+                  "id"
                 ],
-                "name": "workflow_id",
-                "help": "",
+                "name": "id",
+                "help": "A schedule id, or a workflow id followed by a run id",
                 "positional": true,
                 "required": true,
                 "default": null,
@@ -861,14 +929,14 @@
           },
           {
             "name": "cancel",
-            "help": "Cancel a run that hasn't ended",
+            "help": "End a schedule, or cancel a run that hasn't ended",
             "args": [
               {
                 "flags": [
-                  "workflow_id"
+                  "id"
                 ],
-                "name": "workflow_id",
-                "help": "",
+                "name": "id",
+                "help": "A schedule id, or a workflow id followed by a run id",
                 "positional": true,
                 "required": true,
                 "default": null,
@@ -879,6 +947,24 @@
                   "run_id"
                 ],
                 "name": "run_id",
+                "help": "",
+                "positional": true,
+                "required": true,
+                "default": null,
+                "choices": null
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "name": "pause",
+            "help": "Pause a schedule",
+            "args": [
+              {
+                "flags": [
+                  "id"
+                ],
+                "name": "id",
                 "help": "",
                 "positional": true,
                 "required": true,

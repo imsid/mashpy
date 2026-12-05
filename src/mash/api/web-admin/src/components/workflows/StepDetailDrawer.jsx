@@ -86,7 +86,7 @@ export function StepDetailDrawer({ step, events, workflowId, sessionId, onClose 
             {events.length ? (
               <ol className="space-y-2 border-l border-slate-200 pl-4">
                 {events.map((event) => (
-                  <li key={`${event.tick}-${event.attempt}-${event.event_type}-${event.seq}`} className="text-sm">
+                  <li key={`${event.attempt}-${event.event_type}-${event.seq}`} className="text-sm">
                     <div className="flex items-center justify-between gap-3">
                       <span className="font-medium text-slate-700">{event.event_type}</span>
                       <span className="text-xs text-slate-400">{formatTime(event.at)}</span>

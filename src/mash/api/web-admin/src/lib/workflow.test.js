@@ -8,8 +8,6 @@ import {
   parseJsonObject,
   schemaFields,
   validateWorkflowInput,
-  formatEvery,
-  runTicks,
   workflowEventKey,
   workflowType,
 } from './workflow.js';
@@ -76,16 +74,9 @@ test('catalog types and event keys are deterministic', () => {
   assert.equal(workflowType({ step_kinds: { code: 0, agent: 0, sandbox: 1 } }), 'sandbox');
   assert.equal(workflowType({ step_kinds: { agent: 1, sandbox: 1 } }), 'mixed');
   assert.equal(
-    workflowEventKey({ tick: 2, step_id: 'scan', attempt: 1, event_type: 'step.started', seq: 2 }),
-    '2:scan:1:step.started:2',
+    workflowEventKey({ step_id: 'scan', attempt: 1, event_type: 'step.started', seq: 2 }),
+    'scan:1:step.started:2',
   );
-});
-
-test('run ticks and schedule intervals', () => {
-  assert.deepEqual(runTicks([{ tick: 1 }, { tick: 0 }, { tick: 1 }, {}]), [0, 1]);
-  assert.equal(formatEvery(600), '10m');
-  assert.equal(formatEvery(7200), '2h');
-  assert.equal(formatEvery(90), '90s');
 });
 
 test('workflow event URLs encode definition and run ids', () => {
