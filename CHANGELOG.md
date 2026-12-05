@@ -9,6 +9,18 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.45.1](https://github.com/imsid/mashpy/compare/mashpy-v0.45.0...mashpy-v0.45.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **docs:** landing page sidebar, nav order, and home page cleanup ([#317](https://github.com/imsid/mashpy/issues/317)) ([75fcaca](https://github.com/imsid/mashpy/commit/75fcacab025d580946d25eaa947a346256fac6c7))
+
+
+### Documentation
+
+* **course:** clearer lesson 1 setup and flow ([#319](https://github.com/imsid/mashpy/issues/319)) ([b1f533d](https://github.com/imsid/mashpy/commit/b1f533d2034f6cdc78f746eccc0b2257ca4ae57b))
+
 ## [0.45.0](https://github.com/imsid/mashpy/compare/mashpy-v0.44.0...mashpy-v0.45.0) (2026-12-04)
 
 
