@@ -1,30 +1,30 @@
 """Forward-pipeline workflow engine.
 
-Runs the steps of the definition stored on a run, one tick at a time: step
-*n*'s output threads into step *n+1*'s input (merged over the immutable
+Runs the steps of the definition stored on a run, once: step *n*'s output
+threads into step *n+1*'s input (merged over the immutable
 ``workflow_input``), coerced and validated at each boundary, through a code
-step's pydantic models or an agent step's stored JSON schemas. A tick's first
-step also sees the previous tick's last output. The registry is read only to
-look up the Python code steps the definition references.
+step's pydantic models or an agent step's stored JSON schemas. A run a
+schedule fired also starts from the previous run's last output (its
+``carry``). The registry is read only to look up the Python code steps the
+definition references.
 
-A tick ends the run when the run has no schedule or the last step's output
-says ``done``; otherwise the run waits for its next tick, or expires when the
-next one would fall past its ``expires_at``. A step that fails is tried again
-up to the run's ``max_attempts``; then the tick fails and so does the run.
-Cancelling a run stops it at the next step boundary.
+A step that fails is tried again up to the run's ``max_attempts``; then the
+run fails. Cancelling a run stops it at the next step boundary.
 
 A run's durable state is its rows in the workflow store. Each step records its
-input and output in ``workflow_steps`` per tick, so a tick that stopped (a host
-crash, a failed step that was resumed) continues from them: a ``completed``
-step is skipped and its stored output feeds the next step. A step that did not
+input and output in ``workflow_steps``, so a run that stopped (a host crash, a
+failed step that was resumed) continues from them: a ``completed`` step is
+skipped and its stored output feeds the next step. A step that did not
 complete runs again under a new attempt, unless it was running when the host
 died, in which case it keeps its attempt and an agent step reattaches to the
 request it started.
 
-``WorkflowRunner`` runs each tick as a task on the host, at most
-``MAX_CONCURRENT_RUNS`` at a time; a waiting run holds no slot. It continues
-the deployment's unfinished runs when the host starts and starts each waiting
-run's tick when it is due.
+``WorkflowRunner`` runs each run as a task on the host, at most
+``MAX_CONCURRENT_RUNS`` at a time. It continues the deployment's unfinished
+runs when the host starts, fires each active schedule's next run when it is
+due, and settles a schedule when its run ends: it saves the output, counts
+failures, decides whether the schedule ends, pauses or runs next, and posts
+the report to the schedule's session.
 """
 
 from __future__ import annotations
@@ -51,15 +51,28 @@ from .definition import (
     load_definition,
     resolve_steps,
 )
-from .runs import run_session_id, runner_run_id_prefix
+from .runs import (
+    run_session_id,
+    runner_run_id_prefix,
+    runner_schedule_id_prefix,
+    schedule_run_id,
+)
 from .sandbox_steps import run_sandbox_step
+from .schedule import next_fire_at
 from .spec import CodeStep, StepContext
 from .store import (
-    RUN_TERMINAL,
+    END_DONE,
+    END_FAILED,
+    END_UNTIL,
     RUN_CANCELLED,
     RUN_COMPLETED,
-    RUN_EXPIRED,
     RUN_FAILED,
+    RUN_QUEUED,
+    RUN_TERMINAL,
+    SCHEDULE_ACTIVE,
+    SCHEDULE_ENDED,
+    SCHEDULE_OPEN,
+    SCHEDULE_PAUSED,
     STEP_COMPLETED,
     STEP_EVENT_COMPLETED,
     STEP_EVENT_FAILED,
@@ -67,6 +80,7 @@ from .store import (
     STEP_FAILED,
     STEP_RUNNING,
     WorkflowRunRecord,
+    WorkflowScheduleRecord,
     WorkflowStepRecord,
     WorkflowStore,
 )
@@ -76,13 +90,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Running ticks per host; a waiting run holds no slot.
+# Running runs per host.
 MAX_CONCURRENT_RUNS = 8
 # A run continued this many times after a crash without finishing fails.
 MAX_RECOVERIES = 10
-# The scheduler looks for due ticks at least this often.
+# A schedule whose runs fail this many times in a row pauses.
+MAX_FAILURES_IN_A_ROW = 3
+# The scheduler looks for due schedules at least this often.
 SCHEDULER_MAX_SLEEP_SECONDS = 60.0
-# The last output quoted in an exit event's message, at most.
+# The last output quoted in an event's message, at most.
 EXIT_OUTPUT_CHARS = 2000
 
 
@@ -92,10 +108,11 @@ class RunCancelled(Exception):
 
 @dataclass(frozen=True)
 class WorkflowExecutionContext:
-    """Inputs the engine needs to execute one tick of a workflow run.
+    """Inputs the engine needs to execute one workflow run.
 
     ``steps`` come from the definition stored on the run. ``carry`` is the
-    previous tick's last output, merged into this tick's first step input.
+    previous run's last output, for a run a schedule fired, merged into the
+    first step's input.
     """
 
     host: "Host"
@@ -106,8 +123,6 @@ class WorkflowExecutionContext:
     app_id: str | None = None
     policy_id: str | None = None
     policy: dict[str, Any] | None = None
-    tick: int = 0
-    schedule: dict[str, Any] | None = None
     max_attempts: int = 1
     carry: dict[str, Any] | None = None
     cancelled: asyncio.Event = field(default_factory=asyncio.Event, compare=False)
@@ -175,7 +190,6 @@ async def _record_step(
     workflow_id: str,
     step: RunStep,
     ordinal: int,
-    tick: int,
     attempt: int,
     status: str,
     input_snapshot: dict[str, Any] | None,
@@ -194,7 +208,6 @@ async def _record_step(
             ordinal=ordinal,
             kind=step.kind,
             status=status,
-            tick=tick,
             input_snapshot=input_snapshot,
             output_snapshot=output_snapshot,
             error=error,
@@ -210,7 +223,6 @@ async def _record_step(
         step_id=step.step_id,
         event_type=event_type,
         at=now,
-        tick=tick,
         attempt=attempt,
         payload=event_payload,
     )
@@ -227,7 +239,6 @@ async def _run_code_step(
         run_id=ctx.run_id,
         step_id=step.step_id,
         workflow_input=dict(ctx.workflow_input),
-        tick=ctx.tick,
         attempt=attempt,
         app_id=ctx.app_id,
         policy_id=ctx.policy_id,
@@ -282,20 +293,19 @@ def _agent_step_message(
     *,
     workflow_id: str,
     run_id: str,
-    tick: int,
     workflow_input: dict[str, Any],
     input_snapshot: dict[str, Any],
 ) -> str:
     """Envelope sent to an agent step.
 
     ``input`` is the coerced step input (``workflow_input`` merged with the prior
-    step's output, or for a tick's first step the previous tick's last output).
+    step's output, or for a scheduled run's first step the previous run's last
+    output).
     A ``skill_name`` adds the load-this-skill-first instructions.
     """
     payload: dict[str, Any] = {
         "workflow_id": workflow_id,
         "workflow_run_id": run_id,
-        "tick": tick,
         "step_id": step.step_id,
         "workflow_input": dict(workflow_input),
         "input": dict(input_snapshot),
@@ -323,52 +333,27 @@ def _step_attempt(existing: WorkflowStepRecord | None) -> int:
 
 
 class ForwardPipelineStrategy:
-    """The one shape every workflow runs: a linear forward pipeline, per tick."""
+    """The one shape every workflow runs: a linear forward pipeline."""
 
     async def run(self, ctx: WorkflowExecutionContext) -> dict[str, Any] | None:
-        """Run one tick and settle the run; None when the run had already ended."""
+        """Run the steps and end the run; None when the run had already ended."""
         store = _store(ctx.host)
         run_id = ctx.run_id
-        now = time.time()
-        if not await store.mark_run_started(run_id, now):
+        if not await store.mark_run_started(run_id, time.time()):
             return None
-        expires_at = _expires_at(ctx.schedule)
-        if expires_at is not None and now >= expires_at:
-            await store.finish_run(run_id, status=RUN_EXPIRED, finished_at=now)
-            return _outcome(ctx, RUN_EXPIRED, ctx.carry or {})
-
         try:
-            result = await self._run_tick(ctx, store)
+            result = await self._run_steps(ctx, store)
         except RunCancelled:
             await store.finish_run(run_id, status=RUN_CANCELLED, finished_at=time.time())
             return _outcome(ctx, RUN_CANCELLED, ctx.carry or {})
+        status = RUN_CANCELLED if ctx.cancelled.is_set() else RUN_COMPLETED
+        await store.finish_run(run_id, status=status, result=result, finished_at=time.time())
+        return _outcome(ctx, status, result)
 
-        now = time.time()
-        if ctx.schedule is None or result.get("done") is True:
-            await store.finish_run(
-                run_id, status=RUN_COMPLETED, result=result, finished_at=now
-            )
-            return _outcome(ctx, RUN_COMPLETED, result)
-        if ctx.cancelled.is_set():
-            await store.finish_run(
-                run_id, status=RUN_CANCELLED, result=result, finished_at=now
-            )
-            return _outcome(ctx, RUN_CANCELLED, result)
-        next_tick_at = now + float(ctx.schedule["every"])
-        if expires_at is not None and next_tick_at > expires_at:
-            await store.finish_run(run_id, status=RUN_EXPIRED, result=result, finished_at=now)
-            return _outcome(ctx, RUN_EXPIRED, result)
-        await store.mark_run_waiting(
-            run_id, tick=ctx.tick + 1, next_tick_at=next_tick_at, result=result
-        )
-        return _outcome(ctx, "waiting", result)
-
-    async def _run_tick(
+    async def _run_steps(
         self, ctx: WorkflowExecutionContext, store: WorkflowStore
     ) -> dict[str, Any]:
-        recorded = {
-            step.step_id: step for step in await store.get_run_steps(ctx.run_id, tick=ctx.tick)
-        }
+        recorded = {step.step_id: step for step in await store.get_run_steps(ctx.run_id)}
         prev_output: dict[str, Any] | None = ctx.carry
         result: dict[str, Any] = {}
         for ordinal, step in enumerate(ctx.steps):
@@ -422,7 +407,6 @@ class ForwardPipelineStrategy:
             "workflow_id": wf_id,
             "step": step,
             "ordinal": ordinal,
-            "tick": ctx.tick,
             "attempt": attempt,
         }
         try:
@@ -435,7 +419,6 @@ class ForwardPipelineStrategy:
                         step,
                         workflow_id=wf_id,
                         run_id=run_id,
-                        tick=ctx.tick,
                         workflow_input=ctx.workflow_input,
                         input_snapshot=input_snapshot,
                     ),
@@ -443,12 +426,11 @@ class ForwardPipelineStrategy:
                     workflow_id=wf_id,
                     workflow_run_id=run_id,
                     task_id=step.step_id,
-                    # Never the origin session: ticks don't write to its board.
+                    # Never the origin session: runs don't write to its board.
                     session_id=run_session_id(run_id),
                     app_id=ctx.app_id,  # type: ignore[arg-type]
                     policy_id=ctx.policy_id,  # type: ignore[arg-type]
                     policy=ctx.policy,  # type: ignore[arg-type]
-                    tick=ctx.tick,
                     attempt=attempt,
                 )
 
@@ -471,7 +453,6 @@ class ForwardPipelineStrategy:
                     ctx.host,
                     step,
                     run_id=run_id,
-                    tick=ctx.tick,
                     ordinal=ordinal,
                     attempt=attempt,
                     policy_id=ctx.policy_id,
@@ -519,17 +500,10 @@ class ForwardPipelineStrategy:
         return output_snapshot
 
 
-def _expires_at(schedule: dict[str, Any] | None) -> float | None:
-    if not schedule:
-        return None
-    return float(schedule["expires_at"])
-
-
 def _outcome(ctx: WorkflowExecutionContext, status: str, result: dict[str, Any]) -> dict[str, Any]:
     return {
         "workflow_id": ctx.workflow_id,
         "run_id": ctx.run_id,
-        "tick": ctx.tick,
         "status": status,
         "result": result,
         "completed_at": time.time(),
@@ -540,7 +514,7 @@ FORWARD_PIPELINE_STRATEGY = ForwardPipelineStrategy()
 
 
 class WorkflowRunner:
-    """Runs a host's workflow ticks as tasks on the host and wakes due runs."""
+    """Runs a host's workflow runs as tasks, fires due schedules, settles them."""
 
     def __init__(self, host: "Host", *, runner_id: str) -> None:
         self._host = host
@@ -555,15 +529,19 @@ class WorkflowRunner:
         return run_id in self._tasks
 
     def request_cancel(self, run_id: str) -> bool:
-        """Stop a tick in flight at its next step boundary; False if none runs."""
+        """Stop a run in flight at its next step boundary; False if none runs."""
         cancelled = self._cancels.get(run_id)
         if cancelled is None:
             return False
         cancelled.set()
         return True
 
+    def wake(self) -> None:
+        """Have the scheduler look for due schedules now."""
+        self._wake.set()
+
     async def start(self, run: WorkflowRunRecord) -> None:
-        """Run ``run``'s current tick, unless one already runs.
+        """Run ``run``, unless it already runs.
 
         The steps come from the definition stored on the run. A run whose
         definition can't be executed (a referenced code step is no longer
@@ -579,7 +557,7 @@ class WorkflowRunner:
             await _store(self._host).finish_run(
                 run.run_id, status=RUN_FAILED, error=str(exc), finished_at=time.time()
             )
-            await self.post_exit(run.run_id)
+            await self.after_run(run.run_id)
             return
         cancelled = asyncio.Event()
         ctx = WorkflowExecutionContext(
@@ -591,10 +569,8 @@ class WorkflowRunner:
             app_id=run.app_id,
             policy_id=run.policy_id,
             policy=run.policy,
-            tick=run.tick,
-            schedule=run.schedule,
             max_attempts=run.max_attempts,
-            carry=dict(run.result) if run.tick > 0 and run.result else None,
+            carry=dict(run.carry) if run.carry else None,
             cancelled=cancelled,
         )
         task = asyncio.create_task(self._run(ctx), name=f"mash-workflow-{run.run_id}")
@@ -609,7 +585,8 @@ class WorkflowRunner:
         task.add_done_callback(_forget)
 
     async def recover(self) -> None:
-        """Continue this runner's queued and running runs and start the scheduler."""
+        """Continue this runner's unfinished runs, settle the schedules whose
+        last run ended unsettled, and start the scheduler."""
         store = _store(self._host)
         for run in await store.list_unfinished_runs(runner_run_id_prefix(self._runner_id)):
             if run.run_id in self._tasks:
@@ -624,31 +601,92 @@ class WorkflowRunner:
                     ),
                     finished_at=time.time(),
                 )
-                await self.post_exit(run.run_id)
+                await self.after_run(run.run_id)
                 continue
             await self.start(run)
+        for schedule in await store.list_unsettled_schedules(
+            runner_schedule_id_prefix(self._runner_id)
+        ):
+            if schedule.last_run_id:
+                await self.settle(schedule.last_run_id)
         if self._scheduler is None:
             self._scheduler = asyncio.create_task(
                 self._schedule(), name=f"mash-workflow-scheduler-{self._runner_id}"
             )
 
     async def start_due(self) -> None:
-        """Start every waiting run whose next tick is due."""
+        """Fire every active schedule whose next run is due."""
         store = _store(self._host)
-        for run in await store.list_due_runs(
-            runner_run_id_prefix(self._runner_id), time.time()
+        now = time.time()
+        for schedule in await store.list_due_schedules(
+            runner_schedule_id_prefix(self._runner_id), now
         ):
+            await self.fire(schedule.schedule_id, now=now)
+
+    async def fire(self, schedule_id: str, *, now: float) -> WorkflowRunRecord | None:
+        """Start the schedule's next run if it is due; None when it isn't.
+
+        The run reads the schedule's policy now. A schedule whose policy no
+        longer exists ends as failed.
+        """
+        store = _store(self._host)
+        schedule = await store.get_schedule(schedule_id)
+        if schedule is None:
+            return None
+        policy: dict[str, Any] | None = None
+        if schedule.policy_id is not None:
+            from mash.policies.models import PolicyNotFoundError
+
+            try:
+                policy = await self._host.read_policy(schedule.policy_id)
+            except PolicyNotFoundError:
+                ended = await store.update_schedule(
+                    schedule_id,
+                    statuses=SCHEDULE_OPEN,
+                    values={
+                        "status": SCHEDULE_ENDED,
+                        "end_reason": END_FAILED,
+                        "next_fire_at": None,
+                        "ended_at": now,
+                    },
+                )
+                if ended is not None:
+                    await self.post_schedule_end(
+                        ended, None, error=f"policy '{schedule.policy_id}' no longer exists"
+                    )
+                return None
+
+        def _make_run(locked: WorkflowScheduleRecord) -> WorkflowRunRecord:
+            return WorkflowRunRecord(
+                run_id=schedule_run_id(locked.schedule_id, locked.fires + 1),
+                workflow_id=locked.workflow_id,
+                status=RUN_QUEUED,
+                workflow_input=dict(locked.workflow_input or {}),
+                definition=dict(locked.definition or {}),
+                schedule_id=locked.schedule_id,
+                carry=dict(locked.last_output) if locked.last_output else None,
+                max_attempts=locked.max_attempts,
+                origin_session_id=locked.origin_session_id,
+                app_id=locked.app_id,
+                policy_id=locked.policy_id,
+                policy=policy,
+                created_at=now,
+            )
+
+        run = await store.fire_schedule(schedule_id, now=now, make_run=_make_run)
+        if run is not None:
             await self.start(run)
+        return run
 
     async def _schedule(self) -> None:
         store = _store(self._host)
-        prefix = runner_run_id_prefix(self._runner_id)
+        prefix = runner_schedule_id_prefix(self._runner_id)
         while True:
             self._wake.clear()
             timeout = SCHEDULER_MAX_SLEEP_SECONDS
             try:
                 await self.start_due()
-                due = await store.next_tick_due_at(prefix)
+                due = await store.next_fire_due_at(prefix)
                 if due is not None:
                     timeout = max(0.0, min(due - time.time(), SCHEDULER_MAX_SLEEP_SECONDS))
             except Exception:
@@ -666,7 +704,7 @@ class WorkflowRunner:
         tasks = list(self._tasks.values())
         for task in tasks:
             task.cancel()
-        # A cancelled tick stays running in the store; the next start continues it.
+        # A cancelled run stays running in the store; the next start continues it.
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
         self._cancels.clear()
@@ -678,10 +716,87 @@ class WorkflowRunner:
             except Exception:
                 # The pipeline recorded the failure on the run.
                 logger.info("workflow run %s failed", ctx.run_id, exc_info=True)
-        await self.post_exit(ctx.run_id)
+        await self.after_run(ctx.run_id)
+
+    async def after_run(self, run_id: str) -> None:
+        """Settle the schedule of a run that ended, or post a one-off run's exit."""
+        try:
+            run = await _store(self._host).get_run(run_id)
+        except Exception:
+            logger.warning("reading ended run %s failed", run_id, exc_info=True)
+            return
+        if run is None or run.status not in RUN_TERMINAL:
+            return
+        if run.schedule_id:
+            await self.settle(run_id)
+        else:
+            await self.post_exit(run_id)
+
+    async def settle(self, run_id: str) -> None:
+        """Take a scheduled run's end into its schedule, once.
+
+        Saves a completed run's output for the next run, counts failures in a
+        row, and decides what the schedule does next: ``done: true`` ends it,
+        ``MAX_FAILURES_IN_A_ROW`` failures pause it, a next cron time past
+        ``until`` ends it, and otherwise an active schedule books its next
+        run. Then it posts the report: the schedule's end, or the run's exit
+        when its last step said ``notify: true`` or it failed.
+        """
+        store = _store(self._host)
+        for _ in range(3):
+            run = await store.get_run(run_id)
+            if run is None or not run.schedule_id or run.status not in RUN_TERMINAL:
+                return
+            schedule = await store.get_schedule(run.schedule_id)
+            if (
+                schedule is None
+                or schedule.status not in SCHEDULE_OPEN
+                or schedule.last_run_id != run.run_id
+                or schedule.settled_run_id == run.run_id
+            ):
+                return
+            now = time.time()
+            output = dict(run.result or {}) if run.status == RUN_COMPLETED else {}
+            failures = schedule.failures + 1 if run.status == RUN_FAILED else 0
+            values: dict[str, Any] = {"settled_run_id": run.run_id, "failures": failures}
+            if run.status == RUN_COMPLETED:
+                values["last_output"] = output
+            end_reason: str | None = None
+            next_at: float | None = None
+            status = schedule.status
+            if output.get("done") is True:
+                end_reason = END_DONE
+            elif run.status == RUN_FAILED and failures >= MAX_FAILURES_IN_A_ROW:
+                status = SCHEDULE_PAUSED
+            elif status == SCHEDULE_ACTIVE:
+                next_at = next_fire_at(schedule.cron, now)
+                if schedule.until is not None and next_at > schedule.until:
+                    end_reason, next_at = END_UNTIL, None
+            if end_reason is not None:
+                values.update(
+                    status=SCHEDULE_ENDED, end_reason=end_reason, next_fire_at=None, ended_at=now
+                )
+            else:
+                values.update(status=status, next_fire_at=next_at)
+            updated = await store.update_schedule(
+                schedule.schedule_id,
+                statuses={schedule.status},
+                values=values,
+                unsettled_run_id=run.run_id,
+            )
+            if updated is None:
+                # Paused, resumed or cancelled meanwhile: read it again.
+                continue
+            if updated.status == SCHEDULE_ENDED:
+                await self.post_schedule_end(updated, run)
+            elif run.status == RUN_FAILED or output.get("notify") is True:
+                await self._post_run_event(run, updated)
+            if next_at is not None:
+                self._wake.set()
+            return
 
     async def post_exit(self, run_id: str) -> None:
-        """Post an ended run's exit event to the session that started it.
+        """Post an ended one-off run's exit event to the session that started it.
 
         The event id is ``run:<run_id>:exit``, so posting it again is a no-op.
         A run that hasn't ended, has no origin session, or names no app or
@@ -689,62 +804,170 @@ class WorkflowRunner:
         """
         try:
             run = await _store(self._host).get_run(run_id)
-            events = getattr(self._host, "get_event_service", lambda: None)()
-            if (
-                run is None
-                or run.status not in RUN_TERMINAL
-                or not run.origin_session_id
-                or not run.app_id
-                or not run.policy_id
-                or events is None
-            ):
-                return
+        except Exception:
+            logger.warning("reading run %s failed", run_id, exc_info=True)
+            return
+        if run is None or run.status not in RUN_TERMINAL:
+            return
+        await self._post_run_event(run, None)
+
+    async def _post_run_event(
+        self, run: WorkflowRunRecord, schedule: WorkflowScheduleRecord | None
+    ) -> None:
+        metadata: dict[str, Any] = _run_metadata(run)
+        if schedule is not None:
+            metadata["schedule"] = schedule_metadata(schedule)
+        await self._post(
+            session_id=run.origin_session_id,
+            app_id=run.app_id,
+            policy_id=run.policy_id,
+            event_id=f"run:{run.run_id}:exit",
+            message=exit_message(run, schedule),
+            metadata=metadata,
+        )
+
+    async def post_schedule_end(
+        self,
+        schedule: WorkflowScheduleRecord,
+        run: WorkflowRunRecord | None,
+        *,
+        error: str | None = None,
+    ) -> None:
+        """Post ``schedule:<schedule_id>:end`` to the schedule's session, with
+        the run that ended it, if any."""
+        metadata: dict[str, Any] = {
+            "workflow_id": schedule.workflow_id,
+            "schedule": schedule_metadata(schedule),
+        }
+        if run is not None:
+            metadata.update(_run_metadata(run))
+        if error is not None:
+            metadata["error"] = error
+        await self._post(
+            session_id=schedule.origin_session_id,
+            app_id=schedule.app_id,
+            policy_id=schedule.policy_id,
+            event_id=f"schedule:{schedule.schedule_id}:end",
+            message=schedule_end_message(schedule, run, error=error),
+            metadata=metadata,
+        )
+
+    async def _post(
+        self,
+        *,
+        session_id: str | None,
+        app_id: str | None,
+        policy_id: str | None,
+        event_id: str,
+        message: str,
+        metadata: dict[str, Any],
+    ) -> None:
+        """Post one workflow event; nothing without a session, app and policy."""
+        events = getattr(self._host, "get_event_service", lambda: None)()
+        if not session_id or not app_id or not policy_id or events is None:
+            return
+        try:
             from mash.runtime.requests import SOURCE_WORKFLOW
             from mash.sessions.service import NewEvent
 
             await events.post_event(
-                run.origin_session_id,
+                session_id,
                 NewEvent(
-                    event_id=f"run:{run.run_id}:exit",
-                    app_id=run.app_id,
-                    policy_id=run.policy_id,
-                    message=exit_message(run),
-                    # The run as it ended: what the companion reports from.
-                    metadata={
-                        "run_id": run.run_id,
-                        "workflow_id": run.workflow_id,
-                        "status": run.status,
-                        "exit_reason": run.exit_reason,
-                        "error": run.error,
-                        "input": run.workflow_input,
-                        "schedule": run.schedule,
-                        "tick": run.tick,
-                        "output": run.result,
-                    },
+                    event_id=event_id,
+                    app_id=app_id,
+                    policy_id=policy_id,
+                    message=message,
+                    metadata=metadata,
                     source=SOURCE_WORKFLOW,
                 ),
             )
         except Exception:
-            logger.warning("posting the exit event of run %s failed", run_id, exc_info=True)
+            logger.warning("posting workflow event %s failed", event_id, exc_info=True)
 
 
-def exit_message(run: WorkflowRunRecord) -> str:
-    """One line: the workflow, the exit reason and the last output."""
-    output = json.dumps(run.result or {}, ensure_ascii=False, sort_keys=True)
+def _run_metadata(run: WorkflowRunRecord) -> dict[str, Any]:
+    """The run as it ended: what the companion reports from."""
+    return {
+        "run_id": run.run_id,
+        "workflow_id": run.workflow_id,
+        "status": run.status,
+        "error": run.error,
+        "input": run.workflow_input,
+        "output": run.result,
+    }
+
+
+def schedule_metadata(schedule: WorkflowScheduleRecord) -> dict[str, Any]:
+    return {
+        "schedule_id": schedule.schedule_id,
+        "cron": schedule.cron,
+        "until": schedule.until,
+        "status": schedule.status,
+        "end_reason": schedule.end_reason,
+        "next_fire_at": schedule.next_fire_at,
+        "fires": schedule.fires,
+        "failures": schedule.failures,
+    }
+
+
+def _output_text(result: dict[str, Any] | None) -> str:
+    output = json.dumps(result or {}, ensure_ascii=False, sort_keys=True)
     if len(output) > EXIT_OUTPUT_CHARS:
         output = output[: EXIT_OUTPUT_CHARS - 1] + "…"
-    reason = run.exit_reason or run.status
+    return output
+
+
+def utc_text(epoch: float) -> str:
+    """Epoch seconds as ``YYYY-MM-DD HH:MM UTC``."""
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def exit_message(
+    run: WorkflowRunRecord, schedule: WorkflowScheduleRecord | None = None
+) -> str:
+    """One line: the workflow, how the run ended, what's next and the output."""
     detail = f" Error: {run.error}." if run.error else ""
-    return (
-        f"Workflow '{run.workflow_id}' run {run.run_id} exited: {reason}.{detail} "
-        f"Last output: {output}"
+    line = f"Workflow '{run.workflow_id}' run {run.run_id} ended: {run.status}.{detail}"
+    if schedule is not None:
+        if schedule.status == SCHEDULE_PAUSED and schedule.failures >= MAX_FAILURES_IN_A_ROW:
+            line += (
+                f" Schedule {schedule.schedule_id} paused after "
+                f"{schedule.failures} failed runs in a row."
+            )
+        elif schedule.next_fire_at is not None:
+            line += f" Next run {utc_text(schedule.next_fire_at)}."
+    return f"{line} Output: {_output_text(run.result)}"
+
+
+def schedule_end_message(
+    schedule: WorkflowScheduleRecord,
+    run: WorkflowRunRecord | None,
+    *,
+    error: str | None = None,
+) -> str:
+    """One line: the schedule, why it ended, and the run that ended it."""
+    line = (
+        f"Workflow '{schedule.workflow_id}' schedule {schedule.schedule_id} ended: "
+        f"{schedule.end_reason or schedule.status}."
     )
+    if error:
+        line += f" Error: {error}."
+    if run is not None:
+        detail = f" Error: {run.error}." if run.error else ""
+        line += (
+            f" Last run {run.run_id}: {run.status}.{detail}"
+            f" Output: {_output_text(run.result)}"
+        )
+    return line
 
 
 __all__ = [
     "FORWARD_PIPELINE_STRATEGY",
     "ForwardPipelineStrategy",
     "MAX_CONCURRENT_RUNS",
+    "MAX_FAILURES_IN_A_ROW",
     "RunCancelled",
     "WorkflowExecutionContext",
     "WorkflowRunner",

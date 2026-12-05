@@ -69,7 +69,6 @@ async def _run(sandboxes: Any, *, policy: dict[str, Any] | None = None) -> dict[
         cast(Any, _Host(sandboxes)),
         STEP,
         run_id="mw:r:wf:abc",
-        tick=2,
         ordinal=1,
         attempt=1,
         policy_id="p-1",
@@ -87,9 +86,9 @@ class SandboxStepTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(output, {"low": 1})
         folder = run_folder_id("mw:r:wf:abc")
         self.assertEqual(sandboxes.calls[0]["agent_id"], folder)
-        self.assertEqual(sandboxes.files["steps/t2/1-a1/step.py"], STEP.code.encode())
+        self.assertEqual(sandboxes.files["steps/1-a1/step.py"], STEP.code.encode())
         self.assertEqual(sandboxes.calls[1]["stdin"], json.dumps({"prices": [3, 1]}))
-        self.assertIn("> steps/t2/1-a1/output.json", sandboxes.calls[1]["exec"])
+        self.assertIn("> steps/1-a1/output.json", sandboxes.calls[1]["exec"])
 
     async def test_a_nonzero_exit_fails_with_the_output(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "exited with 1: Traceback: boom"):

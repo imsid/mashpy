@@ -259,3 +259,136 @@ class WorkflowStoreTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
+
+
+class WorkflowScheduleStoreTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        from mash.workflows.runs import make_schedule_id
+
+        self.database_url = _require_postgres()
+        self.store = WorkflowStore(self.database_url)
+        await self.store.open()
+        self.runner_id = f"t{uuid.uuid4().hex[:8]}"
+        self.prefix = f"ms:{self.runner_id}:"
+        self.schedule_id = make_schedule_id(self.runner_id, "brief")
+
+    async def asyncTearDown(self) -> None:
+        await self.store.close()
+        assert psycopg is not None
+        with psycopg.connect(self.database_url, autocommit=True) as conn:
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM workflow_runs WHERE starts_with(run_id, %s)",
+                    (f"mw:{self.runner_id}:",),
+                )
+                cursor.execute(
+                    "DELETE FROM workflow_schedules WHERE starts_with(schedule_id, %s)",
+                    (self.prefix,),
+                )
+
+    def _schedule(self, **overrides: Any) -> Any:
+        from mash.workflows.store import WorkflowScheduleRecord
+
+        record = WorkflowScheduleRecord(
+            schedule_id=self.schedule_id,
+            workflow_id="brief",
+            cron="0 7 * * *",
+            status="active",
+            workflow_input={"topic": "news"},
+            next_fire_at=time.time() - 1,
+            dedup_key="k",
+            created_at=time.time(),
+        )
+        return replace(record, **overrides) if overrides else record
+
+    def _make_run(self, schedule: Any) -> WorkflowRunRecord:
+        from mash.workflows.runs import schedule_run_id
+
+        return WorkflowRunRecord(
+            run_id=schedule_run_id(schedule.schedule_id, schedule.fires + 1),
+            workflow_id=schedule.workflow_id,
+            status=RUN_QUEUED,
+            workflow_input=dict(schedule.workflow_input),
+            schedule_id=schedule.schedule_id,
+            carry=schedule.last_output,
+            created_at=time.time(),
+        )
+
+    async def test_a_schedule_fires_settles_and_fires_again(self) -> None:
+        await self.store.create_schedule(self._schedule())
+        due = await self.store.list_due_schedules(self.prefix, time.time())
+        self.assertEqual([s.schedule_id for s in due], [self.schedule_id])
+
+        run = await self.store.fire_schedule(
+            self.schedule_id, now=time.time(), make_run=self._make_run
+        )
+        assert run is not None
+        self.assertTrue(run.run_id.endswith("-1"))
+        # Fired: no longer due, and firing again is a no-op.
+        self.assertIsNone(
+            await self.store.fire_schedule(self.schedule_id, now=time.time(), make_run=self._make_run)
+        )
+        stored = await self.store.get_schedule(self.schedule_id)
+        assert stored is not None
+        self.assertEqual((stored.fires, stored.last_run_id, stored.next_fire_at), (1, run.run_id, None))
+        self.assertEqual(await self.store.list_unsettled_schedules(self.prefix), [])
+
+        await self.store.finish_run(
+            run.run_id, status=RUN_COMPLETED, result={"notify": True}, finished_at=time.time()
+        )
+        unsettled = await self.store.list_unsettled_schedules(self.prefix)
+        self.assertEqual([s.schedule_id for s in unsettled], [self.schedule_id])
+
+        values = {
+            "settled_run_id": run.run_id,
+            "failures": 0,
+            "last_output": {"notify": True},
+            "status": "active",
+            "next_fire_at": time.time() - 1,
+        }
+        settled = await self.store.update_schedule(
+            self.schedule_id, statuses={"active"}, values=values, unsettled_run_id=run.run_id
+        )
+        assert settled is not None
+        self.assertEqual(settled.last_output, {"notify": True})
+        # Settling is once per run.
+        self.assertIsNone(
+            await self.store.update_schedule(
+                self.schedule_id, statuses={"active"}, values=values, unsettled_run_id=run.run_id
+            )
+        )
+
+        second = await self.store.fire_schedule(
+            self.schedule_id, now=time.time(), make_run=self._make_run
+        )
+        assert second is not None
+        self.assertTrue(second.run_id.endswith("-2"))
+        self.assertEqual(second.carry, {"notify": True})
+        runs = await self.store.list_runs(None, schedule_id=self.schedule_id)
+        self.assertEqual([r.run_id for r in runs], [second.run_id, run.run_id])
+        self.assertEqual(runs[0].carry, {"notify": True})
+
+    async def test_a_dedup_key_admits_one_open_schedule(self) -> None:
+        from mash.workflows.runs import make_schedule_id
+        from mash.workflows.store import ScheduleDeduplicatedError
+
+        await self.store.create_schedule(self._schedule())
+        other = make_schedule_id(self.runner_id, "brief")
+        with self.assertRaises(ScheduleDeduplicatedError) as caught:
+            await self.store.create_schedule(self._schedule(schedule_id=other))
+        self.assertEqual(caught.exception.schedule_id, self.schedule_id)
+
+        await self.store.update_schedule(
+            self.schedule_id, statuses={"active", "paused"}, values={"status": "ended"}
+        )
+        await self.store.create_schedule(self._schedule(schedule_id=other))
+
+    async def test_a_paused_schedule_is_not_due(self) -> None:
+        await self.store.create_schedule(self._schedule(status="paused"))
+
+        self.assertEqual(await self.store.list_due_schedules(self.prefix, time.time()), [])
+        self.assertIsNone(
+            await self.store.fire_schedule(self.schedule_id, now=time.time(), make_run=self._make_run)
+        )
+        listed = await self.store.list_schedules(status="paused", workflow_id="brief")
+        self.assertIn(self.schedule_id, [s.schedule_id for s in listed])

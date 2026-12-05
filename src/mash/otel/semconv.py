@@ -60,7 +60,7 @@ MASH_WORKFLOW_STATUS = "mash.workflow.status"
 MASH_WORKFLOW_STEP_ID = "mash.workflow.step_id"
 MASH_WORKFLOW_STEP_KIND = "mash.workflow.step.kind"
 MASH_WORKFLOW_STEP_ATTEMPT = "mash.workflow.step.attempt"
-MASH_WORKFLOW_STEP_TICK = "mash.workflow.step.tick"
+MASH_WORKFLOW_SCHEDULE_ID = "mash.workflow_schedule_id"
 
 
 def usage_attributes(token_usage: Mapping[str, Any] | None) -> dict[str, int]:
