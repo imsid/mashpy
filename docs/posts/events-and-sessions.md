@@ -96,9 +96,10 @@ Events in a session run one at a time, in arrival order. The `events` table
 enforces it with a partial unique index:
 
 ```sql
--- src/mash/storage/migrations/023_sessions_and_events.sql
-CREATE UNIQUE INDEX IF NOT EXISTS events_one_active
-    ON events (session_id) WHERE status = 'started';
+-- src/mash/storage/migrations/001_baseline.sql
+CREATE UNIQUE INDEX events_one_active
+    ON events (session_id)
+    WHERE status = 'started';
 ```
 
 Bob's reply arrives while Alice's event runs, so it waits `queued` with

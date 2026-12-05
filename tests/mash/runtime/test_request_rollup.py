@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import unittest
 import uuid
-from pathlib import Path
 from typing import Any
 
 from conftest import seed_lifecycle
@@ -22,10 +21,6 @@ except ImportError:  # pragma: no cover
 ACCEPTED = RuntimeEventType.INVOKE_AGENT_START.value
 END = RuntimeEventType.INVOKE_AGENT_END.value
 CHAT_END = RuntimeEventType.CHAT_END.value
-MIGRATION = (
-    Path(__file__).resolve().parents[3]
-    / "src/mash/storage/migrations/016_request_rollup.sql"
-)
 
 
 def _database_url() -> str:
@@ -274,29 +269,3 @@ class RequestRollupTests(unittest.IsolatedAsyncioTestCase):
                 (self._agent("code"), ["m-code"], 0, 1, 5, 1),
             ],
         )
-
-    async def test_migration_backfills_the_rollup_from_the_log(self) -> None:
-        await self._request("legacy", at=100.0, tokens=(7, 3), host_id="assistant")
-        request_id = f"{self.tag}-legacy"
-        with psycopg.connect(self.url, autocommit=True) as conn:
-            conn.execute(
-                "UPDATE runtime_request SET trace_id = NULL, host_id = NULL, "
-                "last_event_at = NULL, input_tokens = 0, output_tokens = 0 "
-                "WHERE request_id = %s",
-                (request_id,),
-            )
-        sql = MIGRATION.read_text()
-        start = sql.index("UPDATE runtime_request AS r")
-        end = sql.index("WHERE rollup.request_id = r.request_id;")
-        backfill = (
-            sql[start:end]
-            + "WHERE rollup.request_id = r.request_id AND r.request_id = %s"
-        )
-        with psycopg.connect(self.url, autocommit=True) as conn:
-            conn.execute(backfill, (request_id,))
-
-        row = self._row("legacy")
-        self.assertEqual(row["trace_id"], f"trace-{request_id}")
-        self.assertEqual(row["host_id"], "assistant")
-        self.assertEqual((row["input_tokens"], row["output_tokens"]), (7, 3))
-        self.assertEqual(row["last_event_at"], 102.0)

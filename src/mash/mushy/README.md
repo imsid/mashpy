@@ -50,8 +50,8 @@ same-origin cookie. Each trace's **View logs** link opens the exact trace drawer
 The former generation POST, public `/mushy/{id}` viewer and GIF routes, share /
 download controls, GIF renderer, interpreter, and artifact store are removed.
 The prototype tables and generated GIF data were removed directly from Pilot,
-the only database that used them. Migration `003_admin_thoughts.sql` adds only
-the query index on `runtime_event_log`; no new thought storage is introduced.
+the only database that used them. The schema has only
+the `idx_runtime_thought_traces` query index on `runtime_event_log`; no new thought storage is introduced.
 
 The expression catalog and bundled GIFs remain under `mash/mushy/`. Each has a
 static PNG counterpart for reduced motion. There is no runtime Pillow dependency.

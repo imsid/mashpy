@@ -543,18 +543,16 @@ Mash uses an ordered-file migration runner rather than a third-party tool. All M
 3. Reads all `.sql` files from `src/mash/storage/migrations/` in filename order.
 4. Applies any file not yet recorded in `_mash_migrations` and records the filename and timestamp so it is not applied again. The whole run is one transaction.
 
-The baseline (`001_baseline.sql`) is idempotent: all `CREATE TABLE` and `CREATE INDEX` statements use `IF NOT EXISTS`, so applying it against an existing database is a no-op.
+The baseline (`001_baseline.sql`) holds the whole schema.
 
 **Adding a migration:** Create a new file named `NNN_description.sql` (e.g. `002_add_model_column.sql`) in `src/mash/storage/migrations/`. The next startup applies it automatically. Write it to be rollback-safe.
-
-**Upgrading from an earlier deployment:** Releases up to 0.15 tracked runtime and memory migrations separately, in `_mash_migrations` and `_mash_memory_migrations`. The combined baseline applies cleanly on top of a database created by those runners: every statement is guarded, so existing tables and data are untouched, and the old `_mash_memory_migrations` table is simply left behind. `MASH_DATABASE_URL` is required; the agent raises `RuntimeError` at startup if it is unset.
 
 ## Environment variables
 
 | Variable | Set on | Default | Purpose |
 |----------|--------|---------|---------|
 | `MASH_HOST_APP` | host | none | `module:attribute` for `build_host()`; agent processes import the same one |
-| `MASH_DATABASE_URL` | host | none | PostgreSQL connection string; agent processes inherit it. Each deployment needs a database of its own |
+| `MASH_DATABASE_URL` | host | none | PostgreSQL connection string; agent processes inherit it. Each deployment needs a database of its own. Startup raises `RuntimeError` if it is unset |
 | `MASH_DB_POOL_MAX_SIZE` | host | `10` | Most Postgres connections each process holds: the host and every agent process |
 | `MASH_AGENT_MAX_RUNNING` | host | `32` | Most requests each agent process works on at once; agent processes inherit it |
 | `MASH_RETENTION_DAYS` | host | none | Delete finished requests, their events and finished workflow runs older than this many days; unset keeps everything |

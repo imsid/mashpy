@@ -6,7 +6,6 @@ import math
 import os
 import unittest
 import uuid
-from pathlib import Path
 from typing import Any
 
 from mash.logging import CommandEvent
@@ -453,35 +452,6 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
 
         page = await self.store.list_sessions(agent_id=self.agent_id, limit=2)
         self.assertEqual([s["session_id"] for s in page], ["s-3", "s-1"])
-
-    async def test_migration_backfills_session_rows_from_turns(self) -> None:
-        await self._save_turn(
-            session_id="old", user_message="u", agent_response="a", context_tokens=4
-        )
-        await self._save_turn(
-            session_id="old", user_message="u", agent_response="a", context_tokens=6
-        )
-        migration = (
-            Path(__file__).resolve().parents[3]
-            / "src/mash/storage/migrations/018_memory_session.sql"
-        ).read_text()
-        start = migration.index("INSERT INTO memory_session")
-        # 018 predates the agent_id rename (019) and the context_tokens rename (025).
-        backfill = (
-            migration[start: migration.index(";", start)]
-            .replace("app_id", "agent_id")
-            .replace("session_total_tokens", "context_tokens")
-            .replace("GROUP BY", "WHERE agent_id = %s GROUP BY")
-        )
-        with psycopg.connect(self.database_url, autocommit=True) as conn:
-            conn.execute("DELETE FROM memory_session WHERE agent_id = %s", (self.agent_id,))
-            conn.execute(backfill, (self.agent_id,))
-
-        [row] = await self.store.list_sessions(agent_id=self.agent_id, limit=10)
-        self.assertEqual(
-            (row["session_id"], row["turn_count"], row["context_tokens"]),
-            ("old", 2, 6),
-        )
 
     async def test_recent_and_latest_trace_lookup_are_newest_first(self) -> None:
         await self._save_turn(
