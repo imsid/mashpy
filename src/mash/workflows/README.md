@@ -232,8 +232,15 @@ A schedule is `active`, `paused` or `ended`, with an `end_reason` of `done`,
   `until` ends.
 - `cancel_schedule(id)` ends it and stops its run in flight at the next step
   boundary.
-- Pausing or resuming an ended schedule raises `WorkflowScheduleEndedError`
-  (`409`). A `dedup_key` admits one open (active or paused) schedule per
+- `edit_schedule(id, cron=..., until=..., workflow_input=..., max_attempts=...)`
+  changes only the fields it names; `until=None` removes the end. The result
+  must stay within the cron bounds and the input must pass the workflow's
+  input contract. A new input replaces the old one whole and drops the saved
+  output, so the next run starts from the new input. An active schedule
+  waiting for its next run is due at the new cron's next time; a paused one
+  stays paused, and a run in flight keeps what it started with.
+- Pausing, resuming or editing an ended schedule raises
+  `WorkflowScheduleEndedError` (`409`). A `dedup_key` admits one open (active or paused) schedule per
   workflow and key (`DuplicateWorkflowScheduleError`, `409`).
 
 A scheduler loop on the host fires each active schedule whose next run is
@@ -338,8 +345,8 @@ each agent step's request nested under its step. See
 - `resume_run(workflow_id, run_id)`: continue a failed or cancelled one-off
   run from its completed steps.
 - `create_schedule(workflow, cron=..., ...)`, `list_schedules(...)`,
-  `get_schedule(id)` (with its newest runs), `pause_schedule(id)`,
-  `resume_schedule(id)`, `cancel_schedule(id)`.
+  `get_schedule(id)` (with its newest runs), `edit_schedule(id, ...)`,
+  `pause_schedule(id)`, `resume_schedule(id)`, `cancel_schedule(id)`.
 - `list_run_step_events(...)`: the step audit trail.
 - `stream_run_events(...)`: SSE from the store, so code steps are visible. The store wakes a run's streams when it records a step event or finishes the run; a quiet stream sends a keep-alive every 15 s.
 
@@ -350,6 +357,7 @@ HTTP (via `mash.api`):
 - `POST /api/v1/workflow/{workflow_id}/run` (`input`, `max_attempts`, `app_id`, `policy_id`, `dedup_key`, `origin_session_id`)
 - `POST /api/v1/workflow/{workflow_id}/schedules` (`cron`, `until`, `run_now`, `input`, `max_attempts`, `app_id`, `policy_id`, `dedup_key`, `origin_session_id`)
 - `GET  /api/v1/workflow-schedules`, `GET /api/v1/workflow-schedules/{schedule_id}`
+- `PATCH /api/v1/workflow-schedules/{schedule_id}` (`cron`, `until`, `input`, `max_attempts`)
 - `POST /api/v1/workflow-schedules/{schedule_id}/pause`, `.../resume`, `.../cancel`
 - `GET  /api/v1/workflow/{workflow_id}/runs`, `GET /api/v1/workflow-runs`
 - `GET  /api/v1/workflow/{workflow_id}/runs/{run_id}`
@@ -386,6 +394,7 @@ threaded input.
 - `/workflow schedules`: every schedule on the host
 - `/workflow runs`: this conversation's schedules and runs, and their reports
 - `/workflow status <schedule_id>` or `/workflow status <workflow_id> <run_id>`
+- `/workflow edit <schedule_id> [--cron MIN HOUR DAY MONTH WEEKDAY] [--for 2h | --no-end] [--attempts N] [--input JSON_OBJECT]`
 - `/workflow pause <schedule_id>`
 - `/workflow resume <schedule_id>` or `/workflow resume <workflow_id> <run_id>`
 - `/workflow cancel <schedule_id>` or `/workflow cancel <workflow_id> <run_id>`

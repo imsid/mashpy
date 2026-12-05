@@ -652,7 +652,7 @@
       },
       {
         "name": "workflow",
-        "help": "Run and schedule workflows; inspect, pause, resume and cancel them",
+        "help": "Run and schedule workflows; inspect, edit, pause, resume and cancel them",
         "args": [
           {
             "flags": [
@@ -844,6 +844,79 @@
                 ],
                 "name": "input",
                 "help": "The workflow's input: a JSON object, or @file to read one",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--attempts"
+                ],
+                "name": "attempts",
+                "help": "Tries each step gets (1-5, default 1)",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              }
+            ],
+            "subcommands": []
+          },
+          {
+            "name": "edit",
+            "help": "Change a schedule's cron, end, input or attempts; the rest stay",
+            "args": [
+              {
+                "flags": [
+                  "id"
+                ],
+                "name": "id",
+                "help": "",
+                "positional": true,
+                "required": true,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--cron"
+                ],
+                "name": "cron",
+                "help": "Five fields in UTC: minute hour day month weekday, such as \"0 7 * * 1-5\"",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--for"
+                ],
+                "name": "lifetime",
+                "help": "End the schedule this long from now: 2h, 7d",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--no-end"
+                ],
+                "name": "no_end",
+                "help": "Remove the end: run until cancelled",
+                "positional": false,
+                "required": false,
+                "default": false,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--input"
+                ],
+                "name": "input",
+                "help": "The new input, which replaces the old one whole: a JSON object, or @file",
                 "positional": false,
                 "required": false,
                 "default": null,
@@ -1686,7 +1759,7 @@
       },
       {
         "name": "workflow",
-        "help": "List, run, inspect and resume workflows",
+        "help": "Run and schedule workflows; inspect, edit, pause, resume and cancel them",
         "aliases": []
       }
     ]

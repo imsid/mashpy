@@ -23,6 +23,7 @@ from mash.workflows.runs import run_session_id
 from .common import (
     APIError,
     RunWorkflowRequest,
+    EditScheduleRequest,
     ScheduleWorkflowRequest,
     build_runtime_event_sse_payload,
     get_workflow_service,
@@ -77,6 +78,25 @@ def schedule_payload(schedule: Any) -> dict[str, Any]:
     if schedule.definition is not None:
         payload["definition"] = schedule.definition
     return payload
+
+
+def schedule_edits(fields: dict[str, Any]) -> dict[str, Any]:
+    """An edit request's fields as ``edit_schedule`` arguments.
+
+    A field the request left out is not in ``fields``; a null cron, input or
+    max_attempts is refused, while a null until removes the end.
+    """
+    edits: dict[str, Any] = {}
+    for name, argument in (
+        ("cron", "cron"), ("until", "until"), ("input", "workflow_input"),
+        ("max_attempts", "max_attempts"),
+    ):
+        if name not in fields:
+            continue
+        if fields[name] is None and name != "until":
+            raise ValueError(f"{name} can't be null")
+        edits[argument] = fields[name]
+    return edits
 
 
 def build_workflow_router() -> APIRouter:
@@ -218,6 +238,22 @@ def build_workflow_router() -> APIRouter:
         """One schedule with its newest runs."""
         workflow_service = get_workflow_service(request)
         schedule = await workflow_service.get_schedule(schedule_id.strip())
+        return success(schedule_payload(schedule))
+
+    @router.patch("/workflow-schedules/{schedule_id}")
+    async def edit_workflow_schedule(
+        request: Request, schedule_id: str, body: EditScheduleRequest
+    ) -> dict[str, Any]:
+        """Change an open schedule's cron, until, input or attempts; others keep theirs."""
+        workflow_service = get_workflow_service(request)
+        try:
+            schedule = await workflow_service.edit_schedule(
+                schedule_id.strip(), **schedule_edits(body.model_dump(exclude_unset=True))
+            )
+        except ValueError as exc:
+            if isinstance(exc, (WorkflowScheduleError, WorkflowInputValidationError)):
+                raise
+            raise APIError(code="INVALID_REQUEST", message=str(exc), status_code=400) from exc
         return success(schedule_payload(schedule))
 
     @router.post("/workflow-schedules/{schedule_id}/pause")

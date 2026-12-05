@@ -383,6 +383,38 @@ class WorkflowScheduleStoreTests(unittest.IsolatedAsyncioTestCase):
         )
         await self.store.create_schedule(self._schedule(schedule_id=other))
 
+    async def test_an_edit_applies_only_while_the_expected_values_hold(self) -> None:
+        await self.store.create_schedule(self._schedule())
+        stored = await self.store.get_schedule(self.schedule_id)
+        assert stored is not None
+        edit = {"cron": "30 8 * * *", "until": None, "workflow_input": {"seen": 4},
+                "max_attempts": 2, "last_output": None}
+
+        stale = await self.store.update_schedule(
+            self.schedule_id, statuses={"active"}, values=edit,
+            expected={"next_fire_at": (stored.next_fire_at or 0) + 60},
+        )
+        self.assertIsNone(stale)
+        edited = await self.store.update_schedule(
+            self.schedule_id, statuses={"active"}, values=edit,
+            expected={"next_fire_at": stored.next_fire_at},
+        )
+        assert edited is not None
+        self.assertEqual(
+            (edited.cron, edited.workflow_input, edited.max_attempts),
+            ("30 8 * * *", {"seen": 4}, 2),
+        )
+        # A null expected value matches a null column.
+        await self.store.update_schedule(
+            self.schedule_id, statuses={"active"}, values={"next_fire_at": None}
+        )
+        self.assertIsNotNone(
+            await self.store.update_schedule(
+                self.schedule_id, statuses={"active"}, values={"max_attempts": 3},
+                expected={"next_fire_at": None},
+            )
+        )
+
     async def test_a_paused_schedule_is_not_due(self) -> None:
         await self.store.create_schedule(self._schedule(status="paused"))
 

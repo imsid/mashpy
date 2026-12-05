@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from mash.policies.models import PolicyNotFoundError
 from mash.workflows import (
     CodeStep,
+    WorkflowInputValidationError,
     DuplicateWorkflowScheduleError,
     StepContext,
     WorkflowDefinitionError,
@@ -540,6 +541,110 @@ class PauseResumeCancelTests(_Base):
         listed = await self.service.list_schedules(origin_session_id="conv-1")
         self.assertEqual([s.schedule_id for s in listed], [mine.schedule_id])
         self.assertEqual(len(await self.service.list_schedules(status="active")), 1)
+
+
+
+class EditScheduleTests(_Base):
+    async def test_a_new_cron_moves_the_next_run_and_the_rest_stay(self) -> None:
+        schedule = await self.service.create_schedule(
+            "brief", cron=HOURLY, workflow_input={"seen": 2}, max_attempts=2, **IDENTITY
+        )
+
+        before = time.time()
+        edited = await self.service.edit_schedule(schedule.schedule_id, cron="30 7 * * *")
+
+        self.assertEqual(edited.cron, "30 7 * * *")
+        self.assertEqual(edited.next_fire_at, next_fire_at("30 7 * * *", before))
+        self.assertEqual((edited.workflow_input, edited.max_attempts), ({"seen": 2}, 2))
+        self.assertIsNone(edited.until)
+
+    async def test_an_end_can_be_set_and_removed(self) -> None:
+        schedule = await self.service.create_schedule("brief", cron=HOURLY, **IDENTITY)
+        until = time.time() + 7 * 86400
+
+        ended = await self.service.edit_schedule(schedule.schedule_id, until=until)
+        self.assertEqual(ended.until, until)
+        self.assertEqual(ended.next_fire_at, schedule.next_fire_at)
+        endless = await self.service.edit_schedule(schedule.schedule_id, until=None)
+        self.assertIsNone(endless.until)
+
+    async def test_an_edit_stays_within_the_cron_bounds(self) -> None:
+        schedule = await self.service.create_schedule("brief", cron=HOURLY, **IDENTITY)
+
+        with self.assertRaises(WorkflowScheduleError):
+            await self.service.edit_schedule(schedule.schedule_id, cron=WATCH)
+        with self.assertRaises(WorkflowScheduleError):
+            await self.service.edit_schedule(schedule.schedule_id, cron="* * * * *")
+        with self.assertRaises(WorkflowScheduleError):
+            await self.service.edit_schedule(schedule.schedule_id, until=time.time() - 1)
+        with self.assertRaises(ValueError):
+            await self.service.edit_schedule(schedule.schedule_id)
+        with self.assertRaises(ValueError):
+            await self.service.edit_schedule(schedule.schedule_id, max_attempts=9)
+        # A watch with an end within a day passes.
+        watch = await self.service.edit_schedule(
+            schedule.schedule_id, cron=WATCH, until=time.time() + 3600
+        )
+        self.assertEqual(watch.cron, WATCH)
+        stored = await self.host.store.get_schedule(schedule.schedule_id)
+        self.assertEqual(stored.cron, WATCH)
+
+    async def test_a_new_input_is_checked_and_the_next_run_starts_from_it(self) -> None:
+        schedule_id = (
+            await self.service.create_schedule(
+                "watch", cron=WATCH, until=time.time() + 3600, run_now=True,
+                workflow_input={"stop_at": 9}, **IDENTITY,
+            )
+        ).schedule_id
+        await self._settled()
+        self.assertEqual(
+            (await self.host.store.get_schedule(schedule_id)).last_output["seen"], 1
+        )
+
+        with self.assertRaises(WorkflowInputValidationError):
+            await self.service.edit_schedule(schedule_id, workflow_input={"seen": "many"})
+        edited = await self.service.edit_schedule(
+            schedule_id, workflow_input={"seen": 5, "stop_at": 9}
+        )
+        self.assertEqual(edited.workflow_input, {"seen": 5, "stop_at": 9})
+        self.assertIsNone(edited.last_output)
+        await self._due_now(schedule_id)
+
+        latest = (await self.service.get_schedule(schedule_id)).runs[0]
+        self.assertEqual(latest.result["seen"], 6)
+
+    async def test_a_paused_schedule_stays_paused(self) -> None:
+        schedule = await self.service.create_schedule("brief", cron=HOURLY, **IDENTITY)
+        await self.service.pause_schedule(schedule.schedule_id)
+
+        edited = await self.service.edit_schedule(schedule.schedule_id, cron="0 9 * * *")
+
+        self.assertEqual((edited.status, edited.next_fire_at), ("paused", None))
+        before = time.time()
+        resumed = await self.service.resume_schedule(schedule.schedule_id)
+        self.assertEqual(resumed.next_fire_at, next_fire_at("0 9 * * *", before))
+
+    async def test_a_run_in_flight_books_its_next_run_from_the_new_cron(self) -> None:
+        schedule = await self.service.create_schedule("brief", cron=HOURLY, **IDENTITY)
+        self.host.store._schedules[schedule.schedule_id].next_fire_at = time.time() - 1
+        await self.runner.start_due()
+        # The run is in flight: the schedule waits for it, with no next run.
+        self.assertIsNone((await self.host.store.get_schedule(schedule.schedule_id)).next_fire_at)
+
+        edited = await self.service.edit_schedule(schedule.schedule_id, cron="0 9 * * *")
+        self.assertEqual(edited.cron, "0 9 * * *")
+        before = time.time()
+        await self._settled()
+
+        stored = await self.host.store.get_schedule(schedule.schedule_id)
+        self.assertEqual(stored.next_fire_at, next_fire_at("0 9 * * *", before))
+
+    async def test_an_ended_schedule_is_not_edited(self) -> None:
+        schedule = await self.service.create_schedule("brief", cron=HOURLY, **IDENTITY)
+        await self.service.cancel_schedule(schedule.schedule_id)
+
+        with self.assertRaises(WorkflowScheduleEndedError):
+            await self.service.edit_schedule(schedule.schedule_id, cron="0 9 * * *")
 
 
 if __name__ == "__main__":  # pragma: no cover

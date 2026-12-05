@@ -450,10 +450,10 @@ class ScheduleDeduplicatedError(RuntimeError):
 _SCHEDULE_UPDATABLE = frozenset(
     {
         "status", "end_reason", "next_fire_at", "failures", "last_output",
-        "settled_run_id", "ended_at",
+        "settled_run_id", "ended_at", "cron", "until", "workflow_input", "max_attempts",
     }
 )
-_SCHEDULE_JSON = frozenset({"last_output"})
+_SCHEDULE_JSON = frozenset({"last_output", "workflow_input"})
 
 
 # --- Store wrapper -----------------------------------------------------------
@@ -995,12 +995,14 @@ class WorkflowStore:
         statuses: frozenset[str] | set[str],
         values: dict[str, Any],
         unsettled_run_id: str | None = None,
+        expected: dict[str, Any] | None = None,
     ) -> WorkflowScheduleRecord | None:
         """Set ``values`` on the schedule if its status is in ``statuses``.
 
         With ``unsettled_run_id``, only while that run is the schedule's last
-        run and not yet settled. Returns the updated schedule, or None when
-        the condition didn't hold.
+        run and not yet settled. With ``expected``, only while each of those
+        columns still holds its value. Returns the updated schedule, or None
+        when a condition didn't hold.
         """
         unknown = set(values) - _SCHEDULE_UPDATABLE
         if unknown:
@@ -1017,6 +1019,11 @@ class WorkflowStore:
             clauses.append("last_run_id = %s")
             clauses.append("settled_run_id IS DISTINCT FROM %s")
             params.extend([unsettled_run_id, unsettled_run_id])
+        for column, value in (expected or {}).items():
+            if column not in _SCHEDULE_UPDATABLE:
+                raise ValueError(f"schedule field can't be matched: {column}")
+            clauses.append(f"{column} IS NOT DISTINCT FROM %s")
+            params.append(_json(value) if column in _SCHEDULE_JSON else value)
         async with self._pool.connection() as conn:
             async with conn.transaction():
                 async with conn.cursor() as cursor:

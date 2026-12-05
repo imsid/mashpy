@@ -120,6 +120,7 @@ ARGUMENT_MENUS: dict[str, tuple[MenuEntry, ...]] = {
         ("run", "Start a run: run <workflow_id> [--input JSON]"),
         ("schedule", "Schedule runs: schedule <workflow_id> --cron 0 7 * * * [--for 2h] [--now]"),
         ("schedules", "Every workflow schedule"),
+        ("edit", "Change a schedule: edit <schedule_id> [--cron ...] [--for 2h | --no-end] [--input JSON]"),
         ("runs", "This conversation's schedules and runs, and their reports"),
         ("status", "Status: status <schedule_id> | status <workflow_id> <run_id>"),
         ("pause", "Pause a schedule: pause <schedule_id>"),

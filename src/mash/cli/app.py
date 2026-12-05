@@ -221,11 +221,19 @@ def _run_workflow_command(
             words.append("--now")
         if args.dedup_key:
             words.extend(["--key", args.dedup_key])
+    elif args.workflow_command == "edit":
+        words.append(args.id)
+        if args.cron is not None:
+            words.extend(["--cron", args.cron])
+        if args.lifetime is not None:
+            words.extend(["--for", args.lifetime])
+        if args.no_end:
+            words.append("--no-end")
     elif args.workflow_command in ("status", "resume", "cancel", "pause"):
         words.append(args.id)
         if getattr(args, "run_id", None):
             words.append(args.run_id)
-    if args.workflow_command in ("run", "schedule"):
+    if args.workflow_command in ("run", "schedule", "edit"):
         if args.attempts is not None:
             words.extend(["--attempts", str(args.attempts)])
         if args.input is not None:
@@ -488,7 +496,7 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     workflow = subparsers.add_parser(
         "workflow",
         parents=[common],
-        help="Run and schedule workflows; inspect, pause, resume and cancel them",
+        help="Run and schedule workflows; inspect, edit, pause, resume and cancel them",
     )
     workflow_subparsers = workflow.add_subparsers(dest="workflow_command", required=True)
     workflow_subparsers.add_parser("list", help="List the workflows you can run")
@@ -525,7 +533,26 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     workflow_schedule.add_argument(
         "--input", default=None, help="The workflow's input: a JSON object, or @file to read one"
     )
-    for sub in (workflow_run, workflow_schedule):
+    workflow_edit = workflow_subparsers.add_parser(
+        "edit", help="Change a schedule's cron, end, input or attempts; the rest stay"
+    )
+    workflow_edit.add_argument("id", metavar="schedule_id")
+    workflow_edit.add_argument(
+        "--cron", default=None,
+        help='Five fields in UTC: minute hour day month weekday, such as "0 7 * * 1-5"',
+    )
+    edit_end = workflow_edit.add_mutually_exclusive_group()
+    edit_end.add_argument(
+        "--for", dest="lifetime", default=None, help="End the schedule this long from now: 2h, 7d"
+    )
+    edit_end.add_argument(
+        "--no-end", action="store_true", help="Remove the end: run until cancelled"
+    )
+    workflow_edit.add_argument(
+        "--input", default=None,
+        help="The new input, which replaces the old one whole: a JSON object, or @file",
+    )
+    for sub in (workflow_run, workflow_schedule, workflow_edit):
         sub.add_argument(
             "--attempts", type=int, default=None, help="Tries each step gets (1-5, default 1)"
         )

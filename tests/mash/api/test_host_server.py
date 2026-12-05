@@ -1371,6 +1371,41 @@ def test_workflow_schedule_routes_create_list_pause_resume_and_cancel() -> None:
             assert client.get("/api/v1/workflow-schedules/ms:nope").status_code == 404
 
 
+def test_workflow_schedule_edit_changes_only_the_fields_it_names() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        with _build_test_client(Path(tmp), workflow_enabled=True, digest=True) as client:
+            schedule = client.post(
+                "/api/v1/workflow/digest/schedules",
+                json={"cron": "0 7 * * 1-5", "input": {"topic": "tech"}},
+            ).json()["data"]
+            path = f"/api/v1/workflow-schedules/{schedule['schedule_id']}"
+
+            edited = client.patch(path, json={"cron": "30 8 * * *", "until": time.time() + 86400})
+            assert edited.status_code == 200, edited.text
+            data = edited.json()["data"]
+            assert data["cron"] == "30 8 * * *" and data["until"] is not None
+            assert data["workflow_input"] == {"topic": "tech"}
+
+            data = client.patch(path, json={"until": None, "input": {"topic": "art"}}).json()["data"]
+            assert (data["cron"], data["until"], data["workflow_input"]) == (
+                "30 8 * * *", None, {"topic": "art"}
+            )
+
+            too_often = client.patch(path, json={"cron": "*/10 * * * *"})
+            assert too_often.status_code == 400
+            assert too_often.json()["error"]["code"] == "WORKFLOW_SCHEDULE_INVALID"
+            bad_input = client.patch(path, json={"input": {"topic": 3}})
+            assert bad_input.status_code == 422
+            assert client.patch(path, json={}).status_code == 400
+            assert client.patch(path, json={"cron": None}).status_code == 400
+            assert client.patch(path, json={"every": 600}).status_code == 422
+
+            client.post(f"{path}/cancel")
+            ended = client.patch(path, json={"cron": "0 9 * * *"})
+            assert ended.status_code == 409
+            assert client.patch("/api/v1/workflow-schedules/ms:nope", json={"cron": "0 9 * * *"}).status_code == 404
+
+
 def test_workflow_schedule_routes_refuse_bad_crons_and_unschedulable_workflows() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         with _build_test_client(Path(tmp), workflow_enabled=True, digest=True) as client:

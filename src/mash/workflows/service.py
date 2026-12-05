@@ -49,6 +49,9 @@ from .store import (
 # The most attempts a run may give each step.
 MAX_STEP_ATTEMPTS = 5
 
+# An edit leaves a field it doesn't name as it is; None is a value (no end).
+UNSET: Any = object()
+
 if TYPE_CHECKING:
     from mash.runtime.host.host import Host
 
@@ -601,6 +604,101 @@ class WorkflowService:
             )
             self._runner.wake()
         return await self.get_schedule(record.schedule_id)
+
+    async def edit_schedule(
+        self,
+        schedule_id: str,
+        *,
+        cron: str = UNSET,
+        until: float | None = UNSET,
+        workflow_input: dict[str, Any] = UNSET,
+        max_attempts: int = UNSET,
+    ) -> WorkflowSchedule:
+        """Change an open schedule's cron, until, input or attempts.
+
+        Fields left out keep their values; ``until=None`` removes the end. The
+        result must stay within the cron bounds, and an input must pass the
+        workflow's input contract. A new input replaces the old one whole and
+        drops the output the next run would have started from, so that run
+        starts from the new input. A run in flight keeps what it started with.
+        An active schedule waiting for its next run is due at the new cron's
+        next time; a paused one stays paused.
+        """
+        if all(v is UNSET for v in (cron, until, workflow_input, max_attempts)):
+            raise ValueError("an edit needs cron, until, input or max_attempts")
+        store = self._workflow_store()
+        for _ in range(3):
+            record = await self._require_schedule(schedule_id)
+            if record.status == SCHEDULE_ENDED:
+                raise WorkflowScheduleEndedError(record.schedule_id)
+            now = time.time()
+            timing = validate_schedule(
+                record.cron if cron is UNSET else cron,
+                record.until if until is UNSET else until,
+                now=now,
+            )
+            values: dict[str, Any] = {}
+            if timing["cron"] != record.cron:
+                values["cron"] = timing["cron"]
+            if until is not UNSET and timing["until"] != record.until:
+                values["until"] = timing["until"]
+            if workflow_input is not UNSET:
+                normalized = _normalize_workflow_input(workflow_input)
+                self._check_schedule_input(record, normalized)
+                values["workflow_input"] = normalized
+                values["last_output"] = None
+            if max_attempts is not UNSET:
+                if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
+                    raise ValueError("max_attempts must be an integer")
+                if not 1 <= max_attempts <= MAX_STEP_ATTEMPTS:
+                    raise ValueError(f"max_attempts must be between 1 and {MAX_STEP_ATTEMPTS}")
+                values["max_attempts"] = max_attempts
+            # Waiting for its next run (not paused, no run in flight): due at
+            # the new cron's next time.
+            due = record.next_fire_at
+            if record.status == SCHEDULE_ACTIVE and due is not None and "cron" in values:
+                due = next_fire_at(timing["cron"], now)
+                values["next_fire_at"] = due
+            if due is not None and timing["until"] is not None and due > timing["until"]:
+                raise WorkflowScheduleError("the schedule's next run would fall after until")
+            if not values:
+                return await self.get_schedule(record.schedule_id)
+            # Only while nothing moved since the read: a run that fired or a
+            # pause meanwhile reads it again.
+            updated = await store.update_schedule(
+                record.schedule_id,
+                statuses={record.status},
+                values=values,
+                expected={"next_fire_at": record.next_fire_at},
+            )
+            if updated is not None:
+                if "next_fire_at" in values:
+                    self._runner.wake()
+                return await self.get_schedule(record.schedule_id)
+        raise WorkflowScheduleError("the schedule kept changing; try the edit again")
+
+    def _check_schedule_input(
+        self, record: WorkflowScheduleRecord, workflow_input: dict[str, Any]
+    ) -> None:
+        """The input against the registered workflow's model, else the stored schema."""
+        try:
+            input_model = self._workflow_registry.get(record.workflow_id).input_model
+        except KeyError:
+            input_model = None
+        if input_model is not None:
+            try:
+                input_model.model_validate(workflow_input)
+            except ValidationError as exc:
+                raise WorkflowInputValidationError(
+                    record.workflow_id,
+                    exc.errors(include_url=False, include_context=False),
+                ) from exc
+            return
+        input_schema = (record.definition or {}).get("input_schema")
+        if input_schema is not None:
+            errors = schema_errors(workflow_input, input_schema)
+            if errors:
+                raise WorkflowInputValidationError(record.workflow_id, errors)
 
     async def cancel_schedule(self, schedule_id: str) -> WorkflowSchedule:
         """End the schedule for good and stop its run in flight at the next

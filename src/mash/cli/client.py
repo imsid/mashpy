@@ -887,6 +887,17 @@ class MashHostClient:
         data = response.json()["data"]
         return data if isinstance(data, dict) else {}
 
+    def edit_workflow_schedule(self, schedule_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        """Change a schedule's ``cron``, ``until`` (None removes the end), ``input``
+        or ``max_attempts``; fields not in ``changes`` keep their values."""
+        response = self._request(
+            "PATCH",
+            f"/api/v1/workflow-schedules/{quote(schedule_id, safe='')}",
+            json_body=changes,
+        )
+        data = response.json()["data"]
+        return data if isinstance(data, dict) else {}
+
     def list_session_runs(self, session_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
         """The runs ``session_id`` started, every workflow's, newest first."""
         response = self._request(

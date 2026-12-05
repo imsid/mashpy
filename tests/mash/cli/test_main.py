@@ -499,6 +499,10 @@ class _WorkflowClient:
         self.schedules.append({"schedule_id": schedule_id, "action": action})
         return {"schedule_id": schedule_id, "status": "paused"}
 
+    def edit_workflow_schedule(self, schedule_id, changes):
+        self.schedules.append({"schedule_id": schedule_id, "changes": changes})
+        return {"schedule_id": schedule_id, "status": "active", **changes}
+
     def stream_workflow_run(self, workflow_id, run_id):
         yield from self.events
 
@@ -586,6 +590,17 @@ def test_workflow_pause_takes_a_schedule_id(capsys) -> None:
     assert _workflow(["pause", "ms:1"], client) == 0
     assert client.schedules == [{"schedule_id": "ms:1", "action": "pause"}]
     assert "Schedule ms:1: paused" in capsys.readouterr().out
+
+
+def test_workflow_edit_runs_the_edit_command(capsys) -> None:
+    client = _WorkflowClient(events=[])
+    assert _workflow(
+        ["edit", "ms:1", "--cron", "0 9 * * *", "--no-end", "--attempts", "2"], client
+    ) == 0
+    assert client.schedules == [
+        {"schedule_id": "ms:1", "changes": {"cron": "0 9 * * *", "until": None, "max_attempts": 2}}
+    ]
+    assert "ms:1" in capsys.readouterr().out
 
 
 def test_workflow_cancel_runs_the_cancel_command(capsys) -> None:

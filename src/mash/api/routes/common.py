@@ -92,6 +92,20 @@ class ScheduleWorkflowRequest(BaseModel):
     policy_id: Optional[str] = None
 
 
+class EditScheduleRequest(BaseModel):
+    """The fields an edit changes; a field left out keeps its value."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # A 5-field cron expression, in UTC.
+    cron: Optional[str] = None
+    # Epoch seconds after which the schedule fires no more; null removes the end.
+    until: Optional[float] = None
+    # Replaces the input whole; the next run starts from it.
+    input: Optional[dict[str, Any]] = None
+    max_attempts: Optional[int] = None
+
+
 class CommandEventIngest(BaseModel):
     """One CLI command lifecycle event shipped from the REPL."""
 

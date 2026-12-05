@@ -160,6 +160,15 @@ class _FakeClient:
     def get_workflow_schedule(self, schedule_id: str):
         return next(s for s in self.schedules if s["schedule_id"] == schedule_id)
 
+    def edit_workflow_schedule(self, schedule_id: str, changes: dict[str, Any]):
+        self.schedule_changes.append((schedule_id, changes))
+        return {
+            "schedule_id": schedule_id, "workflow_id": "changelog", "status": "active",
+            "cron": changes.get("cron", "0 7 * * *"), "until": changes.get("until"),
+            "next_fire_at": 9000.0, "fires": 2, "max_attempts": 1,
+            "workflow_input": changes.get("input", {"topic": "x"}),
+        }
+
     def change_workflow_schedule(self, schedule_id: str, action: str):
         self.schedule_changes.append((schedule_id, action))
         status = {"pause": "paused", "resume": "active", "cancel": "ended"}[action]
@@ -531,6 +540,38 @@ class DefaultCommandTests(unittest.TestCase):
         self.assertEqual(lines[2], "Schedule ms:1: ended (cancelled)")
         self.assertEqual(_fake(shell).workflow_cancels, [])
 
+    def test_workflow_edit_sends_only_the_fields_it_names(self) -> None:
+        shell = self._build_shell()
+        with patch("mash.cli.slash.deployment.time.time", return_value=1000.0), \
+                patch.object(shell.context.renderer, "table") as table:
+            _run(shell, "/workflow edit ms:1 --cron '30 8 * * *' --for 7d")
+            _run(shell, "/workflow edit ms:1 --no-end --attempts 2 --input {\"topic\": \"y\"}")
+        self.assertEqual(
+            _fake(shell).schedule_changes,
+            [
+                ("ms:1", {"cron": "30 8 * * *", "until": 1000.0 + 7 * 86400}),
+                ("ms:1", {"input": {"topic": "y"}, "until": None, "max_attempts": 2}),
+            ],
+        )
+        rows = dict(table.call_args_list[-1].args[1])
+        self.assertEqual(rows["input"], '{"topic": "y"}')
+
+    def test_workflow_edit_usage_errors_are_local(self) -> None:
+        shell = self._build_shell()
+        for line in (
+            "/workflow edit",
+            "/workflow edit ms:1",
+            "/workflow edit ms:1 --cron 0 7 *",
+            "/workflow edit ms:1 --every 5m",
+        ):
+            with self.subTest(line=line), patch.object(shell.context.renderer, "error") as error:
+                _run(shell, line)
+                self.assertTrue(error.call_args.args[0].startswith("Usage: /workflow edit"))
+        with patch.object(shell.context.renderer, "error") as error:
+            _run(shell, "/workflow edit ms:1 --for 2h --no-end")
+        error.assert_called_once_with("Pass --for or --no-end, not both")
+        self.assertEqual(_fake(shell).schedule_changes, [])
+
     def test_workflow_status_of_a_schedule_shows_its_runs(self) -> None:
         shell = self._build_shell()
         _fake(shell).schedules = [
@@ -740,7 +781,7 @@ class DefaultCommandTests(unittest.TestCase):
         with patch.object(shell.context.renderer, "error") as error:
             _run(shell, "/workflow nope")
         error.assert_called_once_with(
-            "Usage: /workflow \\[list|run|schedule|schedules|runs|status|pause|resume|cancel] ..."
+            "Usage: /workflow \\[list|run|schedule|schedules|edit|runs|status|pause|resume|cancel] ..."
         )
 
     def test_workflow_without_subcommand_lists_workflows(self) -> None:

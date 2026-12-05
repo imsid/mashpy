@@ -82,6 +82,7 @@ Host-facing commands
 - `workflow schedule [common] WORKFLOW_ID --cron "MIN HOUR DAY MONTH WEEKDAY" [--for DURATION] [--now] [--dedup-key KEY] [--input JSON | --input @FILE] [--attempts N]`: run the workflow at the times of a cron expression, read in UTC. `--for` ends the schedule after `DURATION` (seconds or `30s`, `10m`, `2h`, `7d`); a cron that fires more than once an hour needs it, at most `24h`. `--now` starts the first run at once. The workflow's last step must output `done`, `notify` or both. A schedule made here has no conversation to report to; `workflow schedules` and `workflow status` show it.
 - `workflow schedules [common]`: list the host's schedules: status, cron, next run and how many runs.
 - `workflow status [common] SCHEDULE_ID | WORKFLOW_ID RUN_ID`: show a schedule with its newest runs and last output, or a run's status, schedule, steps and output.
+- `workflow edit [common] SCHEDULE_ID [--cron "MIN HOUR DAY MONTH WEEKDAY"] [--for DURATION | --no-end] [--input JSON | --input @FILE] [--attempts N]`: change only what the flags name. `--for` ends the schedule `DURATION` from now; `--no-end` lets it run until cancelled. `--input` replaces the whole input, and the next run starts from it. A paused schedule stays paused.
 - `workflow pause [common] SCHEDULE_ID`: pause a schedule; a run in flight finishes.
 - `workflow resume [common] SCHEDULE_ID | WORKFLOW_ID RUN_ID`: resume a paused schedule from its next cron time, or a failed or cancelled one-off run from its failed step.
 - `workflow cancel [common] SCHEDULE_ID | WORKFLOW_ID RUN_ID`: end a schedule for good, or cancel a run. A queued run ends at once; a running one stops at its next step.
@@ -174,6 +175,7 @@ Deployment
 - `/workflow schedules`: every schedule on the host, newest first.
 - `/workflow runs`: this conversation's schedules and runs, newest first, then the companion's report on each run or schedule that reported since the last ones shown: replayed with the session or printed here before. A report still being written shows on the next call. Nothing polls; this is how a result reaches the REPL.
 - `/workflow status <schedule_id>` or `/workflow status <workflow_id> <run_id>`: show a schedule with its newest runs, or a run's status, schedule, steps and output. Any run id works, a composed run's too.
+- `/workflow edit <schedule_id> [--cron MIN HOUR DAY MONTH WEEKDAY] [--for 2h | --no-end] [--attempts N] [--input JSON_OBJECT]`: change a schedule's cron, end, attempts or input and show it. Only the flags given change. `--input` replaces the whole input; `/workflow status` shows the current one.
 - `/workflow pause <schedule_id>`: pause a schedule.
 - `/workflow resume <schedule_id>` or `/workflow resume <workflow_id> <run_id>`: resume a paused schedule, or a failed or cancelled one-off run from its failed step.
 - `/workflow cancel <schedule_id>` or `/workflow cancel <workflow_id> <run_id>`: end a schedule, or cancel a run; a running one stops at its next step.

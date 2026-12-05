@@ -1312,9 +1312,13 @@ class _TestWorkflowStore:
         schedule.last_run_id = run.run_id
         return run
 
-    async def update_schedule(self, schedule_id: str, *, statuses, values, unsettled_run_id=None):
+    async def update_schedule(
+        self, schedule_id: str, *, statuses, values, unsettled_run_id=None, expected=None
+    ):
         schedule = self._schedules.get(schedule_id)
         if schedule is None or schedule.status not in statuses:
+            return None
+        if any(getattr(schedule, column) != value for column, value in (expected or {}).items()):
             return None
         if unsettled_run_id is not None and (
             schedule.last_run_id != unsettled_run_id

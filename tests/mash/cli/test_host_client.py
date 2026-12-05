@@ -586,6 +586,15 @@ class MashHostClientRouteTests(unittest.TestCase):
             "/api/v1/workflow-schedules/ms%3Ar%3Awf%3Aabc/pause", str(session.calls[-1]["url"])
         )
 
+    def test_edit_workflow_schedule_patches_the_schedule(self) -> None:
+        client, session = self._client()
+
+        client.edit_workflow_schedule("ms:r:wf:abc", {"cron": "0 9 * * *", "until": None})
+
+        self.assertEqual(session.calls[-1]["method"], "PATCH")
+        self.assertIn("/api/v1/workflow-schedules/ms%3Ar%3Awf%3Aabc", str(session.calls[-1]["url"]))
+        self.assertEqual(session.calls[-1]["json"], {"cron": "0 9 * * *", "until": None})
+
     def test_list_session_runs_filters_by_origin_session(self) -> None:
         client, session = self._client()
 
