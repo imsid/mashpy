@@ -213,10 +213,19 @@ def _run_workflow_command(
             words.append(args.dedup_key)
         if args.no_follow:
             words.append("--no-follow")
-        if args.every is not None:
-            words.extend(["--every", args.every])
+    elif args.workflow_command == "schedule":
+        words.extend([args.workflow_id, "--cron", args.cron])
         if args.lifetime is not None:
             words.extend(["--for", args.lifetime])
+        if args.now:
+            words.append("--now")
+        if args.dedup_key:
+            words.extend(["--key", args.dedup_key])
+    elif args.workflow_command in ("status", "resume", "cancel", "pause"):
+        words.append(args.id)
+        if getattr(args, "run_id", None):
+            words.append(args.run_id)
+    if args.workflow_command in ("run", "schedule"):
         if args.attempts is not None:
             words.extend(["--attempts", str(args.attempts)])
         if args.input is not None:
@@ -225,8 +234,6 @@ def _run_workflow_command(
                 with open(raw[1:], encoding="utf-8") as handle:
                     raw = handle.read()
             words.extend(["--input", raw.strip()])
-    elif args.workflow_command in ("status", "resume", "cancel"):
-        words.extend([args.workflow_id, args.run_id])
     repl = _build_repl(app, client, target)
     repl.context.interactive = False
     failed = False
@@ -479,7 +486,9 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     )
 
     workflow = subparsers.add_parser(
-        "workflow", parents=[common], help="Run, inspect, resume and cancel workflow runs"
+        "workflow",
+        parents=[common],
+        help="Run and schedule workflows; inspect, pause, resume and cancel them",
     )
     workflow_subparsers = workflow.add_subparsers(dest="workflow_command", required=True)
     workflow_subparsers.add_parser("list", help="List the workflows you can run")
@@ -494,22 +503,48 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     workflow_run.add_argument(
         "--no-follow", action="store_true", help="Print the run id and exit without following"
     )
-    workflow_run.add_argument(
-        "--every", default=None, help="Tick on a schedule this often (at least 5m): 300, 10m, 1h"
+    workflow_schedule = workflow_subparsers.add_parser(
+        "schedule", help="Run a workflow at the times of a cron expression, in UTC"
     )
-    workflow_run.add_argument(
+    workflow_schedule.add_argument("workflow_id")
+    workflow_schedule.add_argument(
+        "--cron", required=True,
+        help='Five fields in UTC: minute hour day month weekday, such as "0 7 * * 1-5"',
+    )
+    workflow_schedule.add_argument(
         "--for", dest="lifetime", default=None,
-        help="With --every: how long the run may keep ticking (at most 24h)",
+        help="How long the schedule lasts: 2h, 7d. Needed (at most 24h) when it runs "
+        "more than once an hour",
     )
-    workflow_run.add_argument(
-        "--attempts", type=int, default=None, help="Tries each step gets (1-5, default 1)"
+    workflow_schedule.add_argument(
+        "--now", action="store_true", help="Start the first run now, not at the first cron time"
     )
-    for name, text in (("status", "Show a run's status, steps and result"),
-                       ("resume", "Resume a failed run from its failed step"),
-                       ("cancel", "Cancel a run that hasn't ended")):
+    workflow_schedule.add_argument(
+        "--dedup-key", default=None, help="A key that allows one open schedule"
+    )
+    workflow_schedule.add_argument(
+        "--input", default=None, help="The workflow's input: a JSON object, or @file to read one"
+    )
+    for sub in (workflow_run, workflow_schedule):
+        sub.add_argument(
+            "--attempts", type=int, default=None, help="Tries each step gets (1-5, default 1)"
+        )
+    workflow_subparsers.add_parser("schedules", help="List the workflow schedules")
+    for name, text in (
+        ("status", "Show a schedule, or a run's status, steps and result"),
+        ("resume", "Resume a paused schedule, or a failed run from its failed step"),
+        ("cancel", "End a schedule, or cancel a run that hasn't ended"),
+        ("pause", "Pause a schedule"),
+    ):
         sub = workflow_subparsers.add_parser(name, help=text)
-        sub.add_argument("workflow_id")
-        sub.add_argument("run_id")
+        if name == "pause":
+            sub.add_argument("id", metavar="schedule_id")
+        else:
+            sub.add_argument(
+                "id", metavar="schedule_id|workflow_id",
+                help="A schedule id, or a workflow id followed by a run id",
+            )
+            sub.add_argument("run_id", nargs="?", default=None)
 
     if not app.operator_commands:
         return parser

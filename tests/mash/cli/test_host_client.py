@@ -554,23 +554,36 @@ class MashHostClientRouteTests(unittest.TestCase):
 
         self.assertEqual(session.calls[-1]["json"], {"input": {"x": 1}})
 
-    def test_run_workflow_posts_schedule_attempts_and_origin_session(self) -> None:
+    def test_run_workflow_posts_attempts_and_origin_session(self) -> None:
         client, session = self._client()
 
-        client.run_workflow(
-            "wf",
-            schedule={"every": 600.0, "expires_at": 8200.0},
-            max_attempts=3,
-            origin_session_id="s-1",
-        )
+        client.run_workflow("wf", max_attempts=3, origin_session_id="s-1")
 
         self.assertEqual(
+            session.calls[-1]["json"], {"max_attempts": 3, "origin_session_id": "s-1"}
+        )
+
+    def test_schedule_workflow_posts_the_schedule_route(self) -> None:
+        client, session = self._client()
+
+        client.schedule_workflow(
+            "wf/one", cron="0 7 * * *", until=9000.0, run_now=True, origin_session_id="s-1"
+        )
+
+        self.assertIn("/api/v1/workflow/wf%2Fone/schedules", str(session.calls[-1]["url"]))
+        self.assertEqual(
             session.calls[-1]["json"],
-            {
-                "schedule": {"every": 600.0, "expires_at": 8200.0},
-                "max_attempts": 3,
-                "origin_session_id": "s-1",
-            },
+            {"cron": "0 7 * * *", "run_now": True, "until": 9000.0, "origin_session_id": "s-1"},
+        )
+
+    def test_change_workflow_schedule_posts_the_action_route(self) -> None:
+        client, session = self._client()
+
+        client.change_workflow_schedule("ms:r:wf:abc", "pause")
+
+        self.assertEqual(session.calls[-1]["method"], "POST")
+        self.assertIn(
+            "/api/v1/workflow-schedules/ms%3Ar%3Awf%3Aabc/pause", str(session.calls[-1]["url"])
         )
 
     def test_list_session_runs_filters_by_origin_session(self) -> None:

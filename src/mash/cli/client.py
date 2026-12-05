@@ -782,14 +782,13 @@ class MashHostClient:
         *,
         dedup_key: str | None = None,
         workflow_input: dict[str, Any] | None = None,
-        schedule: dict[str, Any] | None = None,
         max_attempts: int = 1,
         origin_session_id: str | None = None,
         app_id: str | None = None,
         policy_id: str | None = None,
     ) -> dict[str, Any]:
-        """Start a run. ``schedule`` is ``{"every", "expires_at"}``; a run with
-        ``origin_session_id`` posts its exit event to that session."""
+        """Start a run; one with ``origin_session_id`` posts its exit event to
+        that session."""
         body: dict[str, Any] = {}
         if max_attempts != 1:
             body["max_attempts"] = max_attempts
@@ -797,8 +796,6 @@ class MashHostClient:
             body["dedup_key"] = dedup_key
         if workflow_input is not None:
             body["input"] = workflow_input
-        if schedule is not None:
-            body["schedule"] = schedule
         if origin_session_id is not None:
             body["origin_session_id"] = origin_session_id
         if app_id is not None:
@@ -824,6 +821,71 @@ class MashHostClient:
         )
         runs = response.json()["data"].get("runs")
         return runs if isinstance(runs, list) else []
+
+    def schedule_workflow(
+        self,
+        workflow_id: str,
+        *,
+        cron: str,
+        until: float | None = None,
+        run_now: bool = False,
+        dedup_key: str | None = None,
+        workflow_input: dict[str, Any] | None = None,
+        max_attempts: int = 1,
+        origin_session_id: str | None = None,
+        app_id: str | None = None,
+        policy_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Schedule a workflow at the times of ``cron`` (UTC); one with
+        ``origin_session_id`` reports to that session."""
+        body: dict[str, Any] = {"cron": cron, "run_now": run_now}
+        for key, value in (
+            ("until", until),
+            ("dedup_key", dedup_key),
+            ("input", workflow_input),
+            ("origin_session_id", origin_session_id),
+            ("app_id", app_id),
+            ("policy_id", policy_id),
+        ):
+            if value is not None:
+                body[key] = value
+        if max_attempts != 1:
+            body["max_attempts"] = max_attempts
+        response = self._request(
+            "POST",
+            f"/api/v1/workflow/{quote(workflow_id, safe='')}/schedules",
+            json_body=body,
+        )
+        data = response.json()["data"]
+        return data if isinstance(data, dict) else {}
+
+    def list_workflow_schedules(
+        self, *, origin_session_id: str | None = None, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Schedules, newest first; ``origin_session_id`` keeps that session's."""
+        query: dict[str, Any] = {"limit": limit}
+        if origin_session_id is not None:
+            query["origin_session_id"] = origin_session_id
+        response = self._request("GET", "/api/v1/workflow-schedules", query=query)
+        schedules = response.json()["data"].get("schedules")
+        return (
+            [s for s in schedules if isinstance(s, dict)] if isinstance(schedules, list) else []
+        )
+
+    def get_workflow_schedule(self, schedule_id: str) -> dict[str, Any]:
+        response = self._request(
+            "GET", f"/api/v1/workflow-schedules/{quote(schedule_id, safe='')}"
+        )
+        data = response.json()["data"]
+        return data if isinstance(data, dict) else {}
+
+    def change_workflow_schedule(self, schedule_id: str, action: str) -> dict[str, Any]:
+        """``pause``, ``resume`` or ``cancel`` a schedule."""
+        response = self._request(
+            "POST", f"/api/v1/workflow-schedules/{quote(schedule_id, safe='')}/{action}"
+        )
+        data = response.json()["data"]
+        return data if isinstance(data, dict) else {}
 
     def list_session_runs(self, session_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
         """The runs ``session_id`` started, every workflow's, newest first."""
@@ -852,7 +914,7 @@ class MashHostClient:
         return data if isinstance(data, dict) else {}
 
     def cancel_workflow_run(self, workflow_id: str, run_id: str) -> dict[str, Any]:
-        """Cancel a run: at once when it waits, at its next step mid-tick."""
+        """Cancel a run: at once when it is queued, at its next step when it runs."""
         response = self._request(
             "POST",
             f"/api/v1/workflow/{quote(workflow_id, safe='')}/runs/{quote(run_id, safe='')}/cancel",
