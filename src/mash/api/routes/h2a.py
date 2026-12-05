@@ -43,6 +43,7 @@ from mash.workflows.service import (
 )
 
 from .common import state_from_request
+from .workflow import schedule_edits
 
 
 def h2a_error(status_code: int, code: str, message: str) -> JSONResponse:
@@ -454,8 +455,12 @@ def build_h2a_router() -> APIRouter:
 
     @router.post("/schedules/{schedule_id:path}/{action}")
     async def change_session_schedule(request: Request, schedule_id: str, action: str) -> Response:
-        """Pause, resume or cancel one of the parent request's session's schedules."""
-        if action not in ("pause", "resume", "cancel"):
+        """Edit, pause, resume or cancel one of the parent request's session's schedules.
+
+        An edit's body names the fields it changes (``cron``, ``until``,
+        ``input``, ``max_attempts``); a null ``until`` removes the end.
+        """
+        if action not in ("edit", "pause", "resume", "cancel"):
             return h2a_error(404, "NOT_FOUND", f"unknown schedule action '{action}'")
         body = await _body(request)
         if isinstance(body, JSONResponse):
@@ -473,15 +478,33 @@ def build_h2a_router() -> APIRouter:
             return h2a_error(404, "SCHEDULE_NOT_FOUND", "Workflow schedule not found")
         if not _same_owner(schedule, identity):
             return h2a_error(404, "SCHEDULE_NOT_FOUND", "Workflow schedule not found")
-        change = {
-            "pause": service.pause_schedule,
-            "resume": service.resume_schedule,
-            "cancel": service.cancel_schedule,
-        }[action]
         try:
-            schedule = await change(schedule.schedule_id)
+            if action == "edit":
+                unknown = set(body) - {"parent", "cron", "until", "input", "max_attempts"}
+                if unknown:
+                    return h2a_error(
+                        400, "INVALID_REQUEST", f"unknown edit fields: {sorted(unknown)}"
+                    )
+                schedule = await service.edit_schedule(
+                    schedule.schedule_id,
+                    **schedule_edits({k: v for k, v in body.items() if k != "parent"}),
+                )
+            else:
+                change = {
+                    "pause": service.pause_schedule,
+                    "resume": service.resume_schedule,
+                    "cancel": service.cancel_schedule,
+                }[action]
+                schedule = await change(schedule.schedule_id)
         except WorkflowScheduleEndedError as exc:
             return h2a_error(409, "SCHEDULE_ENDED", str(exc))
+        except WorkflowInputValidationError as exc:
+            return JSONResponse(
+                {"error": {"code": "INVALID_INPUT", "message": str(exc), "details": exc.errors}},
+                status_code=422,
+            )
+        except ValueError as exc:
+            return h2a_error(400, "INVALID_REQUEST", str(exc))
         return JSONResponse(_schedule_payload(schedule))
 
     return router
@@ -512,6 +535,8 @@ def _schedule_payload(schedule) -> dict:
         "failures": schedule.failures,
         "last_run_id": schedule.last_run_id,
         "last_output": schedule.last_output,
+        "workflow_input": schedule.workflow_input,
+        "max_attempts": schedule.max_attempts,
         "created_at": schedule.created_at,
     }
 

@@ -61,10 +61,10 @@ The companion's process starts the request it routes a message to here, and star
 - Body: `{parent: {request_id}}`. Cancels one of the parent request's session's runs; `404 RUN_NOT_FOUND` for any other run.
 
 `GET /h2a/schedules?parent_request_id=`
-- The schedules the parent request's session set up, for its app and policy, newest first, as `{schedules: [...]}`. Routed agents' `workflow_runs` tool and the companion's `runs` route read it.
+- The schedules the parent request's session set up, for its app and policy, newest first, as `{schedules: [...]}`, each with its `workflow_input` and `max_attempts`. Routed agents' `workflow_runs` tool and the companion's `runs` and `schedule` routes read it.
 
-`POST /h2a/schedules/{schedule_id}/{pause|resume|cancel}`
-- Body: `{parent: {request_id}}`. Changes one of the parent request's session's schedules; `404 SCHEDULE_NOT_FOUND` for any other, `409 SCHEDULE_ENDED` to pause or resume one that ended. Routed agents' `change_workflow_schedule` tool calls it.
+`POST /h2a/schedules/{schedule_id}/{edit|pause|resume|cancel}`
+- Body: `{parent: {request_id}}`, and for `edit` any of `cron`, `until` (`null` removes the end), `input` and `max_attempts`, as `PATCH /api/v1/workflow-schedules/{schedule_id}`. Changes one of the parent request's session's schedules; `404 SCHEDULE_NOT_FOUND` for any other, `409 SCHEDULE_ENDED` to change one that ended, `400 INVALID_REQUEST` for a cron out of bounds or an unknown field, `422 INVALID_INPUT` for a refused input. Routed agents' `change_workflow_schedule` tool and the companion's `schedule` route call it.
 
 ## Sandbox Relay
 
@@ -615,6 +615,17 @@ Requests start only from a session's queue. These routes read them.
 `GET /api/v1/workflow-schedules/{schedule_id}`
 - One schedule, with its 20 newest `runs` (run summaries) and the
   `definition` its runs copy. `404 WORKFLOW_NOT_FOUND` for an unknown id.
+
+`PATCH /api/v1/workflow-schedules/{schedule_id}`
+- Body: any of `cron`, `until`, `input`, `max_attempts`; a field left out
+  keeps its value, and `until: null` removes the end. The result must stay
+  within the cron bounds (`400 WORKFLOW_SCHEDULE_INVALID`) and the input must
+  pass the workflow's contract (`422`). A new input replaces the old one whole
+  and the next run starts from it, not from the last run's output. An active
+  schedule waiting for its next run is due at the new cron's next time; a
+  paused one stays paused. An empty body or a null `cron`, `input` or
+  `max_attempts` is `400`; an ended schedule is `409 WORKFLOW_SCHEDULE_ENDED`.
+  Returns the schedule.
 
 `POST /api/v1/workflow-schedules/{schedule_id}/pause`
 - Stops the schedule firing; a run in flight finishes. Returns the schedule.

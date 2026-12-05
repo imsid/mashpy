@@ -1,5 +1,6 @@
 """workflow_runs, cancel_workflow_run and change_workflow_schedule: the runs
-and schedules a conversation started.
+and schedules a conversation started, and edits, pauses, resumes and cancels
+of its schedules.
 
 A request the companion routed gets all three. Each acts for the request
 itself, through the host relay, which reads the request's session, app and
@@ -12,6 +13,7 @@ reports when it ends.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Dict
 
 from mash.logging.trace_context import get_request_id
@@ -103,16 +105,30 @@ class CancelWorkflowRunTool(_RunTool):
 class ChangeWorkflowScheduleTool(_RunTool):
     name = CHANGE_WORKFLOW_SCHEDULE
     description = (
-        "Pause, resume or cancel one of the workflow schedules this "
-        "conversation set up. Pause stops it firing until it is resumed; a run "
-        "in flight finishes. Resume fires it again from its next cron time. "
+        "Edit, pause, resume or cancel one of the workflow schedules this "
+        "conversation set up. Edit changes only the fields you pass: cron (5 "
+        "fields, UTC), until_in_seconds (from now) or no_end, input (replaces "
+        "the whole input; read the current one with workflow_runs first) and "
+        "max_attempts. Pause stops it firing until it is resumed; a run in "
+        "flight finishes. Resume fires it again from its next cron time. "
         "Cancel ends it for good and stops its run in flight."
     )
     parameters = {
         "type": "object",
         "properties": {
             "schedule_id": {"type": "string", "description": "The schedule's id."},
-            "action": {"type": "string", "enum": ["pause", "resume", "cancel"]},
+            "action": {"type": "string", "enum": ["edit", "pause", "resume", "cancel"]},
+            "cron": {"type": "string", "description": "Edit: the new cron, in UTC."},
+            "until_in_seconds": {
+                "type": "number",
+                "description": "Edit: end the schedule this many seconds from now.",
+            },
+            "no_end": {
+                "type": "boolean",
+                "description": "Edit: remove the end; the schedule runs until cancelled.",
+            },
+            "input": {"type": "object", "description": "Edit: the new input, whole."},
+            "max_attempts": {"type": "integer", "description": "Edit: attempts per step."},
         },
         "required": ["schedule_id", "action"],
     }
@@ -125,15 +141,51 @@ class ChangeWorkflowScheduleTool(_RunTool):
         action = str(args.get("action") or "").strip()
         if not schedule_id:
             return ToolResult.error("schedule_id is required")
-        if action not in ("pause", "resume", "cancel"):
-            return ToolResult.error("action must be pause, resume or cancel")
+        if action not in ("edit", "pause", "resume", "cancel"):
+            return ToolResult.error("action must be edit, pause, resume or cancel")
         try:
-            schedule = await self._relay.change_session_schedule(
-                schedule_id, action, parent_request_id=request_id
-            )
+            if action == "edit":
+                changes = schedule_changes(args, now=time.time())
+                if isinstance(changes, str):
+                    return ToolResult.error(changes)
+                schedule = await self._relay.edit_session_schedule(
+                    schedule_id, changes, parent_request_id=request_id
+                )
+            else:
+                schedule = await self._relay.change_session_schedule(
+                    schedule_id, action, parent_request_id=request_id
+                )
         except Exception as exc:  # noqa: BLE001 - the relay's refusal is the answer
             return ToolResult.error(str(exc))
         return ToolResult.success(json.dumps(schedule, ensure_ascii=False, default=str))
+
+
+def schedule_changes(args: Dict[str, Any], *, now: float) -> Dict[str, Any] | str:
+    """An edit's fields as the relay takes them, or the error to answer with.
+
+    ``until_in_seconds`` counts from ``now``; ``no_end`` removes the end.
+    """
+    changes: Dict[str, Any] = {}
+    if args.get("cron") is not None:
+        changes["cron"] = str(args["cron"])
+    if args.get("no_end") and args.get("until_in_seconds") is not None:
+        return "pass until_in_seconds or no_end, not both"
+    if args.get("no_end"):
+        changes["until"] = None
+    elif args.get("until_in_seconds") is not None:
+        try:
+            changes["until"] = now + float(args["until_in_seconds"])
+        except (TypeError, ValueError):
+            return "until_in_seconds must be a number"
+    if args.get("input") is not None:
+        if not isinstance(args["input"], dict):
+            return "input must be an object"
+        changes["input"] = args["input"]
+    if args.get("max_attempts") is not None:
+        changes["max_attempts"] = args["max_attempts"]
+    if not changes:
+        return "an edit needs cron, until_in_seconds, no_end, input or max_attempts"
+    return changes
 
 
 def workflow_run_tools(relay: Any) -> list[_RunTool]:

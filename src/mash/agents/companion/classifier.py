@@ -1,11 +1,12 @@
 """What the companion asks its model, and the text it answers with itself.
 
 The classifier is one structured output call whose only field is an enum: the
-host's agent ids, its workflow ids, ``compose``, ``runs``, ``about`` and
-``unclear``. A route to a workflow makes a second call whose schema is the
-workflow's input schema. ``compose`` makes a second call that writes a
-workflow from the host's agents and code steps. ``about`` and ``runs`` are
-answered with no model call.
+host's agent ids, its workflow ids, ``compose``, ``runs``, ``schedule``,
+``about`` and ``unclear``. A route to a workflow makes a second call whose
+schema is the workflow's input schema. ``compose`` makes a second call that
+writes a workflow from the host's agents and code steps. ``schedule`` makes a
+second call that picks one of the conversation's open schedules and how to
+change it. ``about`` and ``runs`` are answered with no model call.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ ABOUT = "about"
 UNCLEAR = "unclear"
 COMPOSE = "compose"
 RUNS = "runs"
+SCHEDULE = "schedule"
 
 CLASSIFIER_PROMPT = """You route each user message in a conversation to the one agent or workflow
 that handles it. You get the host's agents and workflows with their
@@ -39,6 +41,9 @@ Answer with one route:
   agent or workflow does alone.
 - runs: the message asks about the workflow runs or schedules this
   conversation started: their status, progress, next run or results so far.
+- schedule: the message asks to change, pause, resume or cancel a workflow
+  schedule this conversation set up: its times, how long it lasts, its input
+  or its attempts.
 - about: the message asks what you, the agents or the workflows can do.
 - unclear: no agent or workflow fits, or more than one fits equally well.
 """
@@ -50,8 +55,11 @@ states. Leave a field null when neither gives it; do not guess.
 
 
 def route_choices(agent_ids: Iterable[str], workflow_ids: Iterable[str]) -> list[str]:
-    """The enum: agent ids, workflow ids, ``compose``, ``runs``, ``about`` and ``unclear``."""
-    return list(dict.fromkeys([*agent_ids, *workflow_ids, COMPOSE, RUNS, ABOUT, UNCLEAR]))
+    """The enum: agent ids, workflow ids, ``compose``, ``runs``, ``schedule``, ``about``
+    and ``unclear``."""
+    return list(
+        dict.fromkeys([*agent_ids, *workflow_ids, COMPOSE, RUNS, SCHEDULE, ABOUT, UNCLEAR])
+    )
 
 
 def classifier_schema(choices: list[str]) -> dict[str, Any]:
@@ -220,7 +228,7 @@ def scheduled_reply(name: str, schedule: dict[str, Any], workflow_input: dict[st
             timing,
             (
                 "A run reports here when it has something to tell you or fails, and the "
-                "schedule reports when it ends. Ask me to pause, resume or cancel it."
+                "schedule reports when it ends. Ask me to change, pause, resume or cancel it."
             ),
         ]
     )
@@ -281,6 +289,126 @@ def runs_text(runs: list[dict[str, Any]], schedules: list[dict[str, Any]] | None
 
 def _when(epoch: Any) -> str:
     return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(float(epoch or 0)))
+
+
+# --- schedule changes --------------------------------------------------------------
+
+SCHEDULE_PROMPT = """You change one of the workflow schedules this conversation set up, as the
+user's message asks. You get the conversation's open schedules, the board and
+the message.
+
+Pick the schedule the message means (schedule_id) and the action:
+- pause: stop it firing until it is resumed.
+- resume: fire it again from its next cron time.
+- cancel: end it for good.
+- edit: change only what the message asks for and leave the rest:
+  - cron: the new 5-field cron expression (minute hour day-of-month month
+    day-of-week) in UTC, or null to keep it. Write times in UTC: when the user
+    gives a time zone or offset, convert to UTC; when they give a clock time
+    with no zone, take it as UTC. Cron times are at least 5 minutes apart.
+  - end: "keep" the end as it is, "set" it to until_in_seconds from now, or
+    "remove" it so the schedule runs until cancelled. A schedule that runs more
+    than once an hour needs an end at most 86400 seconds away.
+  - input: the whole new input as JSON text, starting from the schedule's
+    current input with the user's changes applied, or "" to keep it.
+  - max_attempts: how many times a failing step is tried, 1 to 5, or null to
+    keep it.
+- none: the message doesn't say which schedule or what to change. Put the
+  question to ask the user in reply.
+
+Fill every field; the ones the action doesn't use are null, "keep" or "".
+"""
+
+
+def schedule_schema(schedule_ids: list[str]) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": {
+            "schedule_id": {"type": "string", "enum": [*schedule_ids, ""]},
+            "action": {"type": "string", "enum": ["edit", "pause", "resume", "cancel", "none"]},
+            "cron": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "end": {"type": "string", "enum": ["keep", "set", "remove"]},
+            "until_in_seconds": {"anyOf": [{"type": "number"}, {"type": "null"}]},
+            "input": {"type": "string"},
+            "max_attempts": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+            "reply": {"type": "string"},
+        },
+        "required": [
+            "schedule_id", "action", "cron", "end", "until_in_seconds", "input",
+            "max_attempts", "reply",
+        ],
+        "additionalProperties": False,
+    }
+
+
+def schedule_input(*, schedules: list[dict[str, Any]], board: str, message: str) -> str:
+    lines = ["OPEN SCHEDULES"]
+    for schedule in schedules:
+        line = (
+            f"- {schedule.get('schedule_id')}: workflow {schedule.get('workflow_id')}, "
+            f"{schedule.get('status')}, cron `{schedule.get('cron')}` UTC, "
+            + (f"until {_when(schedule['until'])}" if schedule.get("until") else "no end")
+        )
+        if schedule.get("next_fire_at"):
+            line += f", next run {_when(schedule['next_fire_at'])}"
+        line += (
+            f", max_attempts {schedule.get('max_attempts') or 1}, input "
+            + json.dumps(schedule.get("workflow_input") or {}, ensure_ascii=False, default=str)
+        )
+        lines.append(line)
+    return "\n".join(
+        [*lines, "", "BOARD", board or "(no entries yet)", "", "MESSAGE", message]
+    )
+
+
+def schedule_edit_args(output: dict[str, Any]) -> dict[str, Any] | str:
+    """The schedule call's edit as ``change_workflow_schedule`` arguments, or the error."""
+    args: dict[str, Any] = {}
+    if output.get("cron"):
+        args["cron"] = str(output["cron"])
+    end = output.get("end")
+    if end == "remove":
+        args["no_end"] = True
+    elif end == "set":
+        if output.get("until_in_seconds") is None:
+            return "the new end has no until_in_seconds"
+        args["until_in_seconds"] = output["until_in_seconds"]
+    raw = str(output.get("input") or "").strip()
+    if raw:
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            return f"the new input is not valid JSON: {exc.msg}"
+        if not isinstance(value, dict):
+            return "the new input must be a JSON object"
+        args["input"] = value
+    if output.get("max_attempts") is not None:
+        args["max_attempts"] = output["max_attempts"]
+    return args
+
+
+def schedule_changed_reply(action: str, schedule: dict[str, Any]) -> str:
+    """What the companion says after changing a schedule; its board entry too."""
+    head = f"{schedule.get('workflow_id')} ({schedule.get('schedule_id')})"
+    if action == "pause":
+        return f"Paused {head}. It runs again when you ask me to resume it."
+    if action == "cancel":
+        return f"Cancelled {head}. It won't run again."
+    if schedule.get("status") == "ended":
+        return f"{head} has ended ({schedule.get('end_reason')}): its end had passed."
+    timing = f"It runs at cron `{schedule.get('cron')}` (UTC)"
+    timing += f" until {_when(schedule['until'])}." if schedule.get("until") else " with no end."
+    if schedule.get("status") == "paused":
+        timing += " It is paused."
+    elif schedule.get("next_fire_at"):
+        timing += f" Next run {_when(schedule['next_fire_at'])}."
+    lines = [f"{'Resumed' if action == 'resume' else 'Changed'} {head}.", timing]
+    if action == "edit":
+        lines.append(
+            "Input: "
+            + json.dumps(schedule.get("workflow_input") or {}, ensure_ascii=False, default=str)
+        )
+    return "\n\n".join(lines)
 
 
 # --- compose ---------------------------------------------------------------------
@@ -612,6 +740,8 @@ __all__ = [
     "ComposeError",
     "REPORT_PROMPT",
     "RUNS",
+    "SCHEDULE",
+    "SCHEDULE_PROMPT",
     "UNCLEAR",
     "code_step_refs",
     "coerce_schema_answer",
@@ -622,7 +752,11 @@ __all__ = [
     "report_input",
     "report_schema",
     "runs_text",
+    "schedule_changed_reply",
+    "schedule_edit_args",
     "schedule_id_of",
+    "schedule_input",
+    "schedule_schema",
     "scheduled_reply",
     "schema_missing_fields",
     "started_reply",

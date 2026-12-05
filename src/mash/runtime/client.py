@@ -734,6 +734,34 @@ class WorkflowRelayClient:
             raise self._error(f"POST {action} schedule", response)
         return response.json()
 
+    async def edit_session_schedule(
+        self,
+        schedule_id: str,
+        changes: Dict[str, Any],
+        *,
+        parent_request_id: str,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        """Edit one of the parent request's session's schedules.
+
+        ``changes`` names the fields that change: ``cron``, ``until`` (epoch
+        seconds, or None to remove the end), ``input`` and ``max_attempts``.
+        """
+        try:
+            response = await self._session().post(
+                f"{self.base_url}/schedules/{schedule_id}/edit",
+                json={**changes, "parent": {"request_id": parent_request_id}},
+                timeout=timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise AgentUnavailableError(f"POST edit schedule failed: {exc}") from exc
+        if response.status_code == 422:
+            details = (response.json().get("error") or {}).get("details")
+            raise WorkflowInputError(details if isinstance(details, list) else [str(details)])
+        if response.status_code != 200:
+            raise self._error("POST edit schedule", response)
+        return response.json()
+
     async def list_session_runs(
         self, *, parent_request_id: str, timeout: float = 10.0
     ) -> list[dict[str, Any]]:

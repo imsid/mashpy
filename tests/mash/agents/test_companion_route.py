@@ -22,6 +22,7 @@ from mash.agents.companion.classifier import (
     CLASSIFIER_PROMPT,
     COMPOSE_PROMPT,
     REPORT_PROMPT,
+    SCHEDULE_PROMPT,
     WORKFLOW_INPUT_PROMPT,
 )
 from mash.runtime import HostBuilder
@@ -199,7 +200,7 @@ class AgentRouteTests(RouteTestCase):
         schema = request.provider_options["structured_output"]
         self.assertEqual(
             schema["properties"]["route"]["enum"],
-            ["builder", "pilot", "compose", "runs", "about", "unclear"],
+            ["builder", "pilot", "compose", "runs", "schedule", "about", "unclear"],
         )
         text = request.messages[0].content[0].data["text"]
         self.assertIn("- builder | Research: Research specialist", text)
@@ -568,6 +569,110 @@ class RunsRouteTests(RouteTestCase):
         self.assertEqual(len(asked), 1)
 
 
+def _change(action: str, **fields: Any) -> Any:
+    """A schedule call's answer: ``action`` on the first open schedule."""
+    output = {
+        "action": action, "cron": None, "end": "keep", "until_in_seconds": None,
+        "input": "", "max_attempts": None, "reply": "",
+    }
+    output.update(fields)
+    return lambda ids: {**output, "schedule_id": ids[0] if ids else ""}
+
+
+class ScheduleRouteTests(RouteTestCase):
+    async def _schedule(self, session_id: str = "s-1") -> Any:
+        return await self.host.get_workflow_service().create_schedule(
+            "digest", cron="0 7 * * *", workflow_input={"topic": "tech"},
+            origin_session_id=session_id, app_id="app-1", policy_id="p-1",
+        )
+
+    async def test_the_companion_edits_a_schedule_and_writes_an_entry(self) -> None:
+        await self._host(
+            RoutingLLMProvider(
+                "schedule",
+                schedule=_change(
+                    "edit", cron="30 8 * * *", end="set", until_in_seconds=7 * 86400,
+                    input='{"topic": "art"}',
+                ),
+            ),
+            workflows=True,
+        )
+        schedule = await self._schedule()
+        await self._schedule(session_id="s-2")
+
+        data = await self._end(
+            COMPANION_AGENT_ID, await self._submit("make it 8:30 about art for a week")
+        )
+
+        text = data["response"]["text"]
+        self.assertIn(f"Changed digest ({schedule.schedule_id}).", text)
+        self.assertIn("cron `30 8 * * *` (UTC) until", text)
+        changed = await self.host.get_workflow_service().get_schedule(schedule.schedule_id)
+        self.assertEqual((changed.cron, changed.workflow_input), ("30 8 * * *", {"topic": "art"}))
+        self.assertGreater(changed.until, changed.created_at + 6 * 86400)
+        # The call saw only this conversation's open schedule.
+        call = self.provider.requests[-1]
+        self.assertEqual(call.system, SCHEDULE_PROMPT)
+        enum = call.provider_options["structured_output"]["properties"]["schedule_id"]["enum"]
+        self.assertEqual(enum, [schedule.schedule_id, ""])
+        [entry] = await self.memory.read_entries("s-1")
+        self.assertEqual(entry["agent_response"], text)
+        self.assertEqual(entry["metadata"]["workflow_schedule"]["action"], "edit")
+
+    async def test_the_companion_pauses_resumes_and_cancels(self) -> None:
+        actions = iter(["pause", "resume", "cancel"])
+        await self._host(
+            RoutingLLMProvider("schedule", schedule=lambda ids: _change(next(actions))(ids)),
+            workflows=True,
+        )
+        schedule = await self._schedule()
+        service = self.host.get_workflow_service()
+
+        paused = await self._end(COMPANION_AGENT_ID, await self._submit("pause the digest"))
+        self.assertIn("Paused digest", paused["response"]["text"])
+        self.assertEqual((await service.get_schedule(schedule.schedule_id)).status, "paused")
+        resumed = await self._end(COMPANION_AGENT_ID, await self._submit("resume it"))
+        self.assertIn("Resumed digest", resumed["response"]["text"])
+        self.assertEqual((await service.get_schedule(schedule.schedule_id)).status, "active")
+        cancelled = await self._end(COMPANION_AGENT_ID, await self._submit("stop it for good"))
+        self.assertIn("Cancelled digest", cancelled["response"]["text"])
+        self.assertEqual((await service.get_schedule(schedule.schedule_id)).status, "ended")
+
+        # With nothing open, only the classifier is called.
+        none = await self._end(COMPANION_AGENT_ID, await self._submit("pause it"))
+        self.assertIn("no open workflow schedules", none["response"]["text"])
+        asked = [r for r in self.provider.requests if self.provider.message_of(r) == "pause it"]
+        self.assertEqual(len(asked), 1)
+
+    async def test_a_refused_edit_is_answered_and_changes_nothing(self) -> None:
+        await self._host(
+            RoutingLLMProvider("schedule", schedule=_change("edit", cron="*/10 * * * *")),
+            workflows=True,
+        )
+        schedule = await self._schedule()
+
+        data = await self._end(COMPANION_AGENT_ID, await self._submit("every ten minutes"))
+
+        self.assertIn("I didn't change the schedule:", data["response"]["text"])
+        self.assertIn("needs an until", data["response"]["text"])
+        unchanged = await self.host.get_workflow_service().get_schedule(schedule.schedule_id)
+        self.assertEqual(unchanged.cron, "0 7 * * *")
+        self.assertEqual(await self.memory.read_entries("s-1"), [])
+
+    async def test_an_unclear_change_asks_instead(self) -> None:
+        await self._host(
+            RoutingLLMProvider(
+                "schedule", schedule=_change("none", reply="Which schedule, the digest?")
+            ),
+            workflows=True,
+        )
+        await self._schedule()
+
+        data = await self._end(COMPANION_AGENT_ID, await self._submit("change it"))
+
+        self.assertEqual(data["response"]["text"], "Which schedule, the digest?")
+
+
 class RelayTests(RouteTestCase):
     async def test_only_the_companion_routes_and_only_into_its_own_session(self) -> None:
         await self._host(RoutingLLMProvider("builder"))
@@ -644,6 +749,16 @@ class RelayTests(RouteTestCase):
             paused = await http.post(f"/schedules/{mine.schedule_id}/pause", json=parent)
             refused = await http.post(f"/schedules/{other.schedule_id}/cancel", json=parent)
             unknown = await http.post(f"/schedules/{mine.schedule_id}/explode", json=parent)
+            edited = await http.post(
+                f"/schedules/{mine.schedule_id}/edit",
+                json={**parent, "cron": "0 9 * * *", "input": {"topic": "art"}},
+            )
+            refused_edit = await http.post(
+                f"/schedules/{other.schedule_id}/edit", json={**parent, "cron": "0 9 * * *"}
+            )
+            bad_field = await http.post(
+                f"/schedules/{mine.schedule_id}/edit", json={**parent, "every": 600}
+            )
             composed = await http.post(
                 "/workflow-schedules", json={**parent, "definition": {}, "cron": "0 7 * * *"}
             )
@@ -654,7 +769,13 @@ class RelayTests(RouteTestCase):
         self.assertEqual((paused.status_code, paused.json()["status"]), (200, "paused"))
         self.assertEqual(refused.status_code, 404)
         self.assertEqual(unknown.status_code, 404)
-        self.assertEqual((await service.get_schedule(other.schedule_id)).status, "active")
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(
+            (edited.json()["cron"], edited.json()["workflow_input"]), ("0 9 * * *", {"topic": "art"})
+        )
+        self.assertEqual((refused_edit.status_code, bad_field.status_code), (404, 400))
+        other_now = await service.get_schedule(other.schedule_id)
+        self.assertEqual((other_now.status, other_now.cron), ("active", "0 7 * * *"))
         self.assertEqual(composed.status_code, 403)
 
 

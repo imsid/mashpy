@@ -333,9 +333,11 @@ steps observable, since a Python function emits no runtime events of its own.
 `/workflow run weekly-metrics` runs under the connection's app and policy and
 streams the pipeline. `/workflow schedule weekly-metrics --cron 0 9 * * 1`
 schedules it instead. `/workflow runs` lists the conversation's schedules and
-runs and prints the reports that came back, and `/workflow status`,
+runs and prints the reports that came back, `/workflow edit` changes a
+schedule's cron, end, input or attempts, and `/workflow status`,
 `/workflow pause`, `/workflow resume` and `/workflow cancel` take a schedule
-id or a run. The admin's Runs page lists every run, composed ones included.
+id or a run. In conversation, asking the companion to move, pause or stop a
+schedule does the same for the schedules that conversation set up. The admin's Runs page lists every run, composed ones included.
 
 ## Fan-out
 

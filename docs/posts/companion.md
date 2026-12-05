@@ -71,11 +71,15 @@ def classifier_schema(choices: list[str]) -> dict[str, Any]:
 ```
 
 For the team bot the choices are `analyst`, `researcher`, `weekly-metrics`,
-`compose`, `runs`, `about` and `unclear`. The model can only answer with one
-of them, so a route always names something the host has. `compose` is for
-work to repeat or watch for over time, or a multi-step job no single agent or
-workflow does. `runs` is for questions about the workflow runs the
-conversation started.
+`compose`, `runs`, `schedule`, `about` and `unclear`. The model can only
+answer with one of them, so a route always names something the host has.
+`compose` is for work to repeat or watch for over time, or a multi-step job
+no single agent or workflow does. `runs` is for questions about the workflow
+runs the conversation started. `schedule` is for changing one of the
+conversation's schedules: moving its times, ending it later or never,
+changing its input, or pausing, resuming or cancelling it. A second call
+picks the schedule and the change, and the host applies it only to that
+conversation's schedules.
 
 The input has four sections: `AGENTS`, one line per agent with its display
 name and description, then its capabilities and usage guidance; `WORKFLOWS`,

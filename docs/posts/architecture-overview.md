@@ -138,7 +138,7 @@ statuses and the stream.
 **Companion.** When the event reaches the front of its session, the host
 starts it as a request on the companion. The companion runs no agent loop. It
 makes one structured output call whose only field is an enum of the host's
-agent ids, workflow ids, `compose`, `runs`, `about` and `unclear`, with the
+agent ids, workflow ids, `compose`, `runs`, `schedule`, `about` and `unclear`, with the
 agents' metadata, the board and the message as input. It picks `analyst`, starts the analyst's
 request in the same session through the host's `/h2a` relay, and ends. The
 event follows the analyst's request from then on.
