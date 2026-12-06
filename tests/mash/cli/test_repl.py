@@ -774,6 +774,40 @@ def test_new_starts_a_new_session() -> None:
     assert d.repl.context.session_id == second
 
 
+def test_new_takes_its_session_id_from_the_app() -> None:
+    host = FakeHost()
+    host.script("r-1", chat_end("response", text="ok"), completed("ok"))
+    made: list[str] = []
+
+    def new_session() -> str:
+        made.append("fudge:new")
+        return "fudge:new"
+
+    async def script(d: ReplDriver) -> None:
+        await d.say("/new")
+        await d.say("hello")
+
+    d = run(script, host, new_session=new_session)
+    assert made == ["fudge:new"]
+    assert d.repl.context.session_id == "fudge:new"
+    assert host.submitted[0]["session_id"] == "fudge:new"
+
+
+def test_new_stays_in_the_session_when_the_app_cannot_make_one() -> None:
+    host = FakeHost()
+
+    def new_session() -> str:
+        raise RuntimeError("database is down")
+
+    async def script(d: ReplDriver) -> None:
+        await d.say("/new")
+
+    d = run(script, host, new_session=new_session)
+    assert "Could not start a new session: database is down" in d.output
+    assert d.repl.context.session_id == "s-1"
+    assert d.output.count("/help for commands") == 1
+
+
 def test_the_session_cannot_change_while_a_request_runs() -> None:
     host = FakeHost()
     gate = Gate()

@@ -37,7 +37,7 @@ from .commands import Command
 from .config import CLIConfig, load_config, save_config
 from .oneshot import read_message, run_once
 from .render import RichRenderer, ToolLine
-from .session import Repl, Target
+from .session import Repl, Target, new_session_id
 from .sessions import PICKER_HINT, PICKER_LIMIT, session_options, session_title
 
 
@@ -65,6 +65,10 @@ class App:
     tool_lines: Mapping[str, ToolLine] | None = None
     # Workflow id -> (result) -> None, which prints that workflow's result.
     workflow_renderers: Mapping[str, Callable[[dict[str, Any]], None]] | None = None
+    # () -> the id of each session the CLI starts: the REPL without a
+    # session, /new, and run without a session. The app may record the
+    # session before its first message; if it raises, no session starts.
+    new_session: Callable[[], str] = new_session_id
     # host serve, agent serve, policy, sandbox and browser: for whoever runs
     # the deployment, not for its users.
     operator_commands: bool = False
@@ -191,6 +195,7 @@ def _build_repl(
         app_name=app.name,
         theme=app.theme,
         tool_lines=app.tool_lines,
+        new_session=app.new_session,
     )
     for command in app.commands:
         repl.command_registry.register(command)
@@ -780,7 +785,7 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
                 session_id = str(earlier[0]["session_id"]) if earlier else None
             return run_once(
                 client,
-                session_id=session_id or Repl.new_session_id(),
+                session_id=session_id or app.new_session(),
                 app_id=app_id,
                 policy_id=policy_id,
                 message=message,
@@ -796,7 +801,8 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
                 Target(
                     api_base_url=base_url,
                     agent_id=agent_id,
-                    session_id=Repl.new_session_id(),
+                    # Never posted to, so not a session the app records.
+                    session_id=new_session_id(),
                     app_id=app_id or "",
                     policy_id=policy_id or "",
                 ),
@@ -826,7 +832,7 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
                     session_id, title = str(picked["session_id"]), session_title(picked)
             target = Target(
                 api_base_url=base_url,
-                session_id=session_id or Repl.new_session_id(),
+                session_id=session_id or app.new_session(),
                 app_id=app_id,
                 policy_id=policy_id,
                 resumed=bool(session_id),

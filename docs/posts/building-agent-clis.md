@@ -85,6 +85,27 @@ The app name appears in its header and names its history file under
 `~/.mash/history/`. Operator commands are omitted unless the app sets
 `operator_commands=True`.
 
+## Sessions the app records
+
+The CLI makes up the id of each session it starts: `repl` without a session,
+`/new`, and `run` without a session. An app that keeps its own record of
+sessions, such as which of its users started each one, passes `new_session`,
+and the CLI calls it for every one of those ids:
+
+```python
+def new_session() -> str:
+    session_id = f"my-app:{uuid4()}"
+    db.insert_session(session_id, user=current_user())
+    return session_id
+
+app = App(name="my-app", new_session=new_session)
+```
+
+The row exists before the session's first message. If `new_session` raises,
+no session starts: `repl` and `run` exit with the error, and `/new` prints it
+and stays in the session it was in. A client that posts to the API directly
+needs none of this: it names each session's id itself.
+
 ## Extend the REPL
 
 A `Command` handler receives the current `CLIContext` and parsed argument

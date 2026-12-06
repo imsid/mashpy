@@ -17,8 +17,15 @@ def register(shell) -> None:
         )
 
     async def new_command(ctx, args: list[str]) -> None:
-        del ctx, args
-        await shell.switch_session(shell.new_session_id(), resumed=False)
+        del args
+        # The app makes the id, and may record the session; if it fails, the
+        # REPL stays in the session it is in.
+        try:
+            session_id = shell.new_session()
+        except Exception as exc:
+            ctx.renderer.error(f"Could not start a new session: {exc}")
+            return
+        await shell.switch_session(session_id, resumed=False)
 
     async def resume_command(ctx, args: list[str]) -> None:
         del ctx, args

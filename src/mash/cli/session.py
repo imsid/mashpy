@@ -84,6 +84,11 @@ REFRESH_SECONDS = 0.1
 MAX_REDRAWS_PER_SECOND = 30
 
 
+def new_session_id() -> str:
+    """A new session's id when the app makes up none of its own."""
+    return str(uuid.uuid4())
+
+
 @dataclass(frozen=True)
 class Target:
     """What the REPL talks to: a host, through its companion.
@@ -169,6 +174,7 @@ class Repl:
         app_name: str = "mash",
         theme: Mapping[str, str] | None = None,
         tool_lines: Mapping[str, ToolLine] | None = None,
+        new_session: Callable[[], str] = new_session_id,
         console: Console | None = None,
         history: History | Path | None = None,
         clipboard: Clipboard | None = None,
@@ -181,6 +187,8 @@ class Repl:
         # The detail level: each model turn and tool results.
         self.detail = debug
         self.tool_lines = tool_lines
+        # Makes the id of the session /new starts.
+        self.new_session = new_session
         self.renderer = RichRenderer(console, theme=theme)
         self.printer = OutputPrinter(
             self.renderer, detail=lambda: self.detail, tool_lines=tool_lines
@@ -279,10 +287,6 @@ class Repl:
         return self._ask_session_
 
     # --- small helpers ---------------------------------------------------
-
-    @staticmethod
-    def new_session_id() -> str:
-        return str(uuid.uuid4())
 
     @staticmethod
     def now() -> float:

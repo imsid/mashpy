@@ -43,6 +43,16 @@ line. `workflow_renderers` maps workflow ids to result callbacks.
 `warn`, `muted`, `info`) in Rich output and the live input area. `name` also
 sets the header and history file under `~/.mash/history/`.
 
+`new_session` makes the id of every session the CLI starts: `repl` without a
+session flag (or with `--continue`/`--resume` when there is none to go on
+in), `/new`, and `run` without a session. It takes no arguments and returns
+the id; the default is a random UUID. An app that keeps its own record of
+sessions writes it here, before the session's first message. It runs on the
+REPL's thread, so keep it quick. If it raises, no session starts: `repl` and
+`run` exit with the error, and `/new` prints it and stays in the current
+session. `--session-id` names a session the app already has, so it is not
+called for one.
+
 Apps omit `host`, `agent`, `policy`, `sandbox` and `browser` operator
 commands unless `operator_commands=True`. The built-in `mash` command is
 `App(name="mash", operator_commands=True)` and prints help when invoked
@@ -153,7 +163,7 @@ offered after its name.
 
 Session
 
-- `/new`: start a new session without leaving the REPL. The screen and its scrollback are cleared.
+- `/new`: start a new session, its id made by the app's `new_session`, without leaving the REPL. The screen and its scrollback are cleared.
 - `/resume`: open the session picker (the sessions other than this one) and go on in the one you choose. The screen and its scrollback are cleared and the session replays as it ran, as `--resume` does at start. Neither works while a request runs in the foreground.
 - `/compact`: summarize the conversation's board so far. Later requests start from the summary.
 - `/board`: the conversation's board: its size against the companion's threshold, the headroom before the next summary, the last summary (entry, when, entries covered, auto or manual, size) and the share each author filled. `/board entries` lists the entries since the last summary, one line each with the tokens it added and the board's size after it; `/board entries all` lists every entry; `/board <n>` prints entry `n` in full.
