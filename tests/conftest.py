@@ -4,7 +4,7 @@ import asyncio
 import dataclasses
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 import pytest
 
@@ -920,11 +920,18 @@ class _TestMemoryStore:
         return rows
 
     async def list_sessions(
-        self, agent_id: str, *, limit: int, app_id: str | None = None
+        self,
+        agent_id: str,
+        *,
+        limit: int,
+        app_id: str | None = None,
+        session_ids: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         seen: dict[str, dict[str, Any]] = {}
         for t in self._turns:
             if t["agent_id"] != agent_id:
+                continue
+            if session_ids is not None and t["session_id"] not in session_ids:
                 continue
             if app_id is not None and t.get("app_id") != app_id:
                 continue
@@ -947,7 +954,11 @@ class _TestMemoryStore:
         return rows[:limit]
 
     async def list_board_sessions(
-        self, *, limit: int, app_id: str | None = None
+        self,
+        *,
+        limit: int,
+        app_id: str | None = None,
+        session_ids: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         # A conversation: a session with an entry the companion routed or wrote
         # (Postgres reads the sessions table instead).
@@ -956,6 +967,8 @@ class _TestMemoryStore:
             return t["agent_id"] == "companion" or parent.get("kind") == "conversation"
 
         conversations = {t["session_id"] for t in self._turns if _conversation(t)}
+        if session_ids is not None:
+            conversations &= set(session_ids)
         rows = []
         for session_id in conversations:
             entries = sorted(

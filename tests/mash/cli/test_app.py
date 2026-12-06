@@ -65,6 +65,7 @@ def test_an_app_opens_its_repl_on_its_own_target_identity_and_look() -> None:
         "theme": {"accent": "green"},
         "tool_lines": lines,
         "new_session": app.new_session,
+        "list_sessions": app.session_ids,
     }
     shell.return_value.command_registry.register.assert_called_once_with(hello)
     shell.return_value.register_workflow_result_renderer.assert_called_once_with(
@@ -169,6 +170,32 @@ def test_the_app_makes_the_id_of_each_session_the_cli_starts() -> None:
     _, shell, _ = _main(app, ["repl", "--session-id", "s-9"])
     assert shell.call_args.args[1].session_id == "s-9"
     assert made == ["fudge:1", "fudge:2"]
+
+
+def test_the_cli_lists_only_the_sessions_the_app_names() -> None:
+    app = App(
+        name="fudge",
+        default_base_url="http://localhost:8001",
+        default_app="sam",
+        default_policy="p-1",
+        list_sessions=lambda: ["s-mine"],
+    )
+    client, shell = MagicMock(), MagicMock()
+    client.list_sessions.return_value = [{"session_id": "s-mine", "first_message": "hi"}]
+    with (
+        patch.object(cli_main, "MashHostClient", return_value=client),
+        patch.object(cli_main, "load_config", return_value=None),
+        patch.object(cli_main, "Repl", shell),
+        patch.object(cli_main, "run_once", MagicMock(return_value=0)),
+    ):
+        assert app.main(["repl", "--continue"]) == 0
+        assert app.main(["run", "--continue", "hi"]) == 0
+        assert app.main(["sessions"]) == 0
+    assert shell.call_args.args[1].session_id == "s-mine"
+    assert [c.kwargs["session_ids"] for c in client.list_sessions.call_args_list] == [
+        ["s-mine"], ["s-mine"], ["s-mine"]
+    ]
+    assert shell.call_args.kwargs["list_sessions"]() == ["s-mine"]
 
 
 def test_no_session_starts_when_the_app_cannot_make_one(capsys) -> None:

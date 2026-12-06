@@ -337,6 +337,23 @@ def test_agent_scoped_session_routes() -> None:
             assert [s["session_id"] for s in mine.json()["data"]["sessions"]] == ["s3"]
             theirs = client.get("/api/v1/agent/companion/sessions", params={"app_id": "app-1"})
             assert [s["session_id"] for s in theirs.json()["data"]["sessions"]] == ["s2", "s1"]
+            # A lookup lists the sessions the caller names, most recent first.
+            named = client.post(
+                "/api/v1/agent/companion/sessions/lookup",
+                json={"session_ids": ["s1", "s3", "nope"], "app_id": "app-1"},
+            )
+            assert named.status_code == 200
+            assert [s["session_id"] for s in named.json()["data"]["sessions"]] == ["s1"]
+            both = client.post(
+                "/api/v1/agent/companion/sessions/lookup",
+                json={"session_ids": ["s1", "s3"], "limit": 1},
+            )
+            assert [s["session_id"] for s in both.json()["data"]["sessions"]] == ["s3"]
+            bad = client.post(
+                "/api/v1/agent/companion/sessions/lookup", json={"session_ids": ["a b"]}
+            )
+            assert bad.status_code == 400
+            assert bad.json()["error"]["code"] == "INVALID_REQUEST"
 
             # A conversation's entries come from the board, whichever agent
             # wrote them; the companion's history is only its own turns.

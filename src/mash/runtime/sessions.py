@@ -7,7 +7,7 @@ store.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Sequence
 
 from ..memory.board import board_stats, entry_author, entry_kind
 from ..memory.store import MemoryStore
@@ -131,12 +131,22 @@ async def board_entries(
 
 
 async def list_sessions(
-    store: MemoryStore, *, agent_id: str, limit: int, app_id: str | None = None
+    store: MemoryStore,
+    *,
+    agent_id: str,
+    limit: int,
+    app_id: str | None = None,
+    session_ids: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """The agent's most recently active sessions; on the companion, its conversations."""
+    """The agent's most recently active sessions; on the companion, its
+    conversations. ``session_ids`` keeps only those sessions."""
     if _is_companion(agent_id):
-        return await store.list_board_sessions(limit=limit, app_id=app_id)
-    return await store.list_sessions(agent_id=agent_id, limit=limit, app_id=app_id)
+        return await store.list_board_sessions(
+            limit=limit, app_id=app_id, session_ids=session_ids
+        )
+    return await store.list_sessions(
+        agent_id=agent_id, limit=limit, app_id=app_id, session_ids=session_ids
+    )
 
 
 async def session_signals(

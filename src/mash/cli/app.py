@@ -69,6 +69,10 @@ class App:
     # session, /new, and run without a session. The app may record the
     # session before its first message; if it raises, no session starts.
     new_session: Callable[[], str] = new_session_id
+    # () -> the ids of the sessions the CLI may list: --continue, --resume,
+    # /resume, run --continue and sessions. The host orders them by last
+    # activity. None lists all of the app's sessions.
+    list_sessions: Callable[[], Sequence[str]] | None = None
     # host serve, agent serve, policy, sandbox and browser: for whoever runs
     # the deployment, not for its users.
     operator_commands: bool = False
@@ -94,6 +98,10 @@ class App:
         """The policy requests run under by default."""
         return _resolved(self.default_policy)
 
+
+    def session_ids(self) -> list[str] | None:
+        """The sessions the app lets the CLI list, or None for all of them."""
+        return None if self.list_sessions is None else list(self.list_sessions())
 
     def main(self, argv: Sequence[str] | None = None) -> int:
         """Run the app's command line; returns the exit status."""
@@ -196,6 +204,7 @@ def _build_repl(
         theme=app.theme,
         tool_lines=app.tool_lines,
         new_session=app.new_session,
+        list_sessions=app.session_ids,
     )
     for command in app.commands:
         repl.command_registry.register(command)
@@ -748,7 +757,9 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
         )
 
         if args.command == "sessions":
-            sessions_payload = client.list_sessions(agent_id)
+            sessions_payload = client.list_sessions(
+                agent_id, session_ids=app.session_ids()
+            )
             rows = [
                 [
                     str(session.get("session_id") or ""),
@@ -781,7 +792,12 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
             message = read_message(args.message, sys.stdin)
             session_id = args.session_id
             if args.continue_session:
-                earlier = client.list_sessions(COMPANION_AGENT_ID, app_id=app_id, limit=1)
+                earlier = client.list_sessions(
+                    COMPANION_AGENT_ID,
+                    app_id=app_id,
+                    limit=1,
+                    session_ids=app.session_ids(),
+                )
                 session_id = str(earlier[0]["session_id"]) if earlier else None
             return run_once(
                 client,
@@ -817,6 +833,7 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
                     COMPANION_AGENT_ID,
                     app_id=app_id,
                     limit=1 if args.continue_session else PICKER_LIMIT,
+                    session_ids=app.session_ids(),
                 )
                 picked = None
                 if not earlier:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, AsyncIterator, Iterator, Optional
+from typing import Any, AsyncIterator, Iterator, Optional, Sequence
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
@@ -580,18 +580,25 @@ class MashHostClient:
         *,
         app_id: str | None = None,
         limit: int | None = None,
+        session_ids: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """The agent's sessions, most recently active first; the app's with ``app_id``."""
-        query = {
-            key: value
-            for key, value in (("app_id", app_id), ("limit", limit))
-            if value is not None
-        }
-        response = self._request(
-            "GET",
-            f"/api/v1/agent/{quote(agent_id, safe='')}/sessions",
-            query=query or None,
-        )
+        """The agent's sessions, most recently active first; the app's with
+        ``app_id``, and only those named with ``session_ids``."""
+        path = f"/api/v1/agent/{quote(agent_id, safe='')}/sessions"
+        if session_ids is not None:
+            body: dict[str, Any] = {"session_ids": list(session_ids)}
+            if app_id is not None:
+                body["app_id"] = app_id
+            if limit is not None:
+                body["limit"] = limit
+            response = self._request("POST", f"{path}/lookup", json_body=body)
+        else:
+            query = {
+                key: value
+                for key, value in (("app_id", app_id), ("limit", limit))
+                if value is not None
+            }
+            response = self._request("GET", path, query=query or None)
         sessions = response.json()["data"].get("sessions")
         if not isinstance(sessions, list):
             return []

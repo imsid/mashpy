@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Protocol
+from typing import Any, Dict, List, Optional, Protocol, Sequence
 
 from ..search.types import SearchColumn
 
@@ -217,10 +217,12 @@ class MemoryStore(Protocol):
         *,
         limit: int,
         app_id: Optional[str] = None,
+        session_ids: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, Any]]:
         """The application's ``limit`` most recently active sessions, newest first.
 
-        With ``app_id``, only sessions with that app's turns. Each row carries
+        With ``app_id``, only sessions with that app's turns; with
+        ``session_ids``, only those sessions. Each row carries
         ``first_message``, the start of the session's first user message.
         """
         ...
@@ -230,12 +232,14 @@ class MemoryStore(Protocol):
         *,
         limit: int,
         app_id: Optional[str] = None,
+        session_ids: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, Any]]:
         """The ``limit`` most recently active conversations, newest first.
 
         A conversation is a host session (a row of ``sessions``) with entries;
         its rows count every agent's entries. With ``app_id``, only sessions
-        with that app's entries. Each row has ``session_id``, ``turn_count``,
+        with that app's entries; with ``session_ids``, only those sessions.
+        Each row has ``session_id``, ``turn_count``,
         ``last_activity_at``, ``context_tokens`` (the last entry's
         ``board_tokens``) and ``first_message``.
         """

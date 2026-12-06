@@ -461,6 +461,16 @@ Requests start only from a session's queue. These routes read them.
   - `app_id` optional: only the sessions with that app's turns
 - Returns `sessions` and `limit`.
 
+`POST /api/v1/agent/{agent_id}/sessions/lookup`
+- Lists only the sessions the caller names, as the `GET` above lists them:
+  newest first, with the same fields. An app that keeps its own record of
+  whose sessions are whose names that user's sessions here. Unknown ids are
+  left out.
+- Body: `session_ids` (at most 1000), and optional `app_id` and `limit` as
+  in the `GET`. The ids go in the body because an app may name hundreds.
+- `400 INVALID_REQUEST` for a malformed session id.
+- Returns `sessions` and `limit`.
+
 `GET /api/v1/agent/{agent_id}/sessions/{session_id}`
 - Returns session info for a specific session id.
 - Path params:

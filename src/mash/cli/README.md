@@ -53,6 +53,15 @@ REPL's thread, so keep it quick. If it raises, no session starts: `repl` and
 session. `--session-id` names a session the app already has, so it is not
 called for one.
 
+`list_sessions` returns the ids of the sessions the CLI may list:
+`--continue`, `--resume`, `/resume`, `run --continue` and `sessions`. The
+host keeps the ones it has and orders them by last activity, through
+`POST /api/v1/agent/{agent_id}/sessions/lookup`. Without it the CLI lists all
+of the app's sessions. An app whose users share an app id returns the
+current user's sessions, so each sees only their own. It runs on the REPL's
+thread too. If it raises, `repl` and `run` exit with the error and
+`/resume` prints it.
+
 Apps omit `host`, `agent`, `policy`, `sandbox` and `browser` operator
 commands unless `operator_commands=True`. The built-in `mash` command is
 `App(name="mash", operator_commands=True)` and prints help when invoked

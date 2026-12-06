@@ -175,6 +175,7 @@ class Repl:
         theme: Mapping[str, str] | None = None,
         tool_lines: Mapping[str, ToolLine] | None = None,
         new_session: Callable[[], str] = new_session_id,
+        list_sessions: Callable[[], list[str] | None] = lambda: None,
         console: Console | None = None,
         history: History | Path | None = None,
         clipboard: Clipboard | None = None,
@@ -189,6 +190,8 @@ class Repl:
         self.tool_lines = tool_lines
         # Makes the id of the session /new starts.
         self.new_session = new_session
+        # The ids of the sessions /resume may list; None for all of the app's.
+        self.list_sessions = list_sessions
         self.renderer = RichRenderer(console, theme=theme)
         self.printer = OutputPrinter(
             self.renderer, detail=lambda: self.detail, tool_lines=tool_lines
@@ -1100,9 +1103,19 @@ class Repl:
     async def pick_session(self) -> None:
         """``/resume``: choose one of the app's sessions and go on in it."""
         ctx = self.context
+        # The app's own call runs here, not in a worker thread: its store may
+        # belong to this thread.
+        try:
+            session_ids = self.list_sessions()
+        except Exception as exc:
+            self.renderer.error(f"Could not list sessions: {exc}")
+            return
         sessions = await asyncio.to_thread(
             lambda: self.client.list_sessions(
-                ctx.agent_id, app_id=ctx.app_id, limit=PICKER_LIMIT
+                ctx.agent_id,
+                app_id=ctx.app_id,
+                limit=PICKER_LIMIT,
+                session_ids=session_ids,
             )
         )
         others = [s for s in sessions if s.get("session_id") != ctx.session_id]

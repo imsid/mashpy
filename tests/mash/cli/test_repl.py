@@ -757,6 +757,38 @@ def test_resume_can_be_left_with_ctrl_c_and_says_when_there_is_nothing() -> None
     assert d.repl.context.session_id == "s-1"
 
 
+def test_resume_lists_only_the_sessions_the_app_names() -> None:
+    host = FakeHost()
+
+    async def script(d: ReplDriver) -> None:
+        _sessions(host)
+        d.type("/resume" + ENTER)
+        await d.until(lambda: any(c[0] == "session_ids" for c in host.calls))
+        await asyncio.sleep(0.05)
+        d.type(ENTER)
+        await d.until(lambda: d.repl.context.session_id == "s-solar")
+        await d.idle()
+
+    d = run(script, host, list_sessions=lambda: ["s-solar"])
+    assert ("session_ids", ["s-solar"]) in host.calls
+    assert d.repl.context.session_id == "s-solar"
+
+
+def test_resume_says_so_when_the_app_cannot_list_sessions() -> None:
+    host = FakeHost()
+
+    def list_sessions() -> list[str]:
+        raise RuntimeError("database is down")
+
+    async def script(d: ReplDriver) -> None:
+        await d.say("/resume")
+
+    d = run(script, host, list_sessions=list_sessions)
+    assert "Could not list sessions: database is down" in d.output
+    assert not any(c[0] == "list_sessions" for c in host.calls)
+    assert d.repl.context.session_id == "s-1"
+
+
 def test_new_starts_a_new_session() -> None:
     host = FakeHost()
     host.script("r-1", *simple())

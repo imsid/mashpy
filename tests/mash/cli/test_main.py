@@ -283,7 +283,7 @@ _SESSIONS = [
 def test_repl_continue_goes_on_in_the_apps_latest_session() -> None:
     code, target, client, picker = _repl_target(["--continue"], _SESSIONS[:1])
     assert code == 0
-    client.list_sessions.assert_called_once_with("companion", app_id="app-42", limit=1)
+    client.list_sessions.assert_called_once_with("companion", app_id="app-42", limit=1, session_ids=None)
     assert (target.session_id, target.resumed, target.title) == (
         "s-new", True, "why was march high"
     )
@@ -293,7 +293,7 @@ def test_repl_continue_goes_on_in_the_apps_latest_session() -> None:
 def test_repl_resume_opens_the_picker() -> None:
     code, target, client, picker = _repl_target(["--resume"], _SESSIONS, picked=_SESSIONS[1])
     assert code == 0
-    client.list_sessions.assert_called_once_with("companion", app_id="app-42", limit=20)
+    client.list_sessions.assert_called_once_with("companion", app_id="app-42", limit=20, session_ids=None)
     options = picker.call_args.args[0]
     assert [value["session_id"] for value, _ in options] == ["s-new", "s-old"]
     assert (target.session_id, target.resumed, target.title) == ("s-old", True, "compare quotes")
@@ -434,7 +434,7 @@ def test_run_reads_the_message_from_stdin_and_takes_json() -> None:
 def test_run_continue_goes_on_in_the_apps_latest_session() -> None:
     code, once, client = _one_shot(["--continue", "and april?"], sessions=_SESSIONS[:1])
     assert code == 0
-    client.list_sessions.assert_called_once_with("companion", app_id="app-42", limit=1)
+    client.list_sessions.assert_called_once_with("companion", app_id="app-42", limit=1, session_ids=None)
     assert once.call_args.kwargs["session_id"] == "s-new"
 
 
