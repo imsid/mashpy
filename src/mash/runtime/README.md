@@ -22,7 +22,7 @@ Import the public API from `mash.runtime`:
 - `AgentSpec`: build contract for one agent
 - `AgentRuntime`: per-agent execution core
 - `AgentServer`: per-agent HTTP/SSE adapter; `token=` requires a bearer token on every route but `/health`
-- `Host`: the deployed agents and workflows, and the unit of deploy; every event starts on the built-in `companion`, which routes it to one of the host's members
+- `Host`: the deployed agents and workflows, and the unit of deploy; every event starts on the built-in `companion`, which routes it to one of the host's member agents (the built-in `workflow-manager` among them) or answers it
 - `HostBuilder`: host construction API
 - `AgentClient`: client for one addressable runtime
 - `AgentMetadata`: agent self-description supplied at registration
@@ -289,8 +289,9 @@ lifecycle.
     runtime (the spec's tools, skills and LLM, then the sandbox, browser and
     MCP tools), and `build_turn_agent` for each step, a cheap agent over a copy
     of the base registry plus the tools bound to the request (conversation
-    tools, `search_cortex`, and for a request the companion routed
-    `read_board` and `search_board`). A request a workflow step started runs
+    tools, `search_cortex`, for a request the companion routed
+    `read_board` and `search_board`, and for the workflow manager
+    `manage_workflow` and `compose_workflow`). A request a workflow step started runs
     in auto mode: its turn agent drops every approval-gated tool, `AskUser`
     and `browser_handoff`, since nobody watches a run. Tools shut down once,
     with the runtime
@@ -361,8 +362,8 @@ lifecycle.
   - `RequestRun`: the request loop; on the companion it runs the route instead
 
 - [`engine/route.py`](./engine/route.py)
-  - the companion's request: board compaction, the classifier call, and the
-    agent route, workflow run, `about` answer or `unclear` question it leads to
+  - the companion's request: the named-agent and exit-event handoffs, the
+    one structured output call, and the handoff or answer it leads to
 
 - [`engine/steps.py`](./engine/steps.py)
   - the loop's steps
@@ -604,43 +605,43 @@ A recovered request opens the same id, and the create event is deduped on it.
 ## Companion and board
 
 Every request to a host starts on the companion. Its request runs no agent
-loop (`engine/route.py`):
+loop and has no tools (`engine/route.py`):
 
-1. If the board's last entry has `board_tokens` at or above the companion's
-   `compaction_token_threshold` (100k), it writes a summary entry with its own
-   model. It records the board position it read on `mash.context_load.end`.
-2. It makes one structured output call whose only field, `route`, is an enum
-   of the host's agent ids, workflow ids, `about` and `unclear`. The input is
-   the agents' and workflows' descriptions, the board as text and the message.
-3. An agent id: it submits that agent's request through `/h2a` in its own
-   session, with an id from `routed_request_id(request_id)` and a parent of
-   kind `conversation` whose `route` (`choice`, `picked_by`) lands in the
-   entry's metadata. It ends with `routed` (`agent_id`, `request_id`,
-   `picked_by`) in its response metadata.
-4. A workflow id: a second structured output call fills the workflow's input
-   schema, every field nullable. Each required field left null becomes an
-   `info` interaction. The run starts through `/h2a` with the dedup key
-   `{request_id}-route` and runs standalone. The companion writes one board
-   entry (`type` `workflow_result`) with the input and outcome and ends with
-   that text.
-5. `schedule`: a second structured output call picks one of the session's
-   open schedules and an edit, pause, resume or cancel. The change goes
-   through `/h2a/schedules/{schedule_id}/{action}`, so only the session's own
-   schedules change; a refusal is the answer. A change writes one board entry
-   (metadata `workflow_schedule`) and ends with that text. With no open
-   schedule it answers so, with no second call.
-6. `about` ends with the agents' and workflows' descriptions, with no model
-   call. `unclear` opens a `choice` interaction over the host's agents and
-   routes to the one picked.
+1. An event posted with an `agent_id` carries `route_to` in its request
+   metadata: the companion hands the message to that agent (step 4) with
+   `picked_by` `caller`, with no board read and no model call.
+2. A workflow run's or schedule's exit event (`source` `workflow`) goes to the
+   workflow manager the same way, with `picked_by` `workflow`. The manager
+   reports on it.
+3. Any other message: the companion records the board position it read on
+   `mash.context_load.end` and makes one structured output call. Its system
+   prompt is built from the host's members: the instructions, then each member
+   agent's metadata, with the host's workflows listed under the workflow
+   manager. It is the same for every request on the host, and the board,
+   given as messages after it, only grows between summaries, so the call's
+   prefix stays cached. The output is `{"route", "answer"}`: `route` is a
+   member agent id or `answer`.
+4. An agent id: it submits that agent's request through `/h2a` in its own
+   session, with the message unchanged, an id from
+   `routed_request_id(request_id)` and a parent of kind `conversation` whose
+   `route` (`choice`, `picked_by` `companion`) lands in the entry's metadata.
+   It ends with `routed` (`agent_id`, `request_id`, `picked_by`) in its
+   response metadata.
+5. `answer`: the companion writes its own board entry (the message and the
+   answer) and ends with the answer as its text.
 
-An event posted with an `agent_id` skips all of that but step 3: its request
-metadata carries `route_to`, and the companion submits that agent's request
-with `picked_by` `caller`, with no board read and no model call.
+The call's output is an event with the dedupe key `route.completed`, and the
+routed request's id comes from the companion's, so a recovered request makes
+no second call and starts no second request. The board is compacted after a
+turn ends (`EventService`): once the last entry's `board_tokens` reaches the
+companion's `compaction_token_threshold` (100k), the companion's model writes
+a summary entry.
 
-Each step's output is an event with a dedupe key (`route.classify.completed`,
-`route.workflow_input.completed`) and each question's id comes from its place
-in the request, so a recovered request repeats no model call and starts no
-second request or run.
+The workflow manager (`mash.agents.workflow_manager`) is a member agent on
+every host. It runs the normal request loop with `manage_workflow` (run a
+registered workflow once or on a schedule; list, pause, resume, edit or cancel
+the conversation's runs and schedules), `compose_workflow` and `AskUser`. Only
+it has workflow tools, and only it may call the `/h2a` workflow routes.
 
 A routed request reads the board at context load: the latest summary entry and
 every entry after it, as user and assistant messages, the user message headed

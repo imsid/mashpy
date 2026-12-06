@@ -313,21 +313,21 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 described = {str(item["agent_id"]): item for item in host.describe_agents()}
                 self.assertEqual(
                     sorted(described.keys()),
-                    ["companion", "primary", "research"],
+                    ["companion", "primary", "research", "workflow-manager"],
                 )
                 for item in described.values():
                     self.assertNotIn("role", item)
                     self.assertIsNotNone(item["metadata"])
 
-                self.assertEqual(host.member_agent_ids(), ["primary", "research"])
+                members = ["primary", "research", "workflow-manager"]
+                self.assertEqual(host.member_agent_ids(), members)
                 self.assertEqual(
                     host.members(),
-                    {"host_id": host.host_id, "agents": ["primary", "research"], "workflows": []},
+                    {"host_id": host.host_id, "agents": members, "workflows": []},
                 )
                 described_host = host.describe()
                 self.assertEqual(
-                    [member["agent_id"] for member in described_host["agents"]],
-                    ["primary", "research"],
+                    [member["agent_id"] for member in described_host["agents"]], members
                 )
                 self.assertEqual(
                     described_host["agents"][1]["metadata"]["display_name"],
@@ -447,9 +447,9 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 described = {str(item["agent_id"]): item for item in host.describe_agents()}
                 self.assertEqual(
                     sorted(described.keys()),
-                    ["companion", "primary"],
+                    ["companion", "primary", "workflow-manager"],
                 )
-                self.assertEqual(host.list_agents(), ["primary", "companion"])
+                self.assertEqual(host.list_agents(), ["primary", "workflow-manager", "companion"])
                 self.assertEqual(
                     sorted(item.workflow_id for item in host.get_workflow_registry().list()),
                     ["wf-a", "wf-b"],
@@ -718,9 +718,8 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(route["agent_id"], "research")
                     self.assertEqual(result["response"]["text"], "research-ok")
 
-                    # The classifier reads the host's agents.
-                    text = router.requests[0].messages[0].content[0].data["text"]
-                    self.assertIn("AGENTS\n- research", text)
+                    # The companion's system prompt lists the host's agents.
+                    self.assertIn("AGENTS\n- research", router.requests[0].system)
 
                     # Every event the host's processes write is stamped with
                     # the id this build of the host took.
@@ -853,7 +852,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     await host.close()
 
-    async def test_a_host_with_no_agents_routes_nothing(self) -> None:
+    async def test_a_route_to_no_member_fails_and_starts_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 host = HostBuilder().build()
@@ -864,7 +863,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     request_id = await client.post_request("delegate", session_id="s-2", **TEST_IDENTITY)
                     events = await _collect_events(client, request_id, timeout=5)
                     self.assertEqual(events[-1]["event"], "request.error")
-                    self.assertIn("it has none", str(events[-1]["data"]["error"]))
+                    self.assertIn("is not a route", str(events[-1]["data"]["error"]))
                     store = host.get_runtime_store()
                     self.assertEqual(await store.list_child_requests(request_id), [])
                 finally:

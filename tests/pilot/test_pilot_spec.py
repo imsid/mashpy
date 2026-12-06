@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from mash.agents import EvalAgentSpec, EvalJudgeAgentSpec
 from mash.agents.companion import COMPANION_AGENT_ID, CompanionSpec
+from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 from mash.agents.masher import EVAL_AGENT_ID, EVAL_JUDGE_AGENT_ID
 from mash.core.llm import LLMProvider
 from mash.core.llm.types import LLMRequest, LLMResponse
@@ -78,11 +79,14 @@ def test_host_has_the_guide_the_builder_and_the_changelog_workflow() -> None:
                 BUILDER_AGENT_ID,
                 EVAL_AGENT_ID,
                 EVAL_JUDGE_AGENT_ID,
+                WORKFLOW_MANAGER_AGENT_ID,
                 COMPANION_AGENT_ID,
             }
             assert CHANGELOG_AGENT_ID in host.list_registered_agents()
             # The companion routes every message to these agents and workflows.
-            assert host.member_agent_ids() == [PILOT_AGENT_ID, BUILDER_AGENT_ID]
+            assert host.member_agent_ids() == [
+                PILOT_AGENT_ID, BUILDER_AGENT_ID, WORKFLOW_MANAGER_AGENT_ID
+            ]
             assert CHANGELOG_WORKFLOW_ID in host.member_workflow_ids()
         finally:
             asyncio.run(host.close())

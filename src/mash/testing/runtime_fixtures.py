@@ -116,33 +116,23 @@ class DeterministicAgentSpec(AgentSpec):
 
 
 class RoutingLLMProvider(LLMProvider):
-    """The companion's model in tests: it answers the classifier, the
-    workflow input call and the compose call with structured output, and makes
-    no other call.
+    """The companion's model in tests: it answers the companion's one
+    structured output call and makes no other call.
 
-    ``route`` is the classifier's answer, or a function of the user's message
-    that returns it. ``workflow_input`` is the input call's answer.
-    ``compose`` is the compose call's answers, one per call, the last repeated.
-    ``report`` is the report call's text, for a run's exit event.
-    ``schedule`` answers the schedule change call: a function of the open
-    schedules' ids that returns the call's output.
+    ``route`` is the call's route (a member agent id or ``answer``), or a
+    function of the user's message that returns it. ``answer`` is the reply
+    when the route is ``answer``.
     """
 
     def __init__(
         self,
         route: str | Callable[[str], str],
         *,
-        workflow_input: dict[str, Any] | None = None,
-        compose: list[dict[str, Any]] | None = None,
-        report: str = "The run finished.",
-        schedule: Callable[[list[str]], dict[str, Any]] | None = None,
+        answer: str = "Here is my answer.",
         delay_seconds: float = 0.0,
     ) -> None:
         self._route = route
-        self._schedule = schedule
-        self._report = report
-        self._workflow_input = dict(workflow_input or {})
-        self._compose = list(compose or [])
+        self._answer = answer
         self._delay_seconds = delay_seconds
         self.requests: list[LLMRequest] = []
 
@@ -152,29 +142,17 @@ class RoutingLLMProvider(LLMProvider):
 
     @staticmethod
     def message_of(request: LLMRequest) -> str:
-        """The user's message in a classifier or input call."""
-        text = "".join(
+        """The new message: the call's last user message."""
+        return "".join(
             block.data.get("text", "") for block in request.messages[-1].content if block.type == "text"
         )
-        return text.rsplit("MESSAGE\n", 1)[-1]
 
     async def send(self, request: LLMRequest) -> LLMResponse:
         self.requests.append(request)
         if self._delay_seconds:
             await asyncio.sleep(self._delay_seconds)
-        schema = (request.provider_options or {}).get("structured_output") or {}
-        if "route" in (schema.get("properties") or {}):
-            route = self._route(self.message_of(request)) if callable(self._route) else self._route
-            text = json.dumps({"route": route})
-        elif "report" in (schema.get("properties") or {}):
-            text = json.dumps({"report": self._report})
-        elif "reply" in (schema.get("properties") or {}) and self._schedule is not None:
-            ids = [i for i in schema["properties"]["schedule_id"]["enum"] if i]
-            text = json.dumps(self._schedule(ids))
-        elif "steps" in (schema.get("properties") or {}):
-            text = json.dumps(self._compose.pop(0) if len(self._compose) > 1 else self._compose[0])
-        else:
-            text = json.dumps(self._workflow_input)
+        route = self._route(self.message_of(request)) if callable(self._route) else self._route
+        text = json.dumps({"route": route, "answer": self._answer if route == "answer" else ""})
         return LLMResponse(
             thought_summary="",
             text=text,
@@ -286,3 +264,12 @@ def patch_companion_llm(provider: LLMProvider):
     from mash.agents.companion import CompanionSpec
 
     return patch.object(CompanionSpec, "build_llm", lambda self: provider)
+
+
+def patch_workflow_manager_llm(provider: LLMProvider):
+    """Run the workflow manager on ``provider``; enter it before the host starts."""
+    from unittest.mock import patch
+
+    from mash.agents.workflow_manager import WorkflowManagerSpec
+
+    return patch.object(WorkflowManagerSpec, "build_llm", lambda self: provider)

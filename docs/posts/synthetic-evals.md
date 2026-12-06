@@ -25,7 +25,7 @@ The system lives entirely inside Mash, opt-in per host with `HostBuilder.enable_
 
 ### Host
 
-A host is the agents and workflows deployed together. It is the unit of deployment and the unit of evaluation. When a user request arrives, the built-in companion classifies it and routes it to one of the host's agents or workflows.
+A host is the agents and workflows deployed together. It is the unit of deployment and the unit of evaluation. When a user request arrives, the built-in companion routes it to one of the host's agents, the built-in workflow manager among them, or answers it.
 
 ```
 Host: travel-assistant

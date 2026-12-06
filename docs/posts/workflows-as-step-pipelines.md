@@ -233,9 +233,9 @@ Cancel ends it for good and stops its run in flight at the next step.
 ## Composed workflows
 
 Carol's price watch has no registered workflow. The
-[companion](companion.md) classifies her message as `compose` and makes one
-structured output call that writes the workflow from the host's agents, its
-registered code steps and sandbox code. For her message it writes two steps
+[companion](companion.md) hands her message to the workflow manager, which
+writes the workflow from the host's agents, its registered code steps and
+sandbox code and starts it with `compose_workflow`. For her message it writes two steps
 and a schedule:
 
 - an agent step on `researcher`, with the instruction to find the team plan's

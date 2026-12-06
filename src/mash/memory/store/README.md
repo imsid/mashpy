@@ -75,8 +75,8 @@ Current backend status:
   - `signals`
   - `context_tokens`: the size of the turn's context, the input and output
     tokens of its last model call
-  - `metadata`: `type` is `summary` for a board summary, `workflow_result` for
-    a workflow run the companion started, `failed_request` for a failed request
+  - `metadata`: `type` is `summary` for a board summary, `failed_request` for
+    a failed request
   - `tokens`: the entry's size on the board
 - Sets:
   - `seq`: the session's next number, 1 for its first entry. The unique index

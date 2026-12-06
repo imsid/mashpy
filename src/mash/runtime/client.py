@@ -586,6 +586,7 @@ class WorkflowRelayClient:
         *,
         parent_request_id: str,
         workflow_input: Dict[str, Any],
+        max_attempts: int = 1,
         dedup_key: Optional[str] = None,
         timeout: float = 30.0,
     ) -> dict[str, Any]:
@@ -593,6 +594,7 @@ class WorkflowRelayClient:
         payload: Dict[str, Any] = {
             "parent": {"request_id": parent_request_id},
             "input": dict(workflow_input),
+            "max_attempts": max_attempts,
         }
         if dedup_key is not None:
             payload["dedup_key"] = dedup_key
@@ -653,6 +655,39 @@ class WorkflowRelayClient:
             raise self._error("POST composed run", response)
         return response.json()
 
+    async def post_workflow_schedule(
+        self,
+        workflow_id: str,
+        *,
+        parent_request_id: str,
+        workflow_input: Dict[str, Any],
+        cron: str,
+        until: Optional[float] = None,
+        run_now: bool = False,
+        max_attempts: int = 1,
+        dedup_key: Optional[str] = None,
+        timeout: float = 30.0,
+    ) -> dict[str, Any]:
+        """Schedule a member workflow for the parent request; a known
+        ``dedup_key`` returns its schedule.
+
+        Raises ``WorkflowInputError`` for input the workflow refuses and
+        ``WorkflowDefinitionRefusedError`` for a cron, end or workflow the
+        host refuses to schedule.
+        """
+        return await self._schedule(
+            f"{self.base_url}/workflow/{workflow_id}/schedule",
+            {},
+            parent_request_id=parent_request_id,
+            workflow_input=workflow_input,
+            cron=cron,
+            until=until,
+            run_now=run_now,
+            max_attempts=max_attempts,
+            dedup_key=dedup_key,
+            timeout=timeout,
+        )
+
     async def post_composed_schedule(
         self,
         definition: Dict[str, Any],
@@ -673,9 +708,36 @@ class WorkflowRelayClient:
         ``WorkflowDefinitionRefusedError`` for a definition or cron the host
         refuses.
         """
+        return await self._schedule(
+            f"{self.base_url}/workflow-schedules",
+            {"definition": dict(definition)},
+            parent_request_id=parent_request_id,
+            workflow_input=workflow_input,
+            cron=cron,
+            until=until,
+            run_now=run_now,
+            max_attempts=max_attempts,
+            dedup_key=dedup_key,
+            timeout=timeout,
+        )
+
+    async def _schedule(
+        self,
+        url: str,
+        workflow: Dict[str, Any],
+        *,
+        parent_request_id: str,
+        workflow_input: Dict[str, Any],
+        cron: str,
+        until: Optional[float],
+        run_now: bool,
+        max_attempts: int,
+        dedup_key: Optional[str],
+        timeout: float,
+    ) -> dict[str, Any]:
         payload: Dict[str, Any] = {
             "parent": {"request_id": parent_request_id},
-            "definition": dict(definition),
+            **workflow,
             "input": dict(workflow_input),
             "cron": cron,
             "until": until,
@@ -685,11 +747,9 @@ class WorkflowRelayClient:
         if dedup_key is not None:
             payload["dedup_key"] = dedup_key
         try:
-            response = await self._session().post(
-                f"{self.base_url}/workflow-schedules", json=payload, timeout=timeout
-            )
+            response = await self._session().post(url, json=payload, timeout=timeout)
         except httpx.HTTPError as exc:
-            raise AgentUnavailableError(f"POST composed schedule failed: {exc}") from exc
+            raise AgentUnavailableError(f"POST workflow schedule failed: {exc}") from exc
         if response.status_code == 422:
             try:
                 error = response.json().get("error") or {}
@@ -699,7 +759,7 @@ class WorkflowRelayClient:
         if response.status_code == 400:
             raise WorkflowDefinitionRefusedError(AgentClient._extract_message(response))
         if response.status_code not in (200, 202):
-            raise self._error("POST composed schedule", response)
+            raise self._error("POST workflow schedule", response)
         return response.json()
 
     async def list_session_schedules(

@@ -73,7 +73,8 @@ CHANGELOG = WorkflowSpec(
 ```
 
 Register with `HostBuilder().workflow(CHANGELOG)`. The workflow becomes one of
-the host's members, so the companion can route a message to it. Agent-step
+the host's members: the built-in workflow manager runs and schedules it for a
+conversation, and the companion lists it under the manager. Agent-step
 agents are auto-registered from their `agent_spec`.
 
 A host built from workflows alone is a supported deploy shape:
@@ -138,12 +139,12 @@ steps work this way.
 ## Composed workflows
 
 `start_run` and `create_schedule` also take a `WorkflowDefinition` instead
-of a workflow id: a workflow the companion composed from the host's agents
-(agent steps), its registered code steps (code references) and sandbox code.
-It runs without being registered. Its `workflow_id` is a lowercase slug (the
-companion's start with `composed-`) that no registered workflow uses; its
-input is checked against the definition's `input_schema`. Only the companion
-starts or schedules one, through `POST /h2a/workflow-runs` and
+of a workflow id: a workflow the workflow manager composed from the host's
+agents (agent steps), its registered code steps (code references) and sandbox
+code. It runs without being registered. Its `workflow_id` is a lowercase slug
+(the manager's start with `composed-`) that no registered workflow uses; its
+input is checked against the definition's `input_schema`. Only the workflow
+manager starts or schedules one, through `POST /h2a/workflow-runs` and
 `POST /h2a/workflow-schedules`, which copy the parent request's app, policy
 and session. Run reads (`get_run`, `list_runs`, `cancel_run`,
 `resume_run`, the step events and the stream) work for composed runs as for
@@ -269,10 +270,11 @@ runner posts each through `EventService.post_event`:
   `next_fire_at`, `fires`, `failures`);
 - the app and policy.
 
-The event queues behind whatever runs in the session. The companion doesn't
-classify it: it writes the user a report from the board and the event's
-metadata, and puts the event line and the report on the board as one entry,
-labelled `workflow exit`. Agent steps never run in the origin session: they
+The event queues behind whatever runs in the session. The companion routes it
+to the workflow manager with no model call. The manager writes the user a
+report from the board and the event line, reading the full output with
+`manage_workflow` when it needs it, and its turn goes on the board as one
+entry, labelled `workflow exit`. Agent steps never run in the origin session: they
 share `run_session_id(run_id)`, so runs never write to the conversation's
 board.
 

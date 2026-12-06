@@ -105,6 +105,17 @@ class HostBuilder:
             host.register_workflow(
                 cortex.build_cortex_build_workflow(cortex_agent_spec.runtime_context)
             )
+        # The workflow manager runs, schedules and composes the host's
+        # workflows. It is a member, so the companion routes to it like any
+        # agent; it reads the host as built, so it goes after the app's agents
+        # and workflows.
+        manager = importlib.import_module("mash.agents.workflow_manager")
+        host.register_agent(
+            manager.WorkflowManagerSpec(host),
+            metadata=manager.build_workflow_manager_metadata(),
+            agent_id=manager.WORKFLOW_MANAGER_AGENT_ID,
+            member=True,
+        )
         # The companion routes every event, so every host has it.
         companion = importlib.import_module("mash.agents.companion")
         host.register_agent(

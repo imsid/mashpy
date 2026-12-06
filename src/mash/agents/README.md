@@ -13,25 +13,32 @@
   [`masher/README.md`](masher/README.md).
 
 - `companion`: the built-in router `CompanionSpec`, registered on every
-  host. Every event posted to a host starts on it. It runs no agent loop: its
-  request classifies the message with one structured output call over an enum
-  of the host's member agent ids, member workflow ids, `compose`, `runs`,
-  `schedule`, `about` and `unclear` (`classifier.py` holds the prompts, schemas and the
-  text it answers with), then starts the chosen agent's request in the
-  conversation's session, starts the chosen workflow's run and returns,
-  composes a workflow from the host's agents and code steps and starts it,
-  lists the conversation's runs (`runs`, no model call), edits, pauses,
-  resumes or cancels one of the conversation's schedules (`schedule`, one more
-  call with `SCHEDULE_PROMPT`), answers `about` from
-  the host's descriptions or asks the user to pick an agent. A run reports
-  back to the conversation with an exit event when it ends. The companion
-  doesn't route that event: it writes the user a report on the run with one
-  call (`REPORT_PROMPT`) and puts it on the board. The flow itself is
+  host. Every event posted to a host starts on it. It runs no agent loop and
+  has no tools. An event that names an agent goes to that agent, and a
+  workflow run's exit event goes to the workflow manager, with no model call.
+  Any other message gets one structured output call (`routing.py` holds the
+  prompt and schema): the system prompt lists the host's member agents, with
+  the host's workflows under the workflow manager, and the board follows as
+  messages. The output is a member agent id, and the companion starts that
+  agent's request in the conversation's session with the message unchanged,
+  or `answer`, and the companion answers from its prompt and the board and
+  writes the answer on the board. The flow itself is
   `mash.runtime.engine.route`.
   Its `AgentConfig.compaction_token_threshold` (100k) is the board's: it
   writes a conversation's board summary with its own model once the last
   entry's `board_tokens` reaches it. `COMPANION_AGENT_<PROVIDER>_MODEL` sets
-  the classifier's model.
+  its model.
+
+- `workflow_manager`: `WorkflowManagerSpec`, registered on every host as a
+  member agent, `workflow-manager`. It runs the normal request loop with
+  `manage_workflow` (run a registered workflow once or on a cron schedule;
+  list, pause, resume, edit or cancel the conversation's runs and schedules),
+  `compose_workflow` (write a workflow from the host's agents, sandbox steps
+  and code steps, checked with `validate_definition`, then run or schedule
+  it) and `AskUser`. Its system prompt lists the host's workflows with their
+  input schemas, and its agents and code steps for composing; it is built once
+  per process. It reports on a run when the run's exit event reaches it. It
+  uses the companion's model. Only it has workflow tools.
 
 ## Package Boundary
 - Built-in agents should compose `mash.runtime`, `mash.tools`, `mash.memory`, and `mash.logging`.

@@ -12,8 +12,8 @@ from ...core.config import SystemPrompt
 class AgentMetadata:
     """Self-description an agent supplies at registration.
 
-    The companion routes by it: its classifier reads each of the host's
-    agents' metadata, and ``about`` answers from it.
+    The companion routes by it: its system prompt lists each of the host's
+    agents with their metadata.
     """
 
     display_name: str

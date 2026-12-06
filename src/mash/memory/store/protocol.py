@@ -8,12 +8,6 @@ from ..search.types import SearchColumn
 
 # An entry with this metadata ``type`` summarizes the board before it.
 BOARD_SUMMARY = "summary"
-# An entry with this metadata ``type`` records a workflow run the companion
-# started: its inputs and outcome.
-WORKFLOW_RESULT = "workflow_result"
-# An entry with this metadata ``type`` is the companion's report on a run that
-# ended: the run's exit event and what the companion told the user.
-WORKFLOW_REPORT = "workflow_report"
 
 
 class MemoryStore(Protocol):

@@ -85,7 +85,7 @@ Every interaction is one of four types, each with a defined answer shape and a t
 
 An approval waits 300 seconds and an `AskUser` question 3600 seconds. A browser handoff has no timeout of its own. The request's policy caps all of them with `wait_max_seconds`, which [the policies post](policies-sandbox-browser.md) covers, so an unanswered approval is a denial at the earlier of the two.
 
-The companion uses the same types. When the classifier answers `unclear`, it asks the user to pick an agent with a `choice` interaction, and when a workflow input is missing a required field, it asks with an `info` interaction.
+The workflow manager uses the same types: when a workflow's input is missing a required value, it asks with `AskUser`.
 
 ## The pause machinery
 

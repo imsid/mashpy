@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from mash.agents.companion import COMPANION_AGENT_ID, CompanionSpec, build_companion_metadata
+from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 from mash.core.llm import AnthropicProvider
 from mash.runtime import HostBuilder
 from mash.testing.runtime_fixtures import build_spec, metadata
@@ -24,11 +25,14 @@ class HostAgentsTests(unittest.TestCase):
     def test_every_host_has_the_companion_and_routes_to_its_own_agents(self) -> None:
         host = _builder().build()
 
-        self.assertEqual(host.member_agent_ids(), ["pilot", "builder"])
-        self.assertEqual(host.members()["agents"], ["pilot", "builder"])
+        members = ["pilot", "builder", WORKFLOW_MANAGER_AGENT_ID]
+        self.assertEqual(host.member_agent_ids(), members)
+        self.assertEqual(host.members()["agents"], members)
         self.assertIn(COMPANION_AGENT_ID, host.list_registered_agents())
         self.assertNotIn(COMPANION_AGENT_ID, host.member_agent_ids())
         self.assertIn(COMPANION_AGENT_ID, HostBuilder().build().list_registered_agents())
+        # Every host has the workflow manager too, as a member.
+        self.assertEqual(HostBuilder().build().member_agent_ids(), [WORKFLOW_MANAGER_AGENT_ID])
 
     def test_each_build_takes_a_new_host_id(self) -> None:
         first, second = _builder().build(), _builder().build()
@@ -51,8 +55,8 @@ class CompanionSpecTests(unittest.TestCase):
         self.assertFalse(spec.enable_sandbox())
         self.assertEqual(spec.browser_sites(), [])
         self.assertEqual(spec.build_skills().list_skills(), [])
-        self.assertIn("about", config.system_prompt)
-        self.assertIn("unclear", config.system_prompt)
+        self.assertIn("answer", config.system_prompt)
+        self.assertIn("workflow-manager", config.system_prompt)
         self.assertTrue(build_companion_metadata().description)
 
     def test_low_thinking_on_gemini_only(self) -> None:
@@ -126,7 +130,7 @@ class CompanionWorkflowTests(unittest.TestCase):
         self.assertIn("changelog", workflows)
         # Cortex's build workflow and the eval agents are not routed to.
         self.assertNotIn("cortex-build", workflows)
-        self.assertEqual(host.member_agent_ids(), ["pilot", "builder"])
+        self.assertEqual(host.member_agent_ids(), ["pilot", "builder", WORKFLOW_MANAGER_AGENT_ID])
 
 
 if __name__ == "__main__":

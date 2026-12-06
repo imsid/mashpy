@@ -277,8 +277,8 @@ from the library:
 - `/` opens the command menu with each command's description, filtered as you
   type.
 - `@` at the start of a message opens the menu of the host's agents.
-  `@pilot fly it` sends `fly it` to `pilot` without the companion classifying
-  it; the next message is classified as usual. A name that is not one of the
+  `@pilot fly it` sends `fly it` to `pilot` with no companion model call; the
+  next message goes through the companion as usual. A name that is not one of the
   host's agents is refused before anything is posted.
 - History is kept per app in `~/.mash/history/`.
 
