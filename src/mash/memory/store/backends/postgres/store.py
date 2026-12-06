@@ -751,8 +751,15 @@ class PostgresStore(MemoryStore):
         ]
 
     async def list_sessions(
-        self, agent_id: str, *, limit: int, app_id: Optional[str] = None
+        self,
+        agent_id: str,
+        *,
+        limit: int,
+        app_id: Optional[str] = None,
+        session_ids: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, Any]]:
+        if session_ids is not None and not session_ids:
+            return []
         params: List[Any] = [agent_id]
         app_filter = ""
         if app_id is not None:
@@ -765,6 +772,10 @@ class PostgresStore(MemoryStore):
                         AND u.app_id = %s
                   )"""
             params.append(app_id)
+        if session_ids is not None:
+            app_filter += """
+                  AND s.session_id = ANY(%s)"""
+            params.append(list(session_ids))
         params.append(int(limit))
         await self.open()
         async with self._pool.connection() as conn:
@@ -800,9 +811,21 @@ class PostgresStore(MemoryStore):
         ]
 
     async def list_board_sessions(
-        self, *, limit: int, app_id: Optional[str] = None
+        self,
+        *,
+        limit: int,
+        app_id: Optional[str] = None,
+        session_ids: Optional[Sequence[str]] = None,
     ) -> List[Dict[str, Any]]:
+        if session_ids is not None and not session_ids:
+            return []
         params: List[Any] = []
+        # Narrows the sessions before they are grouped.
+        id_filter = ""
+        if session_ids is not None:
+            id_filter = """
+                    WHERE s.session_id = ANY(%s)"""
+            params.append(list(session_ids))
         app_filter = ""
         if app_id is not None:
             app_filter = """
@@ -822,7 +845,7 @@ class PostgresStore(MemoryStore):
                            SUM(m.turn_count) AS turn_count,
                            MAX(m.last_activity_at) AS last_activity_at
                     FROM sessions AS s
-                    JOIN memory_session AS m ON m.session_id = s.session_id
+                    JOIN memory_session AS m ON m.session_id = s.session_id{id_filter}
                     GROUP BY s.session_id
                 )
                 SELECT c.session_id, c.turn_count, c.last_activity_at,

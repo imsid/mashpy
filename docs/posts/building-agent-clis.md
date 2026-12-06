@@ -85,6 +85,45 @@ The app name appears in its header and names its history file under
 `~/.mash/history/`. Operator commands are omitted unless the app sets
 `operator_commands=True`.
 
+## Sessions the app records
+
+The CLI makes up the id of each session it starts: `repl` without a session,
+`/new`, and `run` without a session. An app that keeps its own record of
+sessions, such as which of its users started each one, passes `new_session`,
+and the CLI calls it for every one of those ids:
+
+```python
+def new_session() -> str:
+    session_id = f"my-app:{uuid4()}"
+    db.insert_session(session_id, user=current_user())
+    return session_id
+
+app = App(name="my-app", new_session=new_session)
+```
+
+The row exists before the session's first message. If `new_session` raises,
+no session starts: `repl` and `run` exit with the error, and `/new` prints it
+and stays in the session it was in. A client that posts to the API directly
+needs none of this: it names each session's id itself.
+
+The same record decides what the user can go back to. Without more, the
+CLI lists every session of the app, so users who share an app id see each
+other's sessions in `--resume` and `/resume`. `list_sessions` returns the ids
+the current user may open:
+
+```python
+app = App(
+    name="my-app",
+    new_session=new_session,
+    list_sessions=lambda: db.session_ids_for(current_user()),
+)
+```
+
+`--continue`, `--resume`, `/resume`, `run --continue` and `sessions` list
+only those. The app says which sessions; the host keeps the ones it has and
+orders them by last activity, with each one's first message and turns for
+the picker.
+
 ## Extend the REPL
 
 A `Command` handler receives the current `CLIContext` and parsed argument

@@ -365,8 +365,11 @@ class FakeHost:
         self.calls.append(("compact_session", (agent_id, session_id)))
         return {"summary_text": self.summary, "trace_id": "t-compact"}
 
-    def list_sessions(self, agent_id, *, app_id=None, limit=None):
+    def list_sessions(self, agent_id, *, app_id=None, limit=None, session_ids=None):
         self.calls.append(("list_sessions", (agent_id, app_id, limit)))
+        if session_ids is not None:
+            self.calls.append(("session_ids", list(session_ids)))
+            return [s for s in self.sessions if s.get("session_id") in session_ids]
         return list(self.sessions)
 
     def _entries(self, session_id):

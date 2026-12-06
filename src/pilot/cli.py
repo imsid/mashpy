@@ -13,7 +13,7 @@ from typing import Any, Sequence
 from mash.cli.client import MashHostClient
 from mash.cli.config import load_config
 from mash.cli.render import RichRenderer
-from mash.cli.session import Repl, Target
+from mash.cli.session import Repl, Target, new_session_id
 
 
 PILOT_DEFAULT_API_BASE_URL = os.environ.get(
@@ -131,7 +131,7 @@ def _run_repl(args: argparse.Namespace, client: MashHostClient, base_url: str) -
         )
     target = Target(
         api_base_url=base_url,
-        session_id=args.session_id or Repl.new_session_id(),
+        session_id=args.session_id or new_session_id(),
         app_id=app_id,
         policy_id=policy_id,
     )

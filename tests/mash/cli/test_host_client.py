@@ -510,6 +510,17 @@ class MashHostClientRouteTests(unittest.TestCase):
         self.assertIn("app_id=app-1", str(session.calls[1]["url"]))
         self.assertIn("limit=20", str(session.calls[1]["url"]))
 
+    def test_list_sessions_with_ids_posts_a_lookup(self) -> None:
+        client, session = self._client({"data": {"sessions": [{"session_id": "s-1"}]}})
+        listed = client.list_sessions("companion", app_id="app-1", limit=20, session_ids=["s-1", "s-2"])
+        self.assertEqual(listed, [{"session_id": "s-1"}])
+        [call] = session.calls
+        self.assertEqual(call["method"], "POST")
+        self.assertTrue(call["url"].endswith("/api/v1/agent/companion/sessions/lookup"))
+        self.assertEqual(
+            call["json"], {"session_ids": ["s-1", "s-2"], "app_id": "app-1", "limit": 20}
+        )
+
     def test_list_workflow_runs_reads_the_runs_route(self) -> None:
         client, session = self._client(
             {"data": {"runs": [{"run_id": "run-1", "dedup_key": "r-1-0-0"}]}}

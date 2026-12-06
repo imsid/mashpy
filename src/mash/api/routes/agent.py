@@ -16,10 +16,12 @@ from mash.runtime.client import (
 from mash.runtime.events import build_reasoning_trace
 from mash.memory.signals import build_default_signal_collector
 from mash.runtime import sessions
+from mash.sessions.models import validate_session_id
 
 from .common import (
     APIError,
     CompactSessionRequest,
+    SessionLookupRequest,
     build_runtime_event_sse_payload,
     get_client,
     parse_limit,
@@ -216,6 +218,37 @@ def build_agent_router() -> APIRouter:
                     agent_id=resolved_agent_id,
                     limit=resolved_limit,
                     app_id=normalize_optional_text(app_id),
+                ),
+                "limit": resolved_limit,
+            }
+        )
+
+    @router.post("/agent/{agent_id}/sessions/lookup")
+    async def lookup_sessions(
+        request: Request, agent_id: str, body: SessionLookupRequest
+    ) -> dict[str, Any]:
+        """The sessions the caller names, listed as ``GET .../sessions`` lists
+        them. The ids go in the body: an app may name hundreds."""
+        resolved_agent_id, store = _session_store(request, agent_id)
+        resolved_limit = parse_limit(
+            body.limit, default=SESSIONS_DEFAULT_LIMIT, max_value=SESSIONS_MAX_LIMIT
+        )
+        session_ids = []
+        for session_id in body.session_ids:
+            try:
+                session_ids.append(validate_session_id(session_id))
+            except ValueError as exc:
+                raise APIError(
+                    code="INVALID_REQUEST", message=str(exc), status_code=400
+                ) from exc
+        return success(
+            {
+                "sessions": await sessions.list_sessions(
+                    store,
+                    agent_id=resolved_agent_id,
+                    limit=resolved_limit,
+                    app_id=normalize_optional_text(body.app_id),
+                    session_ids=session_ids,
                 ),
                 "limit": resolved_limit,
             }

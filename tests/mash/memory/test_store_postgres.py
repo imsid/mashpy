@@ -413,6 +413,13 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([s["session_id"] for s in everyone], ["s-b", "s-a"])
         self.assertEqual(everyone[0]["first_message"], "first of b")
         self.assertEqual([s["session_id"] for s in mine], ["s-a"])
+        named = await self.store.list_sessions(
+            agent_id=self.agent_id, limit=10, session_ids=["s-a", "s-z"]
+        )
+        self.assertEqual([s["session_id"] for s in named], ["s-a"])
+        self.assertEqual(
+            await self.store.list_sessions(agent_id=self.agent_id, limit=10, session_ids=[]), []
+        )
         # The first turn's message, clipped.
         self.assertTrue(mine[0]["first_message"].startswith("first of a xxx"))
         self.assertEqual(len(mine[0]["first_message"]), 200)
@@ -804,6 +811,14 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
             (conversation, 2, 10, "first message"),
         )
         self.assertEqual(await self.store.list_board_sessions(limit=50, app_id="nobody"), [])
+        named = await self.store.list_board_sessions(
+            limit=50, app_id="app-board", session_ids=[conversation, own]
+        )
+        self.assertEqual([r["session_id"] for r in named], [conversation])
+        self.assertEqual(
+            await self.store.list_board_sessions(limit=50, session_ids=[own]), []
+        )
+        self.assertEqual(await self.store.list_board_sessions(limit=50, session_ids=[]), [])
 
     def _delete_session_row(self, session_id: str) -> None:
         with psycopg.connect(self.database_url, autocommit=True) as conn:

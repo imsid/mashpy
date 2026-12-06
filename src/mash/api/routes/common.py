@@ -62,6 +62,21 @@ class CompactSessionRequest(BaseModel):
     reason: str = "manual"
 
 
+# The most session ids one lookup names.
+SESSION_LOOKUP_MAX_IDS = 1000
+
+
+class SessionLookupRequest(BaseModel):
+    """``POST /agent/{agent_id}/sessions/lookup``: these sessions, most
+    recently active first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_ids: list[str] = Field(max_length=SESSION_LOOKUP_MAX_IDS)
+    app_id: Optional[str] = None
+    limit: Optional[int] = None
+
+
 class RunWorkflowRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

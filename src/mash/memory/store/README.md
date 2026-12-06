@@ -159,8 +159,10 @@ Behavior:
 
 ### Session Listing And Trace Lookup
 
-`list_sessions(agent_id, *, limit) -> list[dict]`
+`list_sessions(agent_id, *, limit, app_id=None, session_ids=None) -> list[dict]`
 - Returns the app's `limit` most recently active sessions, newest first.
+  `app_id` keeps the sessions with that app's turns, `session_ids` only those
+  sessions; an empty `session_ids` returns none.
 - The Postgres store reads them from `memory_session`, one row per app and
   session that `append_entry` updates in the turn's transaction, so the cost
   follows `limit`, not the number of turns.
@@ -170,11 +172,12 @@ Behavior:
   - `last_activity_at`
   - `context_tokens`: the latest turn's
 
-`list_board_sessions(*, limit, app_id=None) -> list[dict]`
+`list_board_sessions(*, limit, app_id=None, session_ids=None) -> list[dict]`
 - The host's conversations, newest first: sessions in the `sessions` table,
   each row counting every agent's entries, with `context_tokens` set to the
-  last entry's `board_tokens` and `first_message` from entry 1. The runtime
-  answers the companion's session list with it.
+  last entry's `board_tokens` and `first_message` from entry 1. `app_id` and
+  `session_ids` narrow them as in `list_sessions`. The runtime answers the
+  companion's session list with it.
 
 `get_latest_session(agent_id) -> dict | None`
 - Convenience wrapper returning the first item from `list_sessions(agent_id, limit=1)`.
