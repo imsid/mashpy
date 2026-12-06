@@ -101,7 +101,6 @@ def _board_entry(entry: dict[str, Any]) -> dict[str, Any]:
         "agent_id": entry["agent_id"],
         "author": entry_author(entry),
         "kind": kind,
-        "workflow_id": meta.get("workflow_id") if kind == "workflow" else None,
         "created_at": entry["created_at"],
         "tokens": entry["tokens"],
         "board_tokens": entry["board_tokens"],

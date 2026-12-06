@@ -24,10 +24,10 @@ read another's tool calls. They share the conversation's board.
 A conversation's board is the session's rows in `memory_turns`, numbered by
 `seq`. Every request the companion routes writes one entry when it commits:
 the user's message, the final reply, and the agent that wrote it as the
-author. A workflow route writes one entry when it starts the run or the
-schedule, with its input, and the companion writes another for each report
-that comes back, with the event line and its report. Both are authored by the
-companion.
+author. The workflow manager's turns are entries like any agent's: the run it
+started, and its report when the run's exit event comes back, with the exit
+line as the message. When the companion answers a message itself, its answer
+is an entry authored by `companion`.
 
 Tool calls, tool results and thinking stay in each request's event log. The
 board holds what was said. When the researcher needs the numbers behind the
@@ -101,9 +101,9 @@ The context load records the number of the last entry it read as
 reads the board up to that number, so it rebuilds the context it first saw
 even if other entries landed while it was down.
 
-The companion reads the same board, rendered as text in the classifier's
-`BOARD` section. That is how a follow-up finds the agent that wrote the entry
-it follows.
+The companion reads the same board, as the same messages, after its system
+prompt. That is how a follow-up finds the agent that wrote the entry it
+follows.
 
 ## Older entries
 
@@ -122,8 +122,8 @@ another request's event log.
 
 ## The summary
 
-Only the companion compacts. As its request starts, before it classifies the
-message, it checks the board's last entry:
+Only the companion compacts. After each turn ends, the host checks the
+board's last entry:
 
 ```python
 # src/mash/memory/board.py: compact_board (trimmed)

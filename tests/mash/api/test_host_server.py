@@ -221,19 +221,22 @@ def test_health_and_agent_contract() -> None:
             assert health.status_code == 200
             payload = health.json()["data"]
             assert payload["service"] == "mash-api"
-            assert len(payload["deployment"]["agents"]) == 5
+            assert len(payload["deployment"]["agents"]) == 6
             host = payload["deployment"]["host"]
             # The id is this boot's, internal and generated.
             assert host["host_id"]
-            assert host["agents"] == ["primary", "research"]
+            assert host["agents"] == ["primary", "research", "workflow-manager"]
             assert host["workflows"] == MASHER_WORKFLOW_IDS
 
             agents = client.get("/api/v1/agent")
             assert agents.status_code == 200
-            assert len(agents.json()["data"]["agents"]) == 5
+            assert len(agents.json()["data"]["agents"]) == 6
             assert {
                 item["agent_id"] for item in agents.json()["data"]["agents"]
-            } == {"primary", "research", "eval-agent", "eval-judge-agent", "companion"}
+            } == {
+                "primary", "research", "eval-agent", "eval-judge-agent", "workflow-manager",
+                "companion",
+            }
 
             static_dir = get_admin_static_dir()
             asset_paths = sorted(
@@ -258,7 +261,9 @@ def test_host_route_describes_the_members() -> None:
             assert described.status_code == 200
             payload = described.json()["data"]
             assert payload["host_id"]
-            assert [item["agent_id"] for item in payload["agents"]] == ["primary", "research"]
+            assert [item["agent_id"] for item in payload["agents"]] == [
+                "primary", "research", "workflow-manager"
+            ]
             assert payload["agents"][1]["metadata"]["display_name"] == "Research"
             assert payload["workflows"] == []
 
@@ -277,9 +282,11 @@ def test_host_snapshot_route_returns_live_members_and_specs() -> None:
             assert response.status_code == 200
             payload = response.json()["data"]
             composition = payload["host_composition"]
-            assert composition["agents"] == ["primary", "research"]
+            assert composition["agents"] == ["primary", "research", "workflow-manager"]
             assert composition["workflows"] == []
-            assert set(payload["agent_spec_snapshot"]) == {"companion", "primary", "research"}
+            assert set(payload["agent_spec_snapshot"]) == {
+                "companion", "primary", "research", "workflow-manager"
+            }
 
 
 def test_the_hosts_workflows_are_the_ones_it_registered() -> None:
@@ -1201,7 +1208,9 @@ def test_workflow_only_pool_serves_and_completes_runs() -> None:
                 listed_agents = client.get("/api/v1/agent")
                 assert listed_agents.status_code == 200
                 # Only the companion, which every host has for its hosts.
-                assert [a["agent_id"] for a in listed_agents.json()["data"]["agents"]] == ["companion"]
+                assert [a["agent_id"] for a in listed_agents.json()["data"]["agents"]] == [
+                    "workflow-manager", "companion"
+                ]
 
                 listed = client.get("/api/v1/workflow")
                 assert listed.status_code == 200

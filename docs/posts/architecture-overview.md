@@ -136,14 +136,14 @@ event binds the thread to the policy.
 statuses and the stream.
 
 **Companion.** When the event reaches the front of its session, the host
-starts it as a request on the companion. The companion runs no agent loop. It
-makes one structured output call whose only field is an enum of the host's
-agent ids, workflow ids, `compose`, `runs`, `schedule`, `about` and `unclear`, with the
-agents' metadata, the board and the message as input. It picks `analyst`, starts the analyst's
+starts it as a request on the companion. The companion runs no agent loop and
+has no tools. It makes one structured output call with the host's agents in
+its system prompt and the board and the message after it, and the output
+names an agent or answers the message. It picks `analyst`, starts the analyst's
 request in the same session through the host's `/h2a` relay, and ends. The
 event follows the analyst's request from then on.
-[The companion](companion.md) covers routing, workflow routes, composed
-workflows, run reports and recovery.
+[The companion](companion.md) covers routing, answers, the workflow manager,
+composed workflows, run reports and recovery.
 
 **Agent process.** Each agent on the host runs as its own subprocess of
 the host (`mash agent serve`) on a localhost port. The analyst's request runs
@@ -224,7 +224,7 @@ remote tools call the MCP servers the agent connects to.
 │      │           │            │  (events)   │            │           │      │
 │      └───────────┘            └─────────────┘            └───────────┘      │
 │            │                         ▲                         │            │
-│            │   approvals, questions  │ classifier: routes to   │            │
+│            │   approvals, questions  │ one call: routes to     │            │
 │            │   and answers go back   │ one agent per message   │            │
 │            │           ┌─────────────┼─────────────┐           │            │
 │            │           ▼             ▼             ▼           │            │

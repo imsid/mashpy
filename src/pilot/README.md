@@ -81,8 +81,9 @@ profiles are kept.
 | `builder` | Builds Mash apps in its folder of your sandbox (`/home/agent/workspaces/builder/apps/<name>`), installs mashpy with uv, and checks them by building the host and running the app's tests. |
 
 Pilot's host (`pilot.spec:build_host`) is `pilot`, `builder`, the
-`pilot-changelog` workflow and masher's eval workflows. Every message to it starts on the built-in `companion`, whose classifier
-picks `pilot`, `builder` or the workflow for each message. The agent it picks
+`pilot-changelog` workflow and masher's eval workflows. Every message to it starts on the built-in `companion`, which
+hands each message to `pilot`, `builder` or the built-in `workflow-manager`,
+which runs the workflows, or answers it itself. The agent it picks
 answers you directly, and every agent in the conversation reads the same
 board of earlier entries, so a follow-up can go to either one.
 

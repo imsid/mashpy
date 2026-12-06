@@ -1,6 +1,6 @@
 ---
 title: Companion
-description: What a host is made of, and how the built-in companion classifies each message and routes it to one agent or workflow, composes workflows, and reports on runs when they end.
+description: What a host is made of, how the built-in companion hands each message to one agent or answers it, and how the built-in workflow manager runs, composes and reports on workflows.
 date: 2026-12-03
 author: imsid
 tags:
@@ -19,8 +19,8 @@ written yet. `what can you do?` needs no agent at all. The Slack bot posts every
 never names an agent.
 
 Every event to a host starts on the built-in companion, which picks where the
-message goes. This post covers what a host is made of and how the companion
-routes.
+message goes. This post covers what a host is made of, how the companion
+routes, and the workflow manager that handles the workflows.
 
 ## The host
 
@@ -42,11 +42,11 @@ host = (
 )
 ```
 
-Every agent and workflow added this way is a member: something the companion
-can route to. A host with one agent is how an app talks to that agent. The
-builder also registers `companion`, an agent the app never writes, which
-routes and is never a route itself. `enable_evals()` adds its two workflows as
-members. Its agents, and Cortex's, are registered without being members.
+Every agent added this way is a member: an agent the companion can route to.
+The builder adds two agents the app never writes. `workflow-manager` is a
+member too; it runs the host's workflows. `companion` routes and is never a
+route itself. `enable_evals()` adds its two workflows as members. Its agents,
+and Cortex's, are registered without being members.
 
 Each agent runs in its own process, and each of those processes builds the
 same host from the app's code. The companion's process reads the member list
@@ -54,54 +54,71 @@ from its own copy, so the host and the companion always agree on what can be
 routed to. A deploy that changes the agents changes the list for every event
 after it.
 
-## The classifier
+## The routing call
 
-The companion runs no agent loop. Its request makes one structured output
-call whose only field is an enum:
+The companion runs no agent loop and has no tools. For each message it makes
+one structured output call:
 
 ```python
-# src/mash/agents/companion/classifier.py
-def classifier_schema(choices: list[str]) -> dict[str, Any]:
+# src/mash/agents/companion/routing.py
+def output_schema(choices: list[str]) -> dict[str, Any]:
     return {
         "type": "object",
-        "properties": {"route": {"type": "string", "enum": list(choices)}},
-        "required": ["route"],
+        "properties": {
+            "route": {"type": "string", "enum": list(choices)},
+            "answer": {"type": "string"},
+        },
+        "required": ["route", "answer"],
         "additionalProperties": False,
     }
 ```
 
-For the team bot the choices are `analyst`, `researcher`, `weekly-metrics`,
-`compose`, `runs`, `schedule`, `about` and `unclear`. The model can only
-answer with one of them, so a route always names something the host has.
-`compose` is for work to repeat or watch for over time, or a multi-step job
-no single agent or workflow does. `runs` is for questions about the workflow
-runs the conversation started. `schedule` is for changing one of the
-conversation's schedules: moving its times, ending it later or never,
-changing its input, or pausing, resuming or cancelling it. A second call
-picks the schedule and the change, and the host applies it only to that
-conversation's schedules.
+For the team bot the choices are `analyst`, `researcher`, `workflow-manager`
+and `answer`. The model can only name one of them, so a route always names an
+agent the host has. `answer` means the companion answers the message itself,
+and `answer` holds the reply.
 
-The input has four sections: `AGENTS`, one line per agent with its display
-name and description, then its capabilities and usage guidance; `WORKFLOWS`,
-each with its `display_name` and `description` from the workflow's metadata;
-`BOARD`, the conversation's entries so far; and `MESSAGE`. The prompt tells
-the model that a follow-up on an earlier entry goes to the agent that wrote
-that entry. When Bob replies `break it down by plan`, the board shows the
-churn entry with `analyst` as its author, and the follow-up goes there.
+The call has three parts, in this order:
 
-Routing quality depends on the metadata. Two agents with overlapping
-descriptions produce `unclear`, and vague `usage_guidance` produces vague
-routes. The analyst's guidance says "the product's own numbers" and the
+1. The system prompt: the instructions, then one entry per member agent with
+   its display name, description, capabilities and usage guidance. The
+   workflow manager's entry lists the host's workflows under it, each with
+   its `display_name` and `description`.
+2. The conversation's board, as messages: each entry's message headed with
+   `[entry N · author]`, then its reply.
+3. The new message.
+
+The system prompt is built from the host's members, so it is the same for
+every message in every conversation on the host. The board only grows: a
+turn adds its entry at the end. So each call's input starts with the
+previous call's, and the provider's prompt cache covers it. The prefix
+changes once per board summary.
+
+The instructions give the decision in order. A message that continues an
+exchange on the board goes to the agent that answered it: when Bob replies
+`break it down by plan`, the board shows the churn entry with `analyst` as
+its author, and the follow-up goes there. A job one of the agents does goes
+to that agent, judged by what it can do and the data it works from. Anything
+about workflows goes to the workflow manager. Everything else the companion
+answers: `what can you do?`, a greeting, a question the board already
+answers. When two agents fit equally well, its answer asks which one.
+
+The companion knows only its prompt and the board. It answers only from
+them, and when they don't have the answer and no agent fits, it says so and
+says what the agents can help with.
+
+Routing quality depends on the metadata. Vague `usage_guidance` produces
+vague routes. The analyst's guidance says "the product's own numbers" and the
 researcher's says "anything outside the product's data", which keeps the two
 apart.
 
-The classifier runs on the companion's own model, picked like masher's
-agents from whichever provider key is set. `COMPANION_AGENT_<PROVIDER>_MODEL`
-overrides it.
+The call runs on the companion's own model, picked like masher's agents from
+whichever provider key is set. `COMPANION_AGENT_<PROVIDER>_MODEL` overrides
+it.
 
 ## Routing to an agent
 
-When the choice is an agent, the companion starts that agent's request and
+When the route is an agent, the companion starts that agent's request and
 ends. The routed request runs in the event's session with the message
 unchanged and the event's `context`, `metadata` and `structured_output`. Its
 `parent` names the companion's request and records the choice:
@@ -125,15 +142,14 @@ token. The relay accepts a `conversation` parent only from the companion, only
 in the parent request's session, and only for one of the host's member
 agents. It copies the parent's app and policy onto the routed request. The
 companion cannot reach past the host's members or act for another app or
-policy. A routed agent also gets two tools for the conversation's runs,
-`workflow_runs` and `cancel_workflow_run`, which go through the same relay and
-reach only the runs its own session started.
+policy.
 
 The companion's request ends with `routed` in its response metadata, naming
 the agent and the request. The host's `EventService` sees it and follows the
 routed request to its end. The analyst's answer, its approval prompt and its
 questions reach Alice on the event's stream directly, with no model call in
-between, and the event's outcome is the analyst's.
+between, and the event's outcome is the analyst's. The analyst's request
+writes the board entry.
 
 ```mermaid
 sequenceDiagram
@@ -145,7 +161,7 @@ sequenceDiagram
 
     Bot->>Host: POST .../events
     Host->>Comp: start the companion's request
-    Comp->>Comp: read board, classify → analyst
+    Comp->>Comp: read board, one call → analyst
     Comp->>Relay: start routed request (parent: conversation)
     Relay->>An: request, with the parent's app and policy
     Comp-->>Host: end, routed {agent_id, request_id}
@@ -153,84 +169,76 @@ sequenceDiagram
     An-->>Bot: frames on the event's stream
 ```
 
-## The other routes
+When the route is `answer`, the companion writes its own board entry, the
+message and its answer, and ends with the answer as the event's response.
 
-`about` answers from the host's agent and workflow descriptions with no model
-call: "I pass each message to the agent or workflow that fits it", then the
-list.
+An event can skip the call. Post it with `agent_id` set to one of the host's
+agents and the companion routes it there with no board read and no model
+call, with `picked_by` set to `caller`. It covers that one message; the next
+one goes through the call again. In the CLI, start a message with `@pilot` to
+do the same.
 
-`unclear` asks the user to pick one of the host's agents with a `choice`
-interaction, then routes to the one picked, with `picked_by` set to `user`.
+## The workflow manager
 
-An event can skip the classifier. Post it with `agent_id` set to one of the
-host's agents and the companion routes it there with no model call, with
-`picked_by` set to `caller`. It covers that one message; the next one is
-classified again. In the CLI, start a message with `@pilot` to do the same.
+`workflow-manager` is a normal agent with three tools:
 
-A workflow choice makes a second structured output call. Its schema is the
-workflow's input schema with every field made nullable, and its prompt says
-to use only values the message or the board states. For
-`run the weekly metrics digest`, `week_start` comes back null, so the
-companion asks: "To run Weekly metrics digest I need week_start: The Monday
-the week starts on, as YYYY-MM-DD". The answer is coerced to the field's JSON
-type. The companion starts the run through the relay under the event's app
-and policy, with the event's session as the run's origin, and returns at
-once. Its reply says the run started, with its input, and that its result
-will come back to the conversation. It writes one board entry with
-that reply. The run's steps never read or write the board.
+- `manage_workflow`: run a registered workflow, once or on a cron schedule;
+  list the conversation's runs and schedules; pause, resume, edit or cancel a
+  schedule; cancel a run.
+- `compose_workflow`: write a workflow from the host's agents, its registered
+  code steps and short sandbox programs, and run it once or on a schedule.
+- `AskUser`, for input it can't take from the message or the board.
 
-`compose` makes the workflow first. One structured output call writes it from
-the host's agents, its registered code steps, and short sandbox programs: up to
-six steps, a workflow input, an optional schedule, and `max_attempts`. The
-schedule is a 5-field `cron` in UTC, an optional `until_in_seconds`, and
-`run_now`. The prompt asks for UTC times: the model converts a time only when
-the user names a zone. `every morning at 7 UTC` becomes `0 7 * * *`; `tell me
-when the build passes` becomes `*/10 * * * *` with `run_now` and a few hours
-of `until_in_seconds`. Schemas come back as JSON text and are parsed after
-the call. The companion checks the cron and the definition with
-`validate_definition`, against the host's agents and code steps, and on a
-failure calls again once with the error. The relay checks both again. It asks
-for any required input still missing, then starts the run like a workflow
-route, or creates the schedule when the plan has a cron. The reply for a
-schedule gives its id, its cron and its next run. Either way it writes the
-same kind of board entry, with the definition in its metadata.
+Its system prompt lists the host's workflows with their input schemas, and
+the host's agents and code steps for composing. Like the companion's, it is
+built from the host once per process.
+
+For `run the weekly metrics digest`, the companion routes to the manager. The
+manager reads the board, finds no `week_start`, and asks Alice for it with
+`AskUser`. Then it calls `manage_workflow` with `run` and the input. The tool
+starts the run through the relay under the event's app and policy, with the
+event's session as the run's origin, and returns at once with the run's id.
+The manager's reply says the run started and with which input, and that reply
+is its board entry. The run's steps never read or write the board.
+
+For `watch their team plan price every hour today`, the manager calls
+`compose_workflow`: up to six steps, a workflow input, and a schedule as a
+5-field `cron` in UTC, an optional `until_in_seconds`, and `run_now`. The tool
+checks the cron and the definition with `validate_definition`, against the
+host's agents and code steps, before anything starts, and the relay checks
+both again. A refused workflow comes back as the tool's error, with the
+reason, and the manager fixes it and calls again.
 [Workflows](workflows-as-step-pipelines.md#composed-workflows) covers what a
 composed run looks like.
 
-`runs` answers with no model call. It lists the conversation's schedules,
-with each one's cron, status, next run and last output, then its runs, with
-each one's status, schedule, output and error, newest first.
+Only the manager has workflow tools, and the relay's workflow routes refuse
+every other caller. A question about the conversation's runs, or a change to
+one of its schedules, goes through the companion to the manager like any
+other message.
 
 ## Run reports
 
-A run the companion started reports back to the thread with an exit event
-when it ends. A schedule's run reports when its last step says `notify: true`
-or it fails, and the schedule reports once when it ends. The event's `source`
-is `workflow`, and the companion doesn't classify it. It makes one structured
-output call with `REPORT_PROMPT`, which asks for a few sentences to the user
-about what the run found, or why it failed or was cancelled, or why the
-schedule ended or paused. The input is the board, which holds the user's
-request and the start entry, and the run as it ended, from the event's
-metadata: the workflow, its input, status, error and up to 8,000 characters
-of its output, and for a schedule its cron, status and next run.
+A run the manager started reports back to the thread with an exit event when
+it ends. A schedule's run reports when its last step says `notify: true` or
+it fails, and the schedule reports once when it ends. The event's `source` is
+`workflow`. The companion makes no call for it: it hands it to the workflow
+manager with `picked_by` set to `workflow`.
 
-The companion writes one board entry with the event line and the report,
-labelled `workflow exit`, and ends with the report as the event's response.
-A run's result never reaches an agent as a user message and never starts
-another run. When Carol replies `ok, what's the annual price?`, that is a
-normal event, and it routes with the report on the board.
+The manager's turn starts from the exit line, `Workflow 'weekly-metrics' run
+... ended: completed. Output: ...`, with the board before it, which holds the
+user's request and the manager's start entry. It reads the full output with
+`manage_workflow` when the line cuts it short, and replies with what the run
+found, or why it failed or was cancelled. Its entry is labelled `workflow
+exit`. A run's result never reaches an app agent as a user message. When
+Carol replies `ok, what's the annual price?`, that is a normal event, and it
+routes with the report on the board.
 
 ## Recovery
 
-Every step of the companion's request records its output as an event with a
-dedupe key: the board position it read, the classifier's choice, the workflow
-input, the composed workflow, each answer, the report. A companion request
-recovered after a crash reads its choices back and makes no second model
-call. A run starts under the dedup key `{request_id}-route`, so a recovered
-request gets back the run it started, and a board entry written again inserts
-nothing.
-
-The routed request's id is a UUID5 of the companion's request id:
+The companion's call records its output as an event with the dedupe key
+`route.completed`. A companion request recovered after a crash reads its
+choice back and makes no second call. The routed request's id is a UUID5 of
+the companion's request id:
 
 ```python
 # src/mash/runtime/engine/route.py
@@ -241,8 +249,10 @@ def routed_request_id(request_id: str) -> str:
 
 Resubmitting it returns the request already started, so a crash between
 starting the analyst's request and ending the companion's starts nothing
-twice. Cancelling the event cancels the companion's request and the request
-it routed to.
+twice. The manager's runs and schedules start under a dedup key made from its
+request id, the model step and the call's arguments, so a recovered manager
+request that makes the same call gets back the run it started. Cancelling the
+event cancels the companion's request and the request it routed to.
 
 ## Where agents meet
 

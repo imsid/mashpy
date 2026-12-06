@@ -1,7 +1,7 @@
 """``@agent message``: send one message to a named agent of the host.
 
 A message that starts with ``@`` names the agent the companion routes it to,
-without classifying it. The name must be one of the host's agents; the CLI
+with no model call. The name must be one of the host's agents; the CLI
 checks it before posting, so an unknown name never reaches the host.
 """
 

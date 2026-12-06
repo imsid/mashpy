@@ -19,7 +19,7 @@ from ..core.llm import LLMProvider
 from ..core.llm.types import LLMContentBlock, LLMMessage, LLMRequest
 from ..logging import bound_session_id, bound_trace_id
 from .failed_turns import format_failed_request, is_failed_turn
-from .store import BOARD_SUMMARY, WORKFLOW_REPORT, WORKFLOW_RESULT, MemoryStore
+from .store import BOARD_SUMMARY, MemoryStore
 
 BOARD_COMPACTION_PROMPT = """You summarize a conversation board for the agents that read it next.
 Each entry is numbered and names the agent that wrote it.
@@ -40,7 +40,7 @@ Requirements:
 
 
 # Board sizes are estimated from text, so every entry is measured the same way
-# whatever wrote it: an agent, a workflow run, a failed request or a summary.
+# whatever wrote it: an agent, a failed request or a summary.
 CHARS_PER_TOKEN = 4
 
 
@@ -74,8 +74,6 @@ def board_label(entry: Dict[str, Any]) -> str:
     if meta.get("type") == BOARD_SUMMARY:
         return f"[entry {seq} · {author} · summary of the entries before it]"
     tags = []
-    if meta.get("type") == WORKFLOW_RESULT:
-        tags.append("workflow run")
     if is_workflow_exit(entry):
         tags.append("workflow exit")
     if is_failed_turn(entry):
@@ -109,24 +107,16 @@ def render_board(entries: List[Dict[str, Any]]) -> str:
 
 
 def entry_kind(entry: Dict[str, Any]) -> str:
-    """``summary``, ``workflow`` (a run started or reported on), ``failed`` or ``turn``."""
-    kind = (entry.get("metadata") or {}).get("type")
-    if kind == BOARD_SUMMARY:
+    """``summary``, ``failed`` or ``turn``."""
+    if (entry.get("metadata") or {}).get("type") == BOARD_SUMMARY:
         return "summary"
-    if kind in (WORKFLOW_RESULT, WORKFLOW_REPORT):
-        return "workflow"
     if is_failed_turn(entry):
         return "failed"
     return "turn"
 
 
 def entry_author(entry: Dict[str, Any]) -> str:
-    """Who filled the entry: its workflow for a workflow run, which the
-    companion writes, else the agent that wrote it."""
-    if entry_kind(entry) == "workflow":
-        workflow_id = (entry.get("metadata") or {}).get("workflow_id")
-        if workflow_id:
-            return str(workflow_id)
+    """The agent that wrote the entry."""
     return str(entry.get("agent_id") or "")
 
 
@@ -154,7 +144,7 @@ def board_stats(entries: List[Dict[str, Any]], *, threshold: int) -> Dict[str, A
     rows: Dict[tuple[str, str], Dict[str, Any]] = {}
     for entry in entries:
         kind = entry_kind(entry)
-        group = "summary" if kind == "summary" else "workflow" if kind == "workflow" else "agent"
+        group = "summary" if kind == "summary" else "agent"
         author = "summary" if group == "summary" else entry_author(entry)
         tokens = int(entry.get("tokens") or 0)
         row = rows.setdefault(

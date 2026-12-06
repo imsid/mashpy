@@ -252,7 +252,7 @@ def _companion_route(client: TestClient, request_id: str) -> tuple[dict, list[st
     return frames[-1][1]["response"]["metadata"]["routed"], types
 
 
-def test_an_event_that_names_an_agent_is_routed_to_it_without_classifying() -> None:
+def test_an_event_that_names_an_agent_is_routed_to_it_with_no_model_call() -> None:
     with _client() as client:
         assert _post(client, "e-1", agent_id="fast").status_code == 202
         done = _wait(client, "e-1", {"completed"})
@@ -260,12 +260,12 @@ def test_an_event_that_names_an_agent_is_routed_to_it_without_classifying() -> N
         routed, types = _companion_route(client, done["request_id"])
         assert (routed["agent_id"], routed["picked_by"]) == ("fast", "caller")
         assert "chat.end" not in types and "mash.context_load.end" not in types, types
-        # An event that names no agent is classified, and says it named none.
+        # An event that names no agent goes through the companion's call.
         assert _post(client, "e-2").status_code == 202
         other = _wait(client, "e-2", {"completed"})
         assert other["agent_id"] is None
         routed, types = _companion_route(client, other["request_id"])
-        assert routed["picked_by"] == "classifier" and "chat.end" in types, types
+        assert routed["picked_by"] == "companion" and "chat.end" in types, types
 
 
 def test_an_event_that_names_an_unknown_agent_is_refused() -> None:

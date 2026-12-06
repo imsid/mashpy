@@ -1,12 +1,12 @@
-"""H2A relay for calls the companion's process makes to the host.
+"""H2A relay for calls agent processes make to the host.
 
 The companion starts the request of the agent it routed a message to through
-these routes, never directly, and starts the workflow runs it routes to or
-composes and the schedules it composes; a run or schedule reports back to the
-parent request's session. Routed agents list and cancel their session's runs,
-and list, pause, resume and cancel its schedules, here. They speak H2A as
-``AgentServer`` does (no ``{data}`` envelope), so the
-companion uses a plain ``AgentClient`` pointed at ``{host}/h2a``. Each call
+these routes, never directly. The workflow manager starts, schedules, lists,
+changes and cancels its conversation's workflow runs and schedules here, and
+no other agent may; a run or schedule reports back to the parent request's
+session. The routes speak H2A as ``AgentServer`` does (no ``{data}``
+envelope), so the companion uses a plain ``AgentClient`` pointed at
+``{host}/h2a``. Each call
 authenticates with the caller's agent token; the host checks it against the
 request's ``parent`` as stored and against its own members, not the caller's
 body: a routed request runs only on one of the host's member agents, in the
@@ -21,6 +21,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from mash.agents.companion import COMPANION_AGENT_ID
+from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 from mash.runtime.client import (
     AgentClientError,
     AgentUnavailableError,
@@ -201,10 +202,16 @@ def build_h2a_router() -> APIRouter:
     async def _own_parent(
         request: Request, parent_request_id: object
     ) -> tuple[str, object, object] | JSONResponse:
-        """The caller, the store and the parent's identity, or a refusal."""
+        """The caller, the store and the parent's identity, or a refusal.
+
+        Only the workflow manager acts on workflows, and only for its own
+        request.
+        """
         caller = _caller(request)
         if isinstance(caller, JSONResponse):
             return caller
+        if caller != WORKFLOW_MANAGER_AGENT_ID:
+            return h2a_error(403, "FORBIDDEN", "only the workflow manager acts on workflows")
         if not isinstance(parent_request_id, str) or not parent_request_id.strip():
             return h2a_error(400, "INVALID_PARENT", "parent request_id is required")
         store = state_from_request(request).host.get_runtime_store()
@@ -307,10 +314,10 @@ def build_h2a_router() -> APIRouter:
 
     @router.post("/workflow-runs")
     async def run_composed_workflow(request: Request) -> Response:
-        """Start a workflow the companion composed, from its definition.
+        """Start a workflow the workflow manager composed, from its definition.
 
-        Only the companion composes. The definition is checked as a registered
-        one is, against the host's own agents and code steps.
+        The definition is checked as a registered one is, against the host's
+        own agents and code steps.
         """
         body = await _body(request)
         if isinstance(body, JSONResponse):
@@ -320,9 +327,7 @@ def build_h2a_router() -> APIRouter:
         owned = await _own_parent(request, parent_request_id)
         if isinstance(owned, JSONResponse):
             return owned
-        caller, _, identity = owned
-        if caller != COMPANION_AGENT_ID:
-            return h2a_error(403, "FORBIDDEN", "only the companion starts composed workflows")
+        _, _, identity = owned
         try:
             definition = WorkflowDefinition.model_validate(body.get("definition"))
         except ValidationError as exc:
@@ -332,35 +337,12 @@ def build_h2a_router() -> APIRouter:
             return options
         return await _start(request, definition, identity, options)
 
-    @router.post("/workflow-schedules")
-    async def schedule_composed_workflow(request: Request) -> Response:
-        """Schedule a workflow the companion composed, for the parent request.
-
-        The schedule takes the parent request's app, policy and session; its
-        reports come back to that session.
-        """
-        body = await _body(request)
-        if isinstance(body, JSONResponse):
-            return body
-        parent = body.get("parent")
-        parent_request_id = parent.get("request_id") if isinstance(parent, dict) else None
-        owned = await _own_parent(request, parent_request_id)
-        if isinstance(owned, JSONResponse):
-            return owned
-        caller, _, identity = owned
-        if caller != COMPANION_AGENT_ID:
-            return h2a_error(403, "FORBIDDEN", "only the companion schedules composed workflows")
-        try:
-            definition = WorkflowDefinition.model_validate(body.get("definition"))
-        except ValidationError as exc:
-            return h2a_error(400, "INVALID_DEFINITION", str(exc))
-        options = _run_options(body, str(parent_request_id))
-        if isinstance(options, JSONResponse):
-            return options
+    async def _schedule(request: Request, workflow, identity, body: dict, options: dict) -> Response:
+        """Schedule ``workflow`` for the parent request's app, policy and session."""
         service = state_from_request(request).host.get_workflow_service()
         try:
             schedule = await service.create_schedule(
-                definition,
+                workflow,
                 cron=body.get("cron"),  # type: ignore[arg-type]
                 until=body.get("until"),
                 run_now=bool(body.get("run_now")),
@@ -388,6 +370,53 @@ def build_h2a_router() -> APIRouter:
         except ValueError as exc:
             return h2a_error(400, "INVALID_REQUEST", str(exc))
         return JSONResponse(_schedule_payload(schedule), status_code=status_code)
+
+    @router.post("/workflow/{workflow_id}/schedule")
+    async def schedule_workflow(request: Request, workflow_id: str) -> Response:
+        """Schedule a member workflow for the parent request; its reports come back
+        to the parent request's session."""
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        parent = body.get("parent")
+        parent_request_id = parent.get("request_id") if isinstance(parent, dict) else None
+        owned = await _own_parent(request, parent_request_id)
+        if isinstance(owned, JSONResponse):
+            return owned
+        _, _, identity = owned
+        if workflow_id not in state_from_request(request).host.member_workflow_ids():
+            return h2a_error(
+                403, "FORBIDDEN", f"workflow '{workflow_id}' is not one of the host's workflows"
+            )
+        options = _run_options(body, str(parent_request_id))
+        if isinstance(options, JSONResponse):
+            return options
+        return await _schedule(request, workflow_id, identity, body, options)
+
+    @router.post("/workflow-schedules")
+    async def schedule_composed_workflow(request: Request) -> Response:
+        """Schedule a workflow the workflow manager composed, for the parent request.
+
+        The schedule takes the parent request's app, policy and session; its
+        reports come back to that session.
+        """
+        body = await _body(request)
+        if isinstance(body, JSONResponse):
+            return body
+        parent = body.get("parent")
+        parent_request_id = parent.get("request_id") if isinstance(parent, dict) else None
+        owned = await _own_parent(request, parent_request_id)
+        if isinstance(owned, JSONResponse):
+            return owned
+        _, _, identity = owned
+        try:
+            definition = WorkflowDefinition.model_validate(body.get("definition"))
+        except ValidationError as exc:
+            return h2a_error(400, "INVALID_DEFINITION", str(exc))
+        options = _run_options(body, str(parent_request_id))
+        if isinstance(options, JSONResponse):
+            return options
+        return await _schedule(request, definition, identity, body, options)
 
     def _same_owner(run, identity) -> bool:
         return (

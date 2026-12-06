@@ -62,7 +62,7 @@ Facts that happen at a point in time become log records with the trace id and sp
 - **Per-step breakdown**: model call vs. tool vs. overhead for each loop iteration. The shape tells you whether a request was slow because of one bad step or uniformly heavy.
 - **Slowest operations**: top spans by duration.
 
-Routed work is its own trace. The companion's request is short: a context load and one `chat` span for the classifier call. The request it routed has its own `invoke_agent` root, built from its own log, and its `parent_request_id` names the companion's request. A slow event shows its cost in the routed request's trace, attributed to the step and tool that took it.
+Routed work is its own trace. The companion's request is short: a context load and one `chat` span for its routing call. The request it routed has its own `invoke_agent` root, built from its own log, and its `parent_request_id` names the companion's request. A slow event shows its cost in the routed request's trace, attributed to the step and tool that took it.
 
 ## Where the analysis renders
 

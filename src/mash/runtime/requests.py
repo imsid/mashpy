@@ -123,7 +123,7 @@ def parent_request_metadata(parent: Any, *, agent_id: str) -> dict[str, Any]:
             normalized["source"] = source
             routed["source"] = source
         if route:
-            # The classifier's choice, kept on the request's board entry.
+            # The companion's choice, kept on the request's board entry.
             normalized["route"] = dict(route)
             routed["route"] = dict(route)
         return routed

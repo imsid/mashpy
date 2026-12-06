@@ -61,10 +61,10 @@ with `thinking_level` `low`; `COMPANION_AGENT_THINKING_LEVEL` sets another.
 ## How routing works
 
 Every message to a host is an event in a session. Each event starts as a
-request on the companion, whose classifier picks one of the host's agents or
-workflows from their `AgentMetadata` and workflow `metadata` descriptions,
-answers "what can you do" itself, or asks the user to pick an agent when none
-fits. The picked agent runs in the conversation's session and reads every
+request on the companion, which picks one of the host's agents from their
+`AgentMetadata` (the built-in `workflow-manager` runs the workflows, listed
+from their workflow `metadata` descriptions), or answers the message itself
+when no agent fits, such as "what can you do". The picked agent runs in the conversation's session and reads every
 earlier entry there, whichever agent wrote it. A vague `description` or
 `usage_guidance` produces vague routing.
 

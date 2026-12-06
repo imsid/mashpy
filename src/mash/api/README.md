@@ -24,7 +24,7 @@ This README lists the exposed routes, the common request/response conventions, a
 - The OpenAPI schema and Swagger UI sit under `/api/v1`, so they need the key too.
 - A request body under `/api/v1`, or to `POST /admin/session`, may be at most 4 MiB (`MAX_API_BODY_BYTES` in `middleware.py`). FastAPI reads a body before it checks the key, so `BodyLimitMiddleware` answers a larger one with `413 BODY_TOO_LARGE` first: at once when `Content-Length` says so, otherwise once the body passes the cap.
 - Serving `/admin` sets no cookie. The SPA asks for the key when the API answers `401` and posts it to `POST /admin/session` as `{"api_key": "..."}`. A wrong key is `401 UNAUTHORIZED`; the right one sets the `mash_api_key` cookie (`HttpOnly`, `SameSite=Strict`, `Path=/api/v1`, and `Secure` over HTTPS). With no key configured it answers `200` and sets nothing.
-- `/h2a/*` and `/sandbox/*` are the relays agent processes use for the companion's routed requests and workflow runs, and the sandbox tools. They do not use the API key: each call carries the caller's agent token, derived from `MASH_HOST_SECRET` and the agent id. Without a host secret they return `503 H2A_UNAVAILABLE` and `503 SANDBOX_UNAVAILABLE`.
+- `/h2a/*` and `/sandbox/*` are the relays agent processes use for the companion's routed requests, the workflow manager's runs and schedules, and the sandbox tools. They do not use the API key: each call carries the caller's agent token, derived from `MASH_HOST_SECRET` and the agent id. Without a host secret they return `503 H2A_UNAVAILABLE` and `503 SANDBOX_UNAVAILABLE`.
 - `/s/<link token>/*` are links into a policy's sandbox (see Sandbox Links). They do not use the API key: the link token names the policy and only the host can make one.
 - `/browser/*` is the relay agent processes use for the browser tools, with the agent token like `/sandbox/*`. `/s/<view token>/browser/*` are live views of a policy's browser during a sign-in (see Browser Live Views); the view token names the policy and the request, and lapses when the interaction closes or the token expires; a view connected then is closed.
 
@@ -32,7 +32,7 @@ This README lists the exposed routes, the common request/response conventions, a
 
 Raw H2A (no `{data}` envelope), so an agent process calls it with a plain `AgentClient` at `{host}/h2a`.
 
-The companion's process starts the request it routes a message to here, and starts and reads the workflow runs and schedules it routes to or composes. Routed agents read and change their session's runs and schedules here.
+The companion's process starts the request it routes a message to here. The workflow manager starts, schedules, reads and changes its conversation's workflow runs and schedules here; every workflow route below refuses any other caller with `403 FORBIDDEN`.
 
 `POST /h2a/agent/{agent_id}/request`
 - Body: an H2A request (section 6.1 of the RFC) with `parent.kind` `conversation` and the request's `host` snapshot. The companion sends one for each agent route.
@@ -43,28 +43,31 @@ The companion's process starts the request it routes a message to here, and star
 - Forwards to the agent's client and returns `202` with the accepted payload.
 
 `POST /h2a/workflow/{workflow_id}/run`
-- Body: `{parent: {request_id}, input, dedup_key?, max_attempts?}`. Sent by the companion, with its token, for a workflow route; its dedup key is `{request_id}-route`.
+- Body: `{parent: {request_id}, input, dedup_key?, max_attempts?}`. Sent by the workflow manager's `manage_workflow` run; its dedup key is the request id and a digest of the model step and the call.
 - The parent request must belong to the caller, and the workflow must be one of the host's members. The run acts for the parent request's app and policy and reports to its session: its exit event goes there. `dedup_key` must begin with the parent request id; a key that names an active run returns that run with `200` instead of starting another.
 - Returns `{run_id, workflow_id, status, schedule_id, created_at, result, error}` with `202`. An input the workflow's `input_model` refuses is `422 INVALID_INPUT` with the validation errors in `error.details`; a definition the host refuses is `400`.
 
+`POST /h2a/workflow/{workflow_id}/schedule`
+- Body: `{parent: {request_id}, input, cron, until?, run_now?, dedup_key?, max_attempts?}`: a member workflow to run at the times of `cron` (UTC). The schedule acts for the parent request's app and policy and reports to its session. Returns and errors as `POST /h2a/workflow-schedules`.
+
 `POST /h2a/workflow-runs`
-- Body: `{parent: {request_id}, definition, input, dedup_key?, max_attempts?}`: a workflow the companion composed. Only the companion may call it (`403` otherwise). The definition runs without being registered; the host checks it as it checks a registered one (`400 INVALID_DEFINITION`). Otherwise as above.
+- Body: `{parent: {request_id}, definition, input, dedup_key?, max_attempts?}`: a workflow the workflow manager composed. The definition runs without being registered; the host checks it as it checks a registered one (`400 INVALID_DEFINITION`). Otherwise as above.
 
 `POST /h2a/workflow-schedules`
-- Body: `{parent: {request_id}, definition, input, cron, until?, run_now?, dedup_key?, max_attempts?}`: a composed workflow to run at the times of `cron` (UTC). Only the companion may call it (`403` otherwise). The schedule acts for the parent request's app and policy and reports to its session. A definition or cron the host refuses is `400 INVALID_DEFINITION`; a key that names an open schedule returns it with `200`.
+- Body: `{parent: {request_id}, definition, input, cron, until?, run_now?, dedup_key?, max_attempts?}`: a composed workflow to run at the times of `cron` (UTC). The schedule acts for the parent request's app and policy and reports to its session. A definition or cron the host refuses is `400 INVALID_DEFINITION`; a key that names an open schedule returns it with `200`.
 - Returns `{schedule_id, workflow_id, cron, until, status, end_reason, next_fire_at, fires, failures, last_run_id, last_output, created_at}` with `202`.
 
 `GET /h2a/runs?parent_request_id=`
-- The runs the parent request's session started, for its app and policy, newest first, as `{runs: [...]}`. Routed agents' `workflow_runs` tool and the companion's `runs` route read it.
+- The runs the parent request's session started, for its app and policy, newest first, as `{runs: [...]}`. `manage_workflow` `list` reads it.
 
 `POST /h2a/runs/{run_id}/cancel`
 - Body: `{parent: {request_id}}`. Cancels one of the parent request's session's runs; `404 RUN_NOT_FOUND` for any other run.
 
 `GET /h2a/schedules?parent_request_id=`
-- The schedules the parent request's session set up, for its app and policy, newest first, as `{schedules: [...]}`, each with its `workflow_input` and `max_attempts`. Routed agents' `workflow_runs` tool and the companion's `runs` and `schedule` routes read it.
+- The schedules the parent request's session set up, for its app and policy, newest first, as `{schedules: [...]}`, each with its `workflow_input` and `max_attempts`. `manage_workflow` `list` reads it.
 
 `POST /h2a/schedules/{schedule_id}/{edit|pause|resume|cancel}`
-- Body: `{parent: {request_id}}`, and for `edit` any of `cron`, `until` (`null` removes the end), `input` and `max_attempts`, as `PATCH /api/v1/workflow-schedules/{schedule_id}`. Changes one of the parent request's session's schedules; `404 SCHEDULE_NOT_FOUND` for any other, `409 SCHEDULE_ENDED` to change one that ended, `400 INVALID_REQUEST` for a cron out of bounds or an unknown field, `422 INVALID_INPUT` for a refused input. Routed agents' `change_workflow_schedule` tool and the companion's `schedule` route call it.
+- Body: `{parent: {request_id}}`, and for `edit` any of `cron`, `until` (`null` removes the end), `input` and `max_attempts`, as `PATCH /api/v1/workflow-schedules/{schedule_id}`. Changes one of the parent request's session's schedules; `404 SCHEDULE_NOT_FOUND` for any other, `409 SCHEDULE_ENDED` to change one that ended, `400 INVALID_REQUEST` for a cron out of bounds or an unknown field, `422 INVALID_INPUT` for a refused input. `manage_workflow` `pause`, `resume`, `edit` and `cancel` call it.
 
 ## Sandbox Relay
 
@@ -148,7 +151,7 @@ Every call names the request it serves, and the host checks it as the sandbox re
   "context": "optional prompt text",
   "metadata": "optional JSON object, never shown to the model",
   "structured_output": "optional JSON-schema object",
-  "agent_id": "optional: one of the host's agents, to route to without classifying"
+  "agent_id": "optional: one of the host's agents, to route to with no model call"
 }
 ```
 
@@ -261,9 +264,9 @@ Every call names the request it serves, and the host checks it as the sandbox re
 Every input to a host is an event in a session. Events in a session run one
 at a time, in `seq` order. Each starts as one request on the host's
 companion, with the policy snapshotted onto it.
-The companion classifies the message and either answers it itself (`about`,
-a workflow run) or starts one agent's request in the same session; the event
-then follows that routed request. An event's status is `queued`, `running`,
+The companion either answers the message itself or starts one agent's
+request in the same session (the workflow manager for workflow work); the
+event then follows that routed request. An event's status is `queued`, `running`,
 `waiting` (the companion's request or the routed one has an open
 interaction), `completed`, `failed` or `cancelled`. When the last request
 ends, its `response` or `error` is copied onto the event, which keeps them
@@ -302,12 +305,13 @@ after retention deletes the requests. `request_id` stays the companion's.
 - `structured_output` goes to the routed request, whose response carries it.
 - `agent_id` names the agent this one message goes to. The companion routes
   it there with no model call and no board read, `picked_by` `caller`; the
-  next message is classified as usual. The event reports the `agent_id` it
+  next message goes through the companion's call as usual. The event reports the `agent_id` it
   was posted with, or `null`.
 - Every event has a `source`: `user` for one posted here, `workflow` for a
   workflow run's exit event, which the host posts to the run's origin session
-  with id `run:<run_id>:exit`. It is reported with the event and kept on the
-  routed request's board entry, labelled `workflow exit`.
+  with id `run:<run_id>:exit`. The companion routes it to the workflow manager
+  with no model call. It is reported with the event and kept on the manager's
+  board entry, labelled `workflow exit`.
 
 `POST /api/v1/sessions/{session_id}/events` with `interaction_id`
 - An answer: `{event_id, interaction_id, response}` and nothing else, else
@@ -382,10 +386,9 @@ after retention deletes the requests. `request_id` stays the companion's.
   threshold and its summary is not written yet), `last_seq`,
   `entries_since_summary`, `last_summary` (`seq`, `created_at`, `covers`,
   `reason`, `tokens`; null before the first summary) and `by_author`.
-- `by_author` has one row per author with `author`, `kind` (`agent`,
-  `workflow` or `summary`), `entries`, `tokens`, `share` of `board_tokens`
-  and `largest`. A workflow run's entry counts under its `workflow_id`; the
-  rows add up to `board_tokens`.
+- `by_author` has one row per author with `author`, `kind` (`agent` or
+  `summary`), `entries`, `tokens`, `share` of `board_tokens` and `largest`.
+  The rows add up to `board_tokens`.
 - Sizes are the board's estimate, about 4 characters per token, the same
   number compaction checks.
 - `503 BOARD_UNAVAILABLE` without the host's shared memory store.
@@ -393,7 +396,7 @@ after retention deletes the requests. `request_id` stays the companion's.
 `GET /api/v1/sessions/{session_id}/board/entries`
 - The conversation's entries with `after < seq < before`, in `seq` order,
   each with `seq`, `trace_id`, `agent_id`, `author`, `kind` (`turn`,
-  `workflow`, `failed` or `summary`), `workflow_id`, `created_at`, `tokens`
+  `failed` or `summary`), `created_at`, `tokens`
   (what it added), `board_tokens` (the board's size after it),
   `user_message` and `agent_response`; a summary adds `covers` and `reason`,
   a failed entry its `error`.

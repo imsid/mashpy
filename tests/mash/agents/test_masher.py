@@ -56,7 +56,7 @@ class MasherSpecTests(unittest.TestCase):
 
     def test_builder_registers_masher_only_with_enable_evals(self) -> None:
         plain = HostBuilder().agent(self._primary_spec(), metadata=metadata()).build()
-        self.assertEqual(plain.list_agents(), ["primary", "companion"])
+        self.assertEqual(plain.list_agents(), ["primary", "workflow-manager", "companion"])
         self.assertEqual(plain.get_workflow_registry().list(), [])
 
         host = (
@@ -69,7 +69,7 @@ class MasherSpecTests(unittest.TestCase):
             described = {str(item["agent_id"]): item for item in host.describe_agents()}
             self.assertEqual(
                 sorted(described.keys()),
-                ["companion", "eval-agent", "eval-judge-agent", "primary"],
+                ["companion", "eval-agent", "eval-judge-agent", "primary", "workflow-manager"],
             )
             self.assertEqual(
                 {item.workflow_id for item in host.get_workflow_registry().list()},
@@ -477,7 +477,7 @@ class MasherBuilderTests(unittest.TestCase):
                         self.assertIn(workflow_id, members)
                     self.assertEqual(len(members), len(set(members)))
                     # The eval agents are registered but never routed to.
-                    self.assertEqual(host.member_agent_ids(), ["primary"])
+                    self.assertEqual(host.member_agent_ids(), ["primary", "workflow-manager"])
                 finally:
                     asyncio.run(host.close())
 

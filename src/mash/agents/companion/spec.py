@@ -12,7 +12,7 @@ from mash.runtime.spec import AgentSpec
 from mash.skills.registry import SkillRegistry
 from mash.tools.registry import ToolRegistry
 
-from .classifier import CLASSIFIER_PROMPT
+from .routing import INSTRUCTIONS
 
 COMPANION_AGENT_ID = "companion"
 BOARD_COMPACTION_TOKENS = 100_000
@@ -57,10 +57,10 @@ def build_companion_metadata() -> AgentMetadata:
     return AgentMetadata(
         display_name="Companion",
         description=(
-            "Built-in router: picks the agent or workflow for each user "
-            "message with a classifier and hands the message to it."
+            "Built-in router: hands each user message to the agent that "
+            "handles it, or answers it itself."
         ),
-        capabilities=["routing", "workflow runs", "board summaries"],
+        capabilities=["routing", "answers from the conversation", "board summaries"],
         usage_guidance=(
             "Every request to a host goes to it. Hosts do not list it among "
             "their agents."
@@ -81,9 +81,12 @@ def _routing_provider_options() -> dict:
 
 
 class CompanionSpec(AgentSpec):
-    """Routes each host request with a classifier; it runs no agent loop.
+    """Routes or answers each host request with one structured output call;
+    it runs no agent loop and has no tools.
 
-    Its model is the classifier, and writes a conversation's board summary.
+    Its model makes that call and writes a conversation's board summary. The
+    call's system prompt is built per host from its members
+    (``routing.system_prompt``); ``INSTRUCTIONS`` is its first part.
     """
 
     def get_agent_id(self) -> str:
@@ -107,7 +110,7 @@ class CompanionSpec(AgentSpec):
     def build_agent_config(self) -> AgentConfig:
         return AgentConfig(
             agent_id=COMPANION_AGENT_ID,
-            system_prompt=CLASSIFIER_PROMPT,
+            system_prompt=INSTRUCTIONS,
             # The board's threshold: the companion summarizes a conversation's
             # board once its entries since the last summary reach this many
             # tokens. The board is in every model call of every request in the

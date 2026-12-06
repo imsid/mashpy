@@ -2,7 +2,7 @@
 
 ## What Must Stay True
 - `AgentSpec` remains the runtime contract for building agents.
-- `HostBuilder` builds one `Host`, the unit of deploy, from the agents and workflows the app registers; the built-in companion routes every event among the host's members with a classifier and runs no agent loop.
+- `HostBuilder` builds one `Host`, the unit of deploy, from the agents and workflows the app registers; the built-in companion routes every event among the host's member agents (the built-in workflow manager among them) with one structured output call, or answers it, and runs no agent loop or tool.
 - `AgentRuntime` is the per-agent execution core.
 - A request whose parent kind is `workflow` runs in auto mode: its turn agent
   has no approval-gated tool, no `AskUser` and no `browser_handoff`.
@@ -17,7 +17,9 @@
 - `Host` owns shared store instances and their lifecycle; `AgentServer` owns its own.
 - Runtime servers and clients preserve the current host/session contracts.
 - A routed request's id is derived from the companion's request id (`routed_request_id`), and it runs in the companion's session.
-- Every step of the companion's route records its output as an event with a dedupe key, so a recovered companion request makes no model call twice and starts no request or workflow run twice.
+- The companion's call records its output as an event with a dedupe key, so a recovered companion request makes no model call twice and starts no routed request twice.
+- An event that names an agent (`route_to`) and a workflow run's exit event (`source` `workflow`, to the workflow manager) are routed with no board read and no model call.
+- Only the workflow manager has workflow tools and calls the `/h2a` workflow routes.
 - A routed request reads the board at context load and records the position read; recovery rebuilds from that position.
 - A routed request never compacts on its own; the companion writes the board's one summary.
 - Interactions (approval/info/choice/browser) wait in the request loop; the answer is the `mash.interaction.end` event, so a recovered loop finds it.
@@ -29,7 +31,7 @@
 - Keep the host, transport, request coordination, and runtime lifecycle logic in this package.
 - If hosted request lifecycle, replay semantics, or `RuntimeEventType` changes, update runtime docs and tests together.
 - If storage contracts or store lifecycle ownership change, update `AgentSpec` docs and the runtime README Stores section.
-- Only the companion routes, and only to its host's agents and workflows. Its routed request's reply, approvals and questions reach the user through the event; nothing is relayed through the companion.
+- Only the companion routes, and only to its host's member agents. Its routed request's reply, approvals and questions reach the user through the event; nothing is relayed through the companion.
 - If runtime control APIs or session semantics change, update downstream API and CLI tests together.
 - If interaction types or schemas change, update the H2A RFC (`docs/rfcs/host-to-agent-protocol.md`) and client/server together.
 

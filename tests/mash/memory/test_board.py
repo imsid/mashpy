@@ -134,7 +134,7 @@ class BoardCompactionTests(_BoardTestCase):
         await self._entry("e1", "inbox", 10_000)
         self.assertIsNone(await self._compact(threshold=0))
 
-    def test_render_board_labels_failed_and_workflow_entries(self) -> None:
+    def test_render_board_labels_failed_entries(self) -> None:
         text = render_board(
             [
                 {
@@ -149,12 +149,12 @@ class BoardCompactionTests(_BoardTestCase):
                     "agent_id": "companion",
                     "user_message": "import",
                     "agent_response": "ran",
-                    "metadata": {"type": "workflow_result"},
+                    "metadata": {},
                 },
             ]
         )
         self.assertIn("[entry 1 · inbox · failed]\n<failed_request>", text)
-        self.assertIn("[entry 2 · companion · workflow run]\nUser: import\ncompanion: ran", text)
+        self.assertIn("[entry 2 · companion]\nUser: import\ncompanion: ran", text)
 
     def test_render_board_labels_a_workflow_exit_and_names_the_workflow_as_speaker(self) -> None:
         text = render_board(
@@ -188,11 +188,11 @@ class BoardStatsTests(_BoardTestCase):
         self.assertIsNone(stats["last_summary"])
         self.assertEqual(stats["by_author"], [])
 
-    async def test_each_author_fills_its_share_and_workflows_count_apart(self) -> None:
+    async def test_each_author_fills_its_share(self) -> None:
         await self._entry("e1", "inbox", 60)
         await self._entry("e2", "fudge", 30)
         await self._entry("e3", "inbox", 90)
-        await self._entry("e4", "companion", 20, type="workflow_result", workflow_id="imports")
+        await self._entry("e4", "workflow-manager", 20)
         await self._entry("e5", "fudge", 0, type="failed_request", error={"error": "boom"})
 
         stats = await self._stats()
@@ -203,7 +203,7 @@ class BoardStatsTests(_BoardTestCase):
             [(r["author"], r["kind"], r["entries"], r["tokens"], r["largest"])
              for r in stats["by_author"]],
             [("inbox", "agent", 2, 150, 90), ("fudge", "agent", 2, 30, 30),
-             ("imports", "workflow", 1, 20, 20)],
+             ("workflow-manager", "agent", 1, 20, 20)],
         )
         self.assertEqual(sum(r["tokens"] for r in stats["by_author"]), stats["board_tokens"])
         self.assertAlmostEqual(stats["by_author"][0]["share"], 0.75)
@@ -235,19 +235,19 @@ class BoardStatsTests(_BoardTestCase):
 
 
 class WorkflowEntryTests(unittest.TestCase):
-    def test_a_run_report_is_a_workflow_entry_its_workflow_wrote(self) -> None:
+    def test_a_run_report_is_the_workflow_managers_turn_on_the_exit(self) -> None:
         report = {
             "seq": 4,
-            "agent_id": "companion",
-            "user_message": "Workflow 'import' run r-1 exited: done. Last output: {}",
+            "agent_id": "workflow-manager",
+            "user_message": "Workflow 'import' run r-1 ended: completed. Output: {}",
             "agent_response": "Imported 12 rows.",
-            "metadata": {"type": "workflow_report", "workflow_id": "import", "source": "workflow"},
+            "metadata": {"source": "workflow"},
         }
-        self.assertEqual(entry_kind(report), "workflow")
-        self.assertEqual(entry_author(report), "import")
+        self.assertEqual(entry_kind(report), "turn")
+        self.assertEqual(entry_author(report), "workflow-manager")
         self.assertEqual(
             render_board([report]),
-            "[entry 4 · companion · workflow exit]\n"
-            "Workflow: Workflow 'import' run r-1 exited: done. Last output: {}\n"
-            "companion: Imported 12 rows.",
+            "[entry 4 · workflow-manager · workflow exit]\n"
+            "Workflow: Workflow 'import' run r-1 ended: completed. Output: {}\n"
+            "workflow-manager: Imported 12 rows.",
         )

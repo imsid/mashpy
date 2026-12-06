@@ -105,23 +105,17 @@ so a rerun appends nothing twice.
    memory: a board entry for a routed request), and `complete_request`.
 
 The companion's requests take another path through `RequestRun`: `route.py`
-compacts the board when it is full, records the board position, classifies
-the message with one structured output call (`chat.end` 0), and starts the
-routed request, starts a workflow run (filling its input with `chat.end` 1),
-composes and starts or schedules one (`chat.end` 1, and 2 for its one
-retry), lists the session's schedules and runs, answers `about` or asks the
-user to pick an agent. It never waits for a run: a run posts an event to the
-session when it reports, and a schedule when it ends. That event's request
-(`source` `workflow`) skips the classifier: one structured output call
-(`chat.end` 0) writes a report from the board and the run and schedule as the
-event's metadata left them, and the companion writes a `workflow_report`
-board entry with the event line and the report, and ends with the report. Its
+records the board position, then makes one structured output call
+(`chat.end` 0) whose input is the system prompt built from the host's members,
+the board as messages and the new message. Its output names a member agent,
+and the companion starts that agent's routed request, or `answer`, and the
+companion writes its own board entry and ends with the answer. A request that
+names an agent (`route_to`) and a workflow run's exit event (`source`
+`workflow`, routed to the workflow manager) skip the board and the call. Its
 events carry dedupe keys like the loop's (`context.loaded`,
-`route.classify.completed`, `route.workflow_input.completed`,
-`route.compose.completed`, `route.compose.retry.completed`,
-`route.report.completed`), and a run or schedule starts under the dedup key `{request_id}-route`, so a recovered
-companion request reads its choice back and gets back the run or schedule it
-started.
+`route.completed`), and the routed request's id comes from
+`routed_request_id(request_id)`, so a recovered companion request reads its
+choice back and gets back the request it started.
 
 An exception from any step ends the request with `fail_request`, whose payload
 is `classify_error(...)`: `error`, `error_type`, `error_code`, `retryable`.

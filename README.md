@@ -69,7 +69,8 @@ The [architecture overview](docs/posts/architecture-overview.md) has the full pi
   skills, memory and structured output. Requests are recorded as replayable
   runtime events, so restarts and long-running work resume mid-loop.
 - **Companion routing**: every event to a host starts on the built-in
-  companion, whose classifier picks one of the host's agents or workflows.
+  companion, which hands each message to one of the host's agents (the
+  built-in workflow manager runs the workflows) or answers it itself.
   The agent's reply streams to the user on the event, and every agent in the
   conversation reads the same board of earlier entries.
 - **Human-in-the-loop**: agents pause for approvals, questions and browser
