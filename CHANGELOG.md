@@ -9,6 +9,30 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.46.0](https://github.com/imsid/mashpy/compare/mashpy-v0.45.0...mashpy-v0.46.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **companion:** one cached routing call and a built-in workflow manager ([#323](https://github.com/imsid/mashpy/issues/323))
+* **workflows:** cron schedules replace run ticks ([#321](https://github.com/imsid/mashpy/issues/321))
+
+### Features
+
+* **cli:** the app makes and lists the sessions the CLI starts and resumes ([#324](https://github.com/imsid/mashpy/issues/324)) ([f97ae26](https://github.com/imsid/mashpy/commit/f97ae26f4e3813061264c70f736ec1befc2eb7ab))
+* **companion:** one cached routing call and a built-in workflow manager ([#323](https://github.com/imsid/mashpy/issues/323)) ([909a136](https://github.com/imsid/mashpy/commit/909a1360c996fa8f2371f4f3a1f4c0cd9034d1a6))
+* **workflows:** cron schedules replace run ticks ([#321](https://github.com/imsid/mashpy/issues/321)) ([30be7b9](https://github.com/imsid/mashpy/commit/30be7b93a3834b47792be57b15ecd875b42971e7))
+
+
+### Bug Fixes
+
+* **docs:** landing page sidebar, nav order, and home page cleanup ([#317](https://github.com/imsid/mashpy/issues/317)) ([75fcaca](https://github.com/imsid/mashpy/commit/75fcacab025d580946d25eaa947a346256fac6c7))
+
+
+### Documentation
+
+* **course:** clearer lesson 1 setup and flow ([#319](https://github.com/imsid/mashpy/issues/319)) ([b1f533d](https://github.com/imsid/mashpy/commit/b1f533d2034f6cdc78f746eccc0b2257ca4ae57b))
+
 ## [0.45.0](https://github.com/imsid/mashpy/compare/mashpy-v0.44.0...mashpy-v0.45.0) (2026-12-04)
 
 
