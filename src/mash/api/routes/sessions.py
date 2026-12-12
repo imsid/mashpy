@@ -344,16 +344,19 @@ def build_sessions_router() -> APIRouter:
     async def stream_all_events(
         request: Request,
         after_seq: int = Query(default=0, ge=0),
+        session_id: Optional[str] = Query(default=None),
     ) -> StreamingResponse:
-        """Every session's new events as SSE, ``event.posted`` with its seq as ``id:``.
+        """New events as SSE, ``event.posted`` with its seq as ``id:``.
 
-        The app sees events it didn't post, such as a workflow run's exit
-        event. ``after_seq`` is the seq of the last event the reader has.
+        Every session's, or only ``session_id``'s. The app sees events it
+        didn't post, such as a workflow run's exit event. ``after_seq`` is the
+        seq of the last event the reader has.
         """
         service = _service(request)
+        only = _session_id(session_id) if session_id is not None else None
 
         async def _generate() -> AsyncIterator[str]:
-            async for event in service.follow_new(after_seq=after_seq):
+            async for event in service.follow_new(session_id=only, after_seq=after_seq):
                 if event is None:
                     yield ": keepalive\n\n"
                 else:

@@ -371,12 +371,13 @@ after retention deletes the requests. `request_id` stays the companion's.
   `status=running,waiting`.
 
 `GET /api/v1/events/stream`
-- Server-Sent Events: every session's new events, in `seq` order, as
+- Server-Sent Events: new events, in `seq` order, as
   `event: event.posted` with `id: <seq>` and the event in the shape above, as
   it was when read. An app sees the events it didn't post this way, such as a
   workflow run's exit event. A quiet stream gets `: keepalive` comments.
 - Query params: `after_seq` (default `0`), the `seq` of the last event the
-  reader has.
+  reader has; `session_id`, to follow one session's events only (every
+  session's without it).
 
 `GET /api/v1/sessions/{session_id}/board`
 - The conversation's board in numbers, from the latest summary on:

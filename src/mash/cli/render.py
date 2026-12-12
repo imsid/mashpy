@@ -472,6 +472,15 @@ class RichRenderer:
         self._console.print(rendered, soft_wrap=True, highlight=False)
         self._last = "echo"
 
+    def report(self, text: str) -> None:
+        """A workflow report's first line, where the user's message would be."""
+        if self._last not in (None, "blank"):
+            self._console.print()
+        self._console.print(
+            RichText("● " + text, style="muted"), soft_wrap=True, highlight=False
+        )
+        self._last = "echo"
+
     def markdown(self, text: str, *, dim: bool = False) -> None:
         """Render Markdown-formatted text, with nothing drawn around it."""
         if not text.strip():

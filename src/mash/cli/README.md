@@ -164,6 +164,22 @@ Notes
 - If no command is given, the CLI prints help.
 - Every message goes to a host. Its companion picks the agent or workflow, and the REPL follows that agent's reply on the same event stream.
 
+## Workflow reports
+
+On a host the REPL follows the session's new events (`GET
+/api/v1/events/stream?session_id=…`). When a run or schedule of the
+conversation ends and posts its exit event, the workflow manager's report on
+it shows like a reply: a `● Workflow '…' run … ended: …` line, a live row
+while the report is written, then the report. It takes the foreground only
+when nothing else is there: a report that comes while an answer streams
+queues behind it, and a message you send while a report is written queues
+behind the report. Ctrl-C cancels a report as it does any request.
+
+The status bar shows `N workflow(s) running` and `N schedule(s) active` for
+the conversation. They are read when the REPL starts or changes session,
+when a report comes, after the workflow manager's turn and after a
+`/workflow` command; nothing polls.
+
 ## REPL Commands
 
 `/help` lists the commands under four headings. `/` in the input opens the
@@ -192,7 +208,7 @@ Deployment
 - `/workflow run <workflow_id> [dedup_key] [--attempts N] [--no-follow] [--input JSON_OBJECT]`: start a workflow run for the REPL's app and policy and follow its steps. `--no-follow` prints the run id and returns. A run the REPL doesn't follow reports back to this conversation: its exit event lands in the session, and the companion answers it.
 - `/workflow schedule <workflow_id> --cron MIN HOUR DAY MONTH WEEKDAY [--for 2h] [--now] [--key KEY] [--attempts N] [--input JSON_OBJECT]`: schedule the workflow at the times of the cron, in UTC. `--cron` takes the next five words, or one quoted string. The schedule reports to this conversation: a run that says `notify` or fails, and the schedule's end.
 - `/workflow schedules`: every schedule on the host, newest first.
-- `/workflow runs`: this conversation's schedules and runs, newest first, then the companion's report on each run or schedule that reported since the last ones shown: replayed with the session or printed here before. A report still being written shows on the next call. Nothing polls; this is how a result reaches the REPL.
+- `/workflow runs`: this conversation's schedules and runs, newest first.
 - `/workflow status <schedule_id>` or `/workflow status <workflow_id> <run_id>`: show a schedule with its newest runs, or a run's status, schedule, steps and output. Any run id works, a composed run's too.
 - `/workflow edit <schedule_id> [--cron MIN HOUR DAY MONTH WEEKDAY] [--for 2h | --no-end] [--attempts N] [--input JSON_OBJECT]`: change a schedule's cron, end, attempts or input and show it. Only the flags given change. `--input` replaces the whole input; `/workflow status` shows the current one.
 - `/workflow pause <schedule_id>`: pause a schedule.

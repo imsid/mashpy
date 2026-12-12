@@ -175,7 +175,7 @@ The other routes read state:
 | `GET /sessions/{sid}/events/{eid}` | the event's status, `request_id`, open interactions, response or error |
 | `GET /sessions/{sid}/events` | the session's events in `seq` order, filtered by `status`, `after_seq`, `limit` |
 | `GET /events` | the same across every session |
-| `GET /events/stream` | every session's new events as they arrive, over SSE |
+| `GET /events/stream` | new events as they arrive, over SSE: every session's, or one's with `session_id` |
 
 `GET /events?status=running,waiting` is how a restarted bot
 finds the events it was following.
@@ -212,7 +212,8 @@ session as an `event.posted` frame with the event's `seq` as its SSE `id:`.
 A frame whose `source` is `workflow` names the thread and the event, and the
 bot follows that event's stream to post the report in the thread. A bot that
 reconnects passes `?after_seq=` with the last `seq` it saw and misses
-nothing.
+nothing. A client that shows one conversation, like the `mash` REPL, passes
+`?session_id=` and gets only that session's events.
 
 ## Answering and cancelling
 

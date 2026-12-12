@@ -227,3 +227,21 @@ class EventSourceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual((first["session_id"], first["event_id"]), ("s-1", "e-1"))
         self.assertEqual((second["session_id"], second["event_id"]), ("s-2", "e-2"))
+
+    async def test_follow_new_of_one_session_skips_the_others(self) -> None:
+        service = EventService(_Host(self.requests), self.store)
+        await service.start()
+        await service.post_event("s-1", _new("e-1"))
+        await service.post_event("s-2", _new("e-2"))
+        followed = service.follow_new(session_id="s-2", keepalive_seconds=5)
+        first = await anext(followed)
+        pending = asyncio.ensure_future(anext(followed))
+        await asyncio.sleep(0.05)
+        await service.post_event("s-1", _new("e-3"))
+        await service.post_event("s-2", _new("e-4"))
+        second = await asyncio.wait_for(pending, 2)
+        await followed.aclose()
+        await service.close()
+
+        self.assertEqual((first["session_id"], first["event_id"]), ("s-2", "e-2"))
+        self.assertEqual((second["session_id"], second["event_id"]), ("s-2", "e-4"))

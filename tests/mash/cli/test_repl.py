@@ -1206,3 +1206,158 @@ def test_an_answer_the_host_refuses_is_reported() -> None:
         await d.idle()
 
     assert "no longer open" in run(script, host).output
+
+
+# --- workflow reports ----------------------------------------------------------
+
+
+def _bar(d: ReplDriver) -> str:
+    return "".join(text for _, text in d.repl._toolbar())
+
+
+def test_a_report_that_comes_while_idle_is_followed_like_a_reply() -> None:
+    host = FakeHost()
+
+    async def script(d: ReplDriver) -> None:
+        await d.until(lambda: host.watches)
+        host.push_report(
+            "s-1", "a1", "r-rep", *simple("The TV dropped to $1,499."),
+            message="Workflow 'tv-watch' run a1 ended: completed. Output: {\"price\": 1499}",
+        )
+        await d.until(lambda: "The TV dropped to $1,499." in d.output)
+        await d.idle()
+
+    d = run(script, host)
+    assert host.watches == [("s-1", 0)]
+    assert "● Workflow 'tv-watch' run a1 ended: completed." in d.output
+    # The event's output dump isn't shown: the report says what it found.
+    assert "1499}" not in d.output
+    assert host.submitted == []
+    # Nothing of it is taken as the user's message.
+    assert d.repl._last_message == ""
+    assert d.repl._reports == set()
+
+
+def test_a_report_waits_for_the_answer_streaming_in_the_foreground() -> None:
+    host = FakeHost()
+    gate = Gate()
+    host.script("r-1", gate, *simple("Your answer."))
+
+    async def script(d: ReplDriver) -> None:
+        d.type("question" + ENTER)
+        await d.until(lambda: d.repl.running())
+        host.push_report("s-1", "a1", "r-rep", *simple("Report text."))
+        await d.until(lambda: d.repl.queue)
+        assert "Report text." not in d.output
+        assert d.repl.queue == ["Workflow 'watch' run a1 ended: completed."]
+        gate.open()
+        await d.until(lambda: "Report text." in d.output)
+        await d.idle()
+
+    d = run(script, host)
+    out = d.output
+    assert out.index("Your answer.") < out.index("● Workflow 'watch' run a1") < out.index(
+        "Report text."
+    )
+
+
+def test_a_message_sent_while_a_report_is_written_queues_behind_it() -> None:
+    host = FakeHost()
+    gate = Gate()
+    host.script("r-1", *simple("Second answer."))
+
+    async def script(d: ReplDriver) -> None:
+        await d.until(lambda: host.watches)
+        host.push_report("s-1", "a1", "r-rep", gate, *simple("Report text."))
+        await d.until(lambda: d.repl.running())
+        d.type("next question" + ENTER)
+        await d.until(lambda: d.repl.queue == ["next question"])
+        # The queued message is the user's to take back; a report never is.
+        gate.open()
+        await d.until(lambda: "Second answer." in d.output)
+        await d.idle()
+
+    d = run(script, host)
+    out = d.output
+    assert out.index("Report text.") < out.index("› next question") < out.index("Second answer.")
+
+
+def test_a_queued_report_cannot_be_taken_back_with_up() -> None:
+    host = FakeHost()
+    gate = Gate()
+    host.script("r-1", gate, *simple("Answer."))
+
+    async def script(d: ReplDriver) -> None:
+        d.type("question" + ENTER)
+        await d.until(lambda: d.repl.running())
+        host.push_report("s-1", "a1", "r-rep", *simple("Report text."))
+        await d.until(lambda: d.repl.queue)
+        # Up goes to the input's history instead.
+        d.type(UP)
+        await asyncio.sleep(0.05)
+        assert d.repl.queue == ["Workflow 'watch' run a1 ended: completed."]
+        d.type(CTRL_C)
+        gate.open()
+        await d.until(lambda: "Report text." in d.output)
+        await d.idle()
+
+    run(script, host)
+    assert host.cancelled == []
+
+
+def test_the_status_bar_counts_running_workflows_and_active_schedules() -> None:
+    host = FakeHost()
+    host.session_runs = [
+        {"run_id": "a1", "status": "running"},
+        {"run_id": "a0", "status": "completed"},
+        # A scheduled run counts under its schedule.
+        {"run_id": "s1-3", "status": "running", "schedule_id": "s1"},
+    ]
+    host.schedules = [{"schedule_id": "s1", "status": "active"},
+                      {"schedule_id": "s0", "status": "ended"}]
+
+    async def script(d: ReplDriver) -> None:
+        await d.until(lambda: "1 workflow running" in _bar(d))
+        assert "1 schedule active" in _bar(d)
+        host.session_runs[0]["status"] = "completed"
+        host.push_report("s-1", "a1", "r-rep", *simple("Report text."))
+        await d.until(lambda: "workflow running" not in _bar(d))
+        assert "1 schedule active" in _bar(d)
+        await d.idle()
+
+    run(script, host)
+
+
+def test_the_manager_turn_reads_the_workflow_count_again() -> None:
+    host = FakeHost()
+    host.script(
+        "r-1",
+        {"event": "request.started", "data": {"agent_id": "workflow-manager"}},
+        *simple("Started tv-watch."),
+    )
+
+    async def script(d: ReplDriver) -> None:
+        await d.until(lambda: host.watches)
+        host.session_runs = [{"run_id": "a1", "status": "queued"}]
+        await d.say("watch the tv price")
+        await d.until(lambda: "1 workflow running" in _bar(d))
+
+    d = run(script, host)
+    assert d.repl.foreground.routed_agent == "workflow-manager"
+
+
+def test_a_replayed_report_shows_as_a_report_and_the_stream_goes_on_after_it() -> None:
+    host = FakeHost()
+    host.past("s-old", "watch the tv", "p-1", *simple("Started."))
+    host.past("s-old", "Workflow 'tv-watch' run a1 ended: completed. Output: {}", "p-2",
+              *simple("It dropped."))
+    host.past_events["s-old"][1]["source"] = "workflow"
+
+    async def script(d: ReplDriver) -> None:
+        await d.until(lambda: host.watches)
+
+    d = run(script, host, target={"session_id": "s-old", "resumed": True})
+    assert "● Workflow 'tv-watch' run a1 ended: completed." in d.output
+    assert "› Workflow" not in d.output
+    assert d.repl._last_message == "watch the tv"
+    assert host.watches == [("s-old", 2)]
