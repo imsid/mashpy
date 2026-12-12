@@ -179,7 +179,7 @@ class FakeHost:
         self.sessions: list[dict[str, Any]] = []
         self.history: dict[str, list[dict[str, Any]]] = {}
         # Each session's past events, as list_events reports them.
-        self.session_events: dict[str, list[dict[str, Any]]] = {}
+        self.past_events: dict[str, list[dict[str, Any]]] = {}
         # What /board's board read answers, over the computed last_seq.
         self.board: dict[str, Any] = {}
         # workflow id -> its runs; run id -> the run stream's events and gates.
@@ -189,6 +189,13 @@ class FakeHost:
         # event id -> the request it runs as; the browser links asked for.
         self.events: dict[str, str] = {}
         self.handoffs: list[tuple[str, str]] = []
+        # Events pushed on a session's event stream, and the streams opened
+        # as (session_id, after_seq).
+        self._pushed: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+        self.watches: list[tuple[str, int]] = []
+        # What list_session_runs and list_workflow_schedules answer.
+        self.session_runs: list[dict[str, Any]] = []
+        self.schedules: list[dict[str, Any]] = []
         self._count = 0
 
     def script(self, request_id: str, *events: Any) -> None:
@@ -203,7 +210,7 @@ class FakeHost:
         event_id = f"e-{request_id}"
         self.events[event_id] = request_id
         self.scripts[request_id] = list(frames)
-        rows = self.session_events.setdefault(session_id, [])
+        rows = self.past_events.setdefault(session_id, [])
         rows.append(
             {"event_id": event_id, "request_id": request_id, "seq": len(rows) + 1,
              "status": status, "message": message, "agent_id": agent_id,
@@ -213,8 +220,46 @@ class FakeHost:
 
     def list_events(self, session_id, *, after_seq=0, limit=None):
         self.calls.append(("list_events", (session_id, after_seq)))
-        rows = [r for r in self.session_events.get(session_id, []) if r["seq"] > after_seq]
+        rows = [r for r in self.past_events.get(session_id, []) if r["seq"] > after_seq]
         return rows[:limit] if limit else rows
+
+    def _stream_queue(self, session_id: str) -> asyncio.Queue[dict[str, Any]]:
+        return self._pushed.setdefault(session_id, asyncio.Queue())
+
+    def push_report(
+        self, session_id: str, run_id: str, request_id: str, *frames: Any,
+        message: str | None = None, status: str = "queued",
+    ) -> str:
+        """Post a workflow run's exit event to ``session_id``: it is pushed on
+        the session's event stream, and its stream plays ``frames``."""
+        event_id = f"run:{run_id}:exit"
+        self.events[event_id] = request_id
+        self.scripts[request_id] = list(frames)
+        rows = self.past_events.setdefault(session_id, [])
+        record = {
+            "event_id": event_id, "request_id": request_id, "seq": len(rows) + 1,
+            "status": status, "source": "workflow", "agent_id": None,
+            "message": message or f"Workflow 'watch' run {run_id} ended: completed. Output: {{}}",
+            "received_at": 100.0, "started_at": None, "closed_at": None,
+        }
+        rows.append(record)
+        self._stream_queue(session_id).put_nowait(record)
+        return event_id
+
+    async def session_events(self, session_id, *, after_seq=0):
+        self.watches.append((session_id, after_seq))
+        queue = self._stream_queue(session_id)
+        while True:
+            record = await queue.get()
+            if record["seq"] > after_seq:
+                yield record
+
+    def list_session_runs(self, session_id, *, limit=20):
+        self.calls.append(("list_session_runs", (session_id,)))
+        return list(self.session_runs)
+
+    def list_workflow_schedules(self, *, origin_session_id=None, limit=50):
+        return list(self.schedules)
 
     def _next_id(self) -> str:
         self._count += 1

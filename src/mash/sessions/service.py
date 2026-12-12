@@ -333,18 +333,25 @@ class EventService:
         ]
 
     async def follow_new(
-        self, *, after_seq: int = 0, keepalive_seconds: float = KEEPALIVE_SECONDS
+        self,
+        *,
+        session_id: str | None = None,
+        after_seq: int = 0,
+        keepalive_seconds: float = KEEPALIVE_SECONDS,
     ) -> AsyncIterator[dict[str, Any] | None]:
-        """Every session's new events, in seq order, as they arrive; None is a keepalive.
+        """New events, in seq order, as they arrive; None is a keepalive.
 
-        It starts after ``after_seq``, so a reader that reconnects with the last
-        seq it saw misses nothing. Events are reported as they were when read.
+        Every session's, or only ``session_id``'s. It starts after
+        ``after_seq``, so a reader that reconnects with the last seq it saw
+        misses nothing. Events are reported as they were when read.
         """
         cursor = after_seq
         while True:
             # Taken before the read, so an event posted after it still wakes it.
             arrived = self._new_event
-            page = await self._store.list_events(after_seq=cursor, limit=100)
+            page = await self._store.list_events(
+                session_id=session_id, after_seq=cursor, limit=100
+            )
             for record in page:
                 cursor = record.seq
                 yield await self.describe(record)

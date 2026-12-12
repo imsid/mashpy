@@ -385,6 +385,39 @@ class MashHostClient:
         ):
             yield event
 
+    async def session_events(
+        self, session_id: str, *, after_seq: int = 0
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield the session's new events as they are posted, for as long as it is read.
+
+        Each is the event as ``list_events`` reports it, as it was when posted.
+        A dropped connection is opened again after the last seq seen, waiting
+        longer each time up to ``STREAM_RETRY_MAX_DELAY``; an error status
+        raises ``MashHostClientError``.
+        """
+        cursor = max(0, int(after_seq))
+        failures = 0
+        while True:
+            try:
+                async for frame in self._astream(
+                    "/api/v1/events/stream",
+                    query={"session_id": session_id, "after_seq": cursor},
+                ):
+                    failures = 0
+                    record = frame.get("data")
+                    if frame.get("event") != "event.posted" or not isinstance(record, dict):
+                        continue
+                    seq = record.get("seq")
+                    if isinstance(seq, int):
+                        cursor = max(cursor, seq)
+                    yield record
+            except httpx.HTTPError:
+                pass
+            failures = min(failures + 1, 8)
+            await asyncio.sleep(
+                min(STREAM_RETRY_DELAY * 2 ** (failures - 1), STREAM_RETRY_MAX_DELAY)
+            )
+
     def compact_session(self, agent_id: str, session_id: str) -> dict[str, Any]:
         """Summarize the session's history; returns ``summary_text`` and ``trace_id``."""
         response = self._request(

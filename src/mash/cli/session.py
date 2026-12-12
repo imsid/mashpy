@@ -4,6 +4,13 @@ One asyncio loop runs everything. The input stays open while requests run:
 each request the REPL follows is a task that reads its event stream, updates a
 ``RequestView`` and prints what finished above the input. prompt_toolkit draws
 the live rows, the input and the status bar; rich prints finished output.
+
+On a host the REPL also follows the session's new events. A workflow run's or
+schedule's exit event is the workflow manager's report on it: it is followed
+in the foreground like a message, when nothing else is there, so a report
+never prints inside another answer. The status bar counts the session's
+running workflow runs and active schedules, read again when a report comes
+or the workflow manager's turn ends; nothing polls.
 """
 
 from __future__ import annotations
@@ -36,6 +43,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from mash.agents.companion import COMPANION_AGENT_ID
+from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 
 from .ask import menu
 from .client import MashHostClient, MashHostClientError
@@ -76,6 +84,29 @@ from .views import (
 REPLAY_PAGE = 500
 # Event statuses whose request has ended: replayed from their stream.
 _CLOSED_EVENTS = frozenset({"completed", "failed", "cancelled"})
+# The source of a workflow run's or schedule's exit event.
+_WORKFLOW_SOURCE = "workflow"
+# Run statuses before a run ends.
+_RUN_OPEN = frozenset({"queued", "running"})
+
+
+def _is_report(record: dict[str, Any]) -> bool:
+    """Whether a session event is a workflow run's or schedule's exit event."""
+    return record.get("source") == _WORKFLOW_SOURCE
+
+
+def report_line(record: dict[str, Any]) -> str:
+    """An exit event's message without its output: the report says what it found."""
+    return str(record.get("message") or "").split(" Output:")[0]
+
+
+def shown_message(record: dict[str, Any]) -> str:
+    """What the REPL shows for an event: its report line, or the message as typed."""
+    return report_line(record) if _is_report(record) else typed_message(record)
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
 
 # A second Ctrl-C within this many seconds of the first leaves the REPL.
 EXIT_CONFIRM_SECONDS = 2.0
@@ -229,9 +260,18 @@ class Repl:
         # The host's agents ``(agent_id, display name)``, for ``@agent``:
         # read when the REPL starts, or when a message first names one.
         self._agents: list[tuple[str, str]] | None = None
-        # The seq of the last session event shown, replayed or as a run's
-        # report by /workflow runs; reports after it haven't been shown.
-        self.reports_seen_seq = 0
+        # The seq of the last session event the REPL has: the session's
+        # event stream goes on after it.
+        self.events_seq = 0
+        # The events in the queue or the foreground that are workflow reports.
+        self._reports: set[str] = set()
+        # The task following the session's new events.
+        self._watch_task: asyncio.Task[None] | None = None
+        # The session's running one-off workflow runs and active schedules.
+        self._workflows_running = 0
+        self._schedules_active = 0
+        # A message's or report's request being looked up, before it is followed.
+        self._starting = False
         # Interactions waiting for the user, oldest first.
         self._interactions: deque[Interaction] = deque()
         # The interaction being asked and the application asking it.
@@ -331,10 +371,14 @@ class Repl:
     def idle(self) -> bool:
         """Nothing in the foreground, nothing queued, nothing to ask."""
         return (
-            self._foreground_task is None
+            not self._busy()
             and not self.queue
             and not self._interactions
         )
+
+    def _busy(self) -> bool:
+        """Whether the foreground is taken, or being taken."""
+        return self._foreground_task is not None or self._starting
 
     def flash(self, text: str, seconds: float = EXIT_CONFIRM_SECONDS) -> None:
         """Show ``text`` in the status bar for a moment."""
@@ -409,6 +453,10 @@ class Repl:
                     f"{fmt_tokens(tokens_in)} in · {fmt_tokens(tokens_out)} out · "
                     f"{fmt_tokens(cached)} cached"
                 )
+            if self._workflows_running:
+                parts.append(_plural(self._workflows_running, "workflow") + " running")
+            if self._schedules_active:
+                parts.append(_plural(self._schedules_active, "schedule") + " active")
             if self.detail:
                 parts.append("detail")
             if self.running():
@@ -456,7 +504,12 @@ class Repl:
         def _clear(event: KeyPressEvent) -> None:
             event.app.renderer.clear()
 
-        @bindings.add("up", filter=empty & Condition(lambda: bool(self.queue)))
+        # The last queued message can be taken back to edit; a report can't.
+        editable = Condition(
+            lambda: bool(self.queue) and self._queued_events[-1] not in self._reports
+        )
+
+        @bindings.add("up", filter=empty & editable)
         def _edit_queued(event: KeyPressEvent) -> None:
             # The message was posted: cancel its event, and edit its text.
             event_id = self._queued_events.pop()
@@ -520,7 +573,7 @@ class Repl:
         before the message is shown or posted.
         """
         await asyncio.to_thread(self._split, message)
-        if self._foreground_task is not None:
+        if self._busy():
             event_id, _ = await asyncio.to_thread(self.post_message, self.context, message)
             self.queue.append(message)
             self._queued_events.append(event_id)
@@ -529,25 +582,33 @@ class Repl:
         await self._start(message)
 
     async def _start(self, message: str, event_id: str | None = None) -> None:
-        """Follow a message's event: one posted now, or one that waited in the queue."""
+        """Follow a message's event: one posted now, or one that waited in the
+        queue, or a workflow report."""
         ctx = self.context
-        self.renderer.echo(self._typed.pop(message, message), PROMPT, CONTINUATION)
-        if event_id is None:
-            event_id, request_id = await asyncio.to_thread(self.post_message, ctx, message)
-        else:
-            request_id = str(
-                (await asyncio.to_thread(self.client.get_event, ctx.session_id, event_id)).get(
-                    "request_id"
+        self._starting = True
+        try:
+            if event_id in self._reports:
+                self.renderer.report(escape(message))
+            else:
+                self.renderer.echo(self._typed.pop(message, message), PROMPT, CONTINUATION)
+            if event_id is None:
+                event_id, request_id = await asyncio.to_thread(self.post_message, ctx, message)
+            else:
+                request_id = str(
+                    (
+                        await asyncio.to_thread(self.client.get_event, ctx.session_id, event_id)
+                    ).get("request_id")
+                    or ""
                 )
-                or ""
+            view = RequestView(
+                agent_id=ctx.agent_id,
+                request_id=request_id,
+                event_id=event_id,
+                started_at=self.now(),
             )
-        view = RequestView(
-            agent_id=ctx.agent_id,
-            request_id=request_id,
-            event_id=event_id,
-            started_at=self.now(),
-        )
-        self._follow_in_foreground(view)
+            self._follow_in_foreground(view)
+        finally:
+            self._starting = False
 
     def _follow_in_foreground(self, view: RequestView, *, after: int = 0) -> None:
         self.foreground = view
@@ -574,7 +635,11 @@ class Repl:
             self.context.session_id = final_session_id
             self.context.session_ids[view.agent_id] = final_session_id
         self._invalidate()
+        self._reports.discard(view.event_id or "")
         await self._refresh_session_tokens()
+        if view.routed_agent == WORKFLOW_MANAGER_AGENT_ID:
+            # The manager may have started, paused or cancelled a run.
+            await self._refresh_workflows()
         # Cleared last, so the REPL is not idle while the lines above run.
         queued = (self.queue.pop(0), self._queued_events.pop(0)) if self.queue else None
         self._foreground_task = None
@@ -601,6 +666,72 @@ class Repl:
         )
         if all(isinstance(count, int) for count in counts):
             self._session_tokens = counts
+
+    async def _refresh_workflows(self) -> None:
+        """Count the session's running one-off runs and active schedules, for
+        the status bar; best effort."""
+        ctx = self.context
+        if not ctx.on_host:
+            return
+        session_id = ctx.session_id
+        try:
+            runs, schedules = await asyncio.gather(
+                asyncio.to_thread(self.client.list_session_runs, session_id),
+                asyncio.to_thread(
+                    lambda: self.client.list_workflow_schedules(origin_session_id=session_id)
+                ),
+            )
+        except Exception:
+            return
+        if session_id != ctx.session_id:
+            return
+        self._workflows_running = sum(
+            1 for run in runs if not run.get("schedule_id") and run.get("status") in _RUN_OPEN
+        )
+        self._schedules_active = sum(1 for s in schedules if s.get("status") == "active")
+        self._invalidate()
+
+    def _watch_session(self) -> None:
+        """Follow the session's new events from ``events_seq``, in place of
+        any session followed before."""
+        self._stop_watching()
+        if self.context.on_host:
+            self._watch_task = asyncio.get_running_loop().create_task(self._watch())
+
+    def _stop_watching(self) -> None:
+        if self._watch_task is not None:
+            self._watch_task.cancel()
+            self._watch_task = None
+
+    async def _watch(self) -> None:
+        """Take each workflow report the session's event stream brings."""
+        session_id = self.context.session_id
+        try:
+            async for record in self.client.session_events(
+                session_id, after_seq=self.events_seq
+            ):
+                self.events_seq = max(self.events_seq, int(record.get("seq") or 0))
+                if _is_report(record):
+                    await self._take_report(record)
+                    await self._refresh_workflows()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.renderer.warn(f"Workflow reports won't show here as they come: {exc}")
+
+    async def _take_report(self, record: dict[str, Any]) -> None:
+        """Follow a report now when the foreground is free, else queue it."""
+        event_id = str(record.get("event_id") or "")
+        if not event_id or event_id in self._reports:
+            return
+        self._reports.add(event_id)
+        line = report_line(record)
+        if self._busy():
+            self.queue.append(line)
+            self._queued_events.append(event_id)
+            self._invalidate()
+            return
+        await self._start(line, event_id)
 
     async def _read_stream(self, view: RequestView, *, after: int = 0) -> None:
         """Read a message's event stream, or a request's own stream."""
@@ -956,6 +1087,9 @@ class Repl:
                 if not task.cancelled():
                     raise
                 self.renderer.warn("Interrupted.")
+        if line.split()[0] == "/workflow":
+            # It may have started, paused or cancelled one of the session's runs.
+            await self._refresh_workflows()
 
     def _banner(self) -> None:
         ctx = self.context
@@ -1015,7 +1149,10 @@ class Repl:
             event_id=str(record.get("event_id") or ""),
             started_at=float(record.get("started_at") or record.get("received_at") or 0.0),
         )
-        self.renderer.echo(typed_message(record), PROMPT, CONTINUATION)
+        if _is_report(record):
+            self.renderer.report(escape(report_line(record)))
+        else:
+            self.renderer.echo(typed_message(record), PROMPT, CONTINUATION)
         try:
             async for frame in self.client.event_events(ctx.session_id, view.event_id):
                 for output in reduce(view, frame, self.now()):
@@ -1044,23 +1181,32 @@ class Repl:
         except MashHostClientError as exc:
             self.renderer.warn(f"Could not read the session: {exc}")
             return
+        if events:
+            # The session's event stream goes on after the events read here.
+            self.events_seq = max(int(e.get("seq") or 0) for e in events)
         live: list[dict[str, Any]] = []
         for record in events:
             if live or str(record.get("status") or "") not in _CLOSED_EVENTS:
                 live.append(record)
                 continue
             view = await self._replay_event(record)
-            self.reports_seen_seq = max(self.reports_seen_seq, int(record.get("seq") or 0))
             if view.status == COMPLETED:
                 self.last_answer = answer_text(view)
-            self._last_message = typed_message(record) or self._last_message
+            if not _is_report(record):
+                self._last_message = typed_message(record) or self._last_message
         if not live:
             return
+        for record in live:
+            if _is_report(record):
+                self._reports.add(str(record.get("event_id") or ""))
         first, *queued = live
         for record in queued:
-            self.queue.append(typed_message(record))
+            self.queue.append(shown_message(record))
             self._queued_events.append(str(record.get("event_id") or ""))
-        self.renderer.echo(typed_message(first), PROMPT, CONTINUATION)
+        if _is_report(first):
+            self.renderer.report(escape(report_line(first)))
+        else:
+            self.renderer.echo(typed_message(first), PROMPT, CONTINUATION)
         self._follow_in_foreground(
             RequestView(
                 agent_id=ctx.agent_id,
@@ -1087,7 +1233,10 @@ class Repl:
         self.foreground = None
         self.last_answer = ""
         self._last_message = ""
-        self.reports_seen_seq = 0
+        self._stop_watching()
+        self.events_seq = 0
+        self._reports.clear()
+        self._workflows_running = self._schedules_active = 0
         self.queue.clear()
         self._queued_events.clear()
         self.renderer.clear(scrollback=True)
@@ -1097,6 +1246,8 @@ class Repl:
         if resumed:
             await self._replay()
             await self._refresh_session_tokens()
+        await self._refresh_workflows()
+        self._watch_session()
         self._invalidate()
         return True
 
@@ -1206,6 +1357,8 @@ class Repl:
             if self._resumed:
                 await self._replay()
                 await self._refresh_session_tokens()
+            self._spawn(self._refresh_workflows())
+            self._watch_session()
             try:
                 while True:
                     if self._interactions:
@@ -1245,7 +1398,7 @@ class Repl:
             self.renderer.muted(
                 escape(f"[{view.request_id[:8]}] is still running on the host.")
             )
-        tasks = [self._foreground_task, *self._side_tasks]
+        tasks = [self._foreground_task, self._watch_task, *self._side_tasks]
         tasks = [task for task in tasks if task is not None]
         for task in tasks:
             task.cancel()
