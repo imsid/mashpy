@@ -61,6 +61,8 @@ DEFAULT_THEME: dict[str, str] = {
 ToolLine = Callable[[Mapping[str, Any]], str]
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+# The input box's top and bottom edges are lines of this.
+RULE = "─"
 OK_MARK = "✓"
 ERROR_MARK = "✗"
 CANCEL_MARK = "–"
@@ -212,6 +214,10 @@ def prompt_style_rules(theme: Mapping[str, str] | None = None) -> dict[str, str]
         "ask.checked": ptk(f"bold {palette['accent']}"),
         "ask.number": ptk(palette["muted"]),
         "ask.hint": ptk(palette["muted"]),
+        "input.rule": ptk(palette["muted"]),
+        "menu.word": ptk(palette["accent"]),
+        "menu.current": ptk(f"reverse bold {palette['accent']}"),
+        "menu.meta": ptk(palette["muted"]),
         # The bar is plain text on the terminal's own background.
         "bottom-toolbar": "noreverse " + ptk(palette["muted"]),
         "bottom-toolbar.text": "noreverse " + ptk(palette["muted"]),
@@ -757,6 +763,11 @@ def live_rows(
     for message in queued or []:
         fragments.append(("class:live.muted", f"  queued: {clip(message, width - 12)}\n"))
     return fragments
+
+
+def rule(width: int) -> Fragments:
+    """One line across the terminal: the input box's top or bottom edge."""
+    return [("class:input.rule", RULE * max(1, width))]
 
 
 def status_bar(parts: list[str], width: int) -> Fragments:

@@ -7,6 +7,10 @@ in ``$EDITOR``. This module sets those up and adds five things: Enter submits
 while Alt+Enter, Ctrl-J and ``\\`` Enter add a line; a long paste shows as a
 placeholder; cut text reaches the system clipboard; ``/`` opens the command
 menu; and ``@`` at the start of a message opens the menu of the host's agents.
+
+The menus are not prompt_toolkit's floating menu, which needs rows reserved
+under the input: ``menu_rows`` draws the open menu as lines, which the REPL
+shows under the input box in place of its status bar.
 """
 
 from __future__ import annotations
@@ -31,12 +35,19 @@ from prompt_toolkit.key_binding import (
     merge_key_bindings,
 )
 from prompt_toolkit.keys import Keys
+from prompt_toolkit.filters import to_filter
+from prompt_toolkit.layout import BufferControl, FloatContainer, Window, walk
+from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
 
 PROMPT = "› "
 CONTINUATION = "  "
 
 # A paste with more lines than this shows as a placeholder in the input.
 PASTE_COLLAPSE_LINES = 20
+# An open menu shows at most this many entries, the highlighted one among them.
+MENU_ROWS = 8
+# A menu entry's word is padded to the longest shown, up to this many columns.
+MENU_WORD_WIDTH = 24
 
 # One entry of the command menu: the word to insert and its description.
 MenuEntry = tuple[str, str]
@@ -176,6 +187,65 @@ def menu_completer(
     )
 
 
+def menu_rows(buffer: Any, width: int) -> list[tuple[str, str]]:
+    """The open menu of ``buffer`` as lines: each entry's word and description,
+    the highlighted one marked; empty when no menu is open.
+
+    At most ``MENU_ROWS`` entries show, scrolled to keep the highlighted one in
+    view, with a count of the rest.
+    """
+    state = buffer.complete_state
+    if state is None or not state.completions:
+        return []
+    completions = state.completions
+    index = state.complete_index
+    start = max(0, (index or 0) - MENU_ROWS + 1)
+    shown = completions[start : start + MENU_ROWS]
+    word_width = min(max(len(c.display_text) for c in shown), MENU_WORD_WIDTH)
+    fragments: list[tuple[str, str]] = []
+    for offset, completion in enumerate(shown):
+        word = " " + completion.display_text[:word_width].ljust(word_width) + " "
+        current = start + offset == index
+        fragments.append(("class:menu.current" if current else "class:menu.word", word))
+        room = width - len(word) - 2
+        meta = completion.display_meta_text
+        if meta and room > 3:
+            if len(meta) > room:
+                meta = meta[: room - 1] + "…"
+            fragments.append(("class:menu.meta", " " + meta))
+        fragments.append(("", "\n"))
+    rest = len(completions) - start - len(shown)
+    if rest > 0:
+        fragments.append(("class:menu.meta", f" … {rest} more\n"))
+    if fragments and fragments[-1][1].endswith("\n"):
+        style, text = fragments[-1]
+        fragments[-1] = (style, text[:-1])
+    return fragments
+
+
+def fit_input_box(session: PromptSession[Any]) -> None:
+    """Keep the input as tall as its text, with no floating menu.
+
+    prompt_toolkit fills the rows under the cursor, giving what is spare to
+    the input: the box would stretch to the bottom of the screen. Held to its
+    text, the input stays a box and the spare rows fall under the status bar,
+    blank. The floating completion menus go: ``menu_rows`` draws the menu.
+    """
+    for container in walk(session.layout.container):
+        if (
+            isinstance(container, Window)
+            and isinstance(container.content, BufferControl)
+            and container.content.buffer is session.default_buffer
+        ):
+            container.dont_extend_height = to_filter(True)
+        if isinstance(container, FloatContainer):
+            container.floats = [
+                float_
+                for float_ in container.floats
+                if not isinstance(float_.content, (CompletionsMenu, MultiColumnCompletionsMenu))
+            ]
+
+
 def input_key_bindings(pastes: PasteStore) -> KeyBindings:
     """Enter submits; Alt+Enter, Ctrl-J and ``\\`` Enter add a line; pastes collapse."""
     bindings = KeyBindings()
@@ -234,6 +304,9 @@ class InputLine:
             prompt_continuation=CONTINUATION,
             completer=menu_completer(commands, arguments, agents),
             complete_while_typing=True,
+            # No rows are kept free under the input for a floating menu: the
+            # REPL draws the menu under the input box.
+            reserve_space_for_menu=0,
             auto_suggest=AutoSuggestFromHistory(),
             clipboard=clipboard or SystemClipboard(),
             enable_open_in_editor=True,
@@ -241,6 +314,7 @@ class InputLine:
             input=input,
             output=output,
         )
+        fit_input_box(self.session)
 
     def finish(self, text: str | None) -> str:
         """What the user sent: pastes expanded, surrounding blank space removed."""

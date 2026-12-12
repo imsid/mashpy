@@ -246,3 +246,80 @@ def test_the_callers_key_bindings_work_next_to_the_inputs() -> None:
     keys = "one" + ALT_ENTER + "\x0c" + "two" + ENTER
     assert read(keys, key_bindings=bindings) == "one\ntwo"
     assert pressed == ["c-l"]
+
+
+# --- the menu under the input box ------------------------------------------
+
+
+def _menu_buffer(entries: int, *, index: int | None = None):
+    from prompt_toolkit.buffer import Buffer, CompletionState
+    from prompt_toolkit.completion import Completion
+
+    buffer = Buffer()
+    completions = [
+        Completion(f"cmd{n}", display_meta=f"does thing {n}") for n in range(entries)
+    ]
+    buffer.complete_state = CompletionState(
+        original_document=Document("/"), completions=completions, complete_index=index
+    )
+    return buffer
+
+
+def _text(fragments) -> str:
+    return "".join(text for _, text in fragments)
+
+
+def test_no_menu_draws_nothing() -> None:
+    from prompt_toolkit.buffer import Buffer
+
+    from mash.cli.input import menu_rows
+
+    assert menu_rows(Buffer(), 80) == []
+
+
+def test_the_menu_shows_each_entry_with_its_description_and_marks_the_highlighted() -> None:
+    from mash.cli.input import menu_rows
+
+    fragments = menu_rows(_menu_buffer(3, index=1), 80)
+    assert _text(fragments).split("\n") == [
+        " cmd0  does thing 0", " cmd1  does thing 1", " cmd2  does thing 2",
+    ]
+    current = [text for style, text in fragments if style == "class:menu.current"]
+    assert current == [" cmd1 "]
+
+
+def test_a_long_menu_scrolls_to_the_highlighted_entry_and_counts_the_rest() -> None:
+    from mash.cli.input import MENU_ROWS, menu_rows
+
+    lines = _text(menu_rows(_menu_buffer(20, index=10), 80)).split("\n")
+    assert len(lines) == MENU_ROWS + 1
+    assert lines[0].startswith(" cmd3 ") and lines[MENU_ROWS - 1].startswith(" cmd10")
+    assert lines[-1] == " … 9 more"
+
+
+def test_a_description_is_cut_to_the_width() -> None:
+    from mash.cli.input import menu_rows
+
+    [line] = _text(menu_rows(_menu_buffer(1), 15)).split("\n")
+    assert len(line) <= 15 and line.endswith("…")
+
+
+def test_the_input_is_as_tall_as_its_text_with_no_floating_menu() -> None:
+    from prompt_toolkit.layout import FloatContainer, Window, walk
+    from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
+
+    with create_pipe_input() as pipe:
+        line = InputLine(input=pipe, output=DummyOutput())
+    floats = [
+        f.content
+        for c in walk(line.session.layout.container)
+        if isinstance(c, FloatContainer)
+        for f in c.floats
+    ]
+    assert not any(isinstance(f, (CompletionsMenu, MultiColumnCompletionsMenu)) for f in floats)
+    assert line.session.reserve_space_for_menu == 0
+    windows = [
+        c for c in walk(line.session.layout.container)
+        if isinstance(c, Window) and getattr(c.content, "buffer", None) is line.session.default_buffer
+    ]
+    assert windows and all(window.dont_extend_height() for window in windows)
