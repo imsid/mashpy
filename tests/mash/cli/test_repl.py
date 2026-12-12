@@ -1361,3 +1361,34 @@ def test_a_replayed_report_shows_as_a_report_and_the_stream_goes_on_after_it() -
     assert "› Workflow" not in d.output
     assert d.repl._last_message == "watch the tv"
     assert host.watches == [("s-old", 2)]
+
+
+# --- the input box -------------------------------------------------------------
+
+
+def test_the_input_sits_between_two_rules_over_the_status_bar() -> None:
+    host = FakeHost()
+
+    async def script(d: ReplDriver) -> None:
+        await asyncio.sleep(0.05)
+        message = "".join(text for _, text in d.repl._message())
+        assert message.endswith("─\n› ")
+        top, status = _bar(d).split("\n")
+        assert set(top) == {"─"}
+        assert "app-1" in status and "/help" in status
+
+    run(script, host)
+
+
+def test_an_open_menu_shows_under_the_box_in_place_of_the_status_bar() -> None:
+    host = FakeHost()
+
+    async def script(d: ReplDriver) -> None:
+        d.type("/he")
+        await d.until(lambda: d.repl.input.session.default_buffer.complete_state is not None)
+        await d.until(lambda: "Show the commands" in _bar(d))
+        assert "app-1" not in _bar(d)
+        d.type(CTRL_C)
+        await d.until(lambda: "app-1" in _bar(d))
+
+    run(script, host)

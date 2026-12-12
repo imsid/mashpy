@@ -3,7 +3,9 @@
 One asyncio loop runs everything. The input stays open while requests run:
 each request the REPL follows is a task that reads its event stream, updates a
 ``RequestView`` and prints what finished above the input. prompt_toolkit draws
-the live rows, the input and the status bar; rich prints finished output.
+the live rows, the input box (the input between two rules) and, under it, the
+status bar or the open ``/`` or ``@`` menu; rich prints finished output above
+them, so the box stays at the bottom and the conversation scrolls up.
 
 On a host the REPL also follows the session's new events. A workflow run's or
 schedule's exit event is the workflow manager's report on it: it is followed
@@ -49,7 +51,15 @@ from .ask import menu
 from .client import MashHostClient, MashHostClientError
 from .command_log import RemoteCommandEventLogger
 from .commands import CLIContext, Command, CommandRegistry, ExitRepl
-from .input import CONTINUATION, PROMPT, InputLine, MenuEntry, history_path
+from .input import (
+    CONTINUATION,
+    PROMPT,
+    InputLine,
+    MenuEntry,
+    fit_input_box,
+    history_path,
+    menu_rows,
+)
 from .mention import host_agents, split_mention, typed_message
 from .render import (
     Fragments,
@@ -60,6 +70,7 @@ from .render import (
     fmt_tokens,
     live_rows,
     prompt_style_rules,
+    rule,
     status_bar,
     tool_display,
 )
@@ -327,6 +338,9 @@ class Repl:
         """
         if self._ask_session_ is None:
             self._ask_session_ = PromptSession(**self._terminal)
+            fit_input_box(self._ask_session_)
+            # The answer prints as "→ answer" once sent; the box goes.
+            self._ask_session_.app.erase_when_done = True
         return self._ask_session_
 
     # --- small helpers ---------------------------------------------------
@@ -438,9 +452,15 @@ class Repl:
             queued=self.queue,
             tool_lines=self.tool_lines,
         )
-        return rows + [("class:prompt", PROMPT)]
+        return rows + rule(width) + [("", "\n"), ("class:prompt", PROMPT)]
 
     def _toolbar(self) -> Fragments:
+        """Under the input box: the open menu, or the status bar."""
+        width = self._width()
+        under = menu_rows(self.input.session.default_buffer, width) or self._status(width)
+        return rule(width) + [("", "\n")] + under
+
+    def _status(self, width: int) -> Fragments:
         ctx = self.context
         parts = [ctx.app_id]
         if self._flash is not None and self._flash[1] > self.now():
@@ -463,7 +483,7 @@ class Repl:
                 parts.append("ctrl-c to cancel")
             else:
                 parts.append("/help")
-        return status_bar(parts, self._width())
+        return status_bar(parts, width)
 
     # --- keys ---------------------------------------------------------------
 
@@ -922,7 +942,11 @@ class Repl:
         session = self._ask_session
         self._asking = (interaction, session.app)
         try:
-            answer = await session.prompt_async("  › ")
+            answer = await session.prompt_async(
+                lambda: rule(self._width()) + [("", "\n"), ("class:prompt", "  › ")],
+                bottom_toolbar=lambda: rule(self._width()),
+                style=self._style,
+            )
         finally:
             self._asking = None
         return answer if answer is _CLOSED else str(answer).strip()

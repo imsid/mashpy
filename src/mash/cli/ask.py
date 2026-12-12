@@ -19,10 +19,17 @@ from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.styles import BaseStyle
 from prompt_toolkit.widgets import Box, CheckboxList, RadioList
 
+from .render import RULE
+
 SINGLE_HINT = "↑↓ or a number to move · enter to answer · ctrl-c cancels the request"
 MULTIPLE_HINT = (
     "↑↓ to move · space to check · enter to answer · ctrl-c cancels the request"
 )
+
+
+def _rule() -> Window:
+    """One line across the terminal: an edge of the box around the options."""
+    return Window(char=RULE, height=1, style="class:input.rule")
 
 
 def menu(
@@ -89,7 +96,9 @@ def menu(
     layout = Layout(
         HSplit(
             [
+                _rule(),
                 Box(choices, padding_top=0, padding_bottom=0, padding_left=2, padding_right=1),
+                _rule(),
                 Window(
                     FormattedTextControl([("class:ask.hint", f"  {hint}")]),
                     height=1,

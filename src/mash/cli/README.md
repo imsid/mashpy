@@ -230,9 +230,12 @@ under More.
 ### While a request runs
 
 The input stays open while a request runs. `prompt_toolkit` draws everything
-below the last finished line: the rows of the running request, the input, and
-the status bar. Finished output is printed above them with `rich` and scrolls
-like any other terminal output.
+below the last finished line: the rows of the running request, the input box
+(the input between two rules, as tall as its text), and under it the status
+bar, or the open `/` or `@` menu in its place. Finished output is printed
+above them with `rich` and scrolls up like any other terminal output, so once
+the screen has filled the box stays on its last rows. A question asked during
+a request (approval, choice, a typed answer) gets the same rules.
 
 - The live row shows the running request: its phase or current tool, elapsed
   time and tokens. Queued messages are listed below.
