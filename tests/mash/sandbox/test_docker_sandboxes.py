@@ -239,6 +239,7 @@ class _FakeDaemon:
                             json={"message": f"network {endpoint['NetworkID']} not found"},
                         )
                 container["State"]["Running"] = True
+                container["State"]["StartedAt"] = "2026-12-13T02:54:09.391975086Z"
                 return httpx.Response(204)
             if parts[2] == "stop":
                 if not container["State"]["Running"]:
@@ -349,9 +350,12 @@ class DockerSandboxProviderTests(unittest.IsolatedAsyncioTestCase):
         await provider.stop("p-2")
         await self._provider(namespace="other").ensure("p-3")
 
-        listed = {info.policy_id: info.running for info in await provider.list()}
+        listed = {info.policy_id: info for info in await provider.list()}
 
-        self.assertEqual(listed, {"p-1": True, "p-2": False})
+        self.assertEqual({p: i.running for p, i in listed.items()}, {"p-1": True, "p-2": False})
+        # Docker's nanoseconds are dropped; a stopped sandbox has no start time.
+        self.assertEqual(listed["p-1"].started_at, 1797130449.0)
+        self.assertIsNone(listed["p-2"].started_at)
 
     def _in_container_provider(self, **overrides: Any) -> DockerSandboxProvider:
         self.daemon.add_container(

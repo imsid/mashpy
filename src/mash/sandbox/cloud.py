@@ -78,6 +78,8 @@ class CloudSandbox:
     image: str
     running: bool
     status: str = ""
+    #: When the running sandbox started, in Unix seconds, if the vendor says.
+    started_at: float | None = None
 
 
 class CloudSandboxProvider(ABC):
@@ -196,6 +198,7 @@ class CloudSandboxProvider(ABC):
                 name=sandbox.id,
                 running=sandbox.running,
                 status=sandbox.status or ("running" if sandbox.running else "stopped"),
+                started_at=sandbox.started_at,
             )
             for sandbox in found
             if POLICY_LABEL in sandbox.labels

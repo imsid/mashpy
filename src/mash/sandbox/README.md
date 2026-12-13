@@ -50,7 +50,17 @@ policy in its token.
     the folder.
   - `/ports/<n>/<path>` proxies HTTP to `127.0.0.1:<n>`, streaming both
     bodies, without the `Authorization` header.
-- `agent_users.py`: `AgentUsers`, a uid for each agent from 20000 up, mapped
+  - `/shell` (websocket, `shell.py`) runs `bash -i` on a pty as an agent that
+    has used the sandbox (`?agent=<id>`, else close `4404`) in its folder, or
+    as root (`?root=1`) in the workspaces folder, with `/exec`'s clean
+    environment, so the token never reaches it; `term`, `cols` and `rows` set
+    the terminal. Binary frames carry the terminal's bytes; a text frame
+    `{"resize": [cols, rows]}` resizes it. Closes `1000` with `exit <status>`
+    when bash exits; when the socket closes first, bash's process group is hung
+    up, then killed. History goes to `<workspaces>/.admin_history`. The token
+    check covers websockets too.
+- `agent_users.py`: `AgentUsers`, a uid for each agent from 20000 up (`get`
+  creates one on first use, `find` only looks one up), mapped
   in `<workspaces>/.mash/uids.json` (root only, on the volume), and a folder
   owned by that uid with mode 0700. The top folder is root's, mode 0711, so
   no agent can create, claim or list another's folder, read another's

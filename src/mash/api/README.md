@@ -259,6 +259,36 @@ Every call names the request it serves, and the host checks it as the sandbox re
   event. Sessions and their ledgers stay; a later event naming the policy gets
   `404 POLICY_NOT_FOUND`.
 
+### Sandboxes
+
+For operators, behind the API key, through the host's `SandboxManager`, so
+they work with any sandbox provider. `503 SANDBOX_UNAVAILABLE` when the host
+has no sandboxes or the provider fails.
+
+`GET /api/v1/sandboxes`
+- This deployment's sandboxes, running or stopped, by policy:
+  `[{policy_id, name, running, status, started_at, in_flight, idle_seconds}]`.
+  `started_at` is Unix seconds when the provider knows it; `in_flight` counts
+  calls into the sandbox now; `idle_seconds` is the time since its last use,
+  `null` for a sandbox this host is not running.
+
+`POST /api/v1/sandboxes/{policy_id}/stop`
+- Stops the sandbox; its files are kept and its next use starts it again.
+  Returns `{policy_id, stopped: true}`. `409 SANDBOX_BUSY` while a call is in
+  flight.
+
+`/api/v1/sandboxes/{policy_id}/shell` (websocket)
+- Only on a host with `MASH_SANDBOX_SHELL=1` (`MashHostConfig.sandbox_shell`):
+  anyone with the API key can open a shell in any policy's sandbox. The key
+  goes in `Authorization` like the HTTP routes; a wrong one is refused before
+  the socket opens. Query: `agent=<id>` or `root=1`, and `term`, `cols`,
+  `rows`. Starts a stopped sandbox, which counts as in use while the shell is
+  open, and relays the daemon's `/shell`: binary frames are the terminal's
+  bytes, a text frame `{"resize": [cols, rows]}` resizes it. Closes with the
+  daemon's code and reason (`1000` `exit <status>`, `4404` for an agent that has
+  not used the sandbox), or `4404` for an unknown policy, `4403` for a policy
+  with `"sandbox": false`, `1011` when the sandbox cannot be reached.
+
 ### Sessions And Events
 
 Every input to a host is an event in a session. Events in a session run one

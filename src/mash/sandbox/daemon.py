@@ -11,6 +11,9 @@ its folder ``<workspaces>/<agent_id>``, creating both on first use
 - ``GET`` and ``PUT /files/<agent_id>/<path>`` read and write one file's bytes.
 - ``/ports/<n>/<path>`` proxies HTTP to a server listening on port ``n`` in the
   sandbox.
+- ``/shell`` (websocket) runs an interactive shell as an agent that has used
+  the sandbox (``?agent=<id>``) or as root (``?root=1``), for an operator's
+  ``mash sandbox shell`` (``shell.py``).
 
 Every route but ``/health`` requires ``Authorization: Bearer <token>``, the
 policy's sandbox token (``mash.sandbox.tokens``). The host is the only caller.
@@ -33,9 +36,11 @@ import httpx
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket
 
 from .agent_users import AgentUsers
+from .shell import run_shell, shell_size, shell_term
 
 MASH_SANDBOX_TOKEN_ENV = "MASH_SANDBOX_TOKEN"
 SANDBOX_PORT = 9000
@@ -299,11 +304,15 @@ class _BearerAuthMiddleware:
         self._expected = f"Bearer {token}".encode()
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] != "http" or scope.get("path") == "/health":
+        if scope["type"] not in ("http", "websocket") or scope.get("path") == "/health":
             await self.app(scope, receive, send)
             return
         supplied = dict(scope.get("headers") or []).get(b"authorization", b"")
         if not hmac.compare_digest(supplied, self._expected):
+            if scope["type"] == "websocket":
+                await receive()  # websocket.connect
+                await send({"type": "websocket.close", "code": 4401})
+                return
             response = _json_error(401, "UNAUTHORIZED", "Missing or invalid bearer token")
             await response(scope, receive, send)
             return
@@ -311,7 +320,8 @@ class _BearerAuthMiddleware:
 
 
 class SandboxDaemon:
-    """The app of one policy's sandbox: ``/health``, ``/exec``, ``/files``, ``/ports``."""
+    """The app of one policy's sandbox: ``/health``, ``/exec``, ``/files``, ``/ports``,
+    ``/shell``."""
 
     def __init__(
         self,
@@ -335,6 +345,7 @@ class SandboxDaemon:
                     self.ports,
                     methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
                 ),
+                WebSocketRoute("/shell", self.shell),
             ]
         )
         self.app.add_middleware(_BearerAuthMiddleware, token=token)
@@ -388,6 +399,40 @@ class SandboxDaemon:
             }
         )
 
+
+    async def shell(self, websocket: WebSocket) -> None:
+        params = websocket.query_params
+        agent_id = params.get("agent")
+        root = params.get("root") == "1"
+        await websocket.accept()
+        if root == bool(agent_id):
+            await websocket.close(code=4400, reason="name an agent with agent=<id>, or root=1")
+            return
+        if root:
+            uid, folder = None, self.workspaces_root
+            os.makedirs(folder, exist_ok=True)
+        else:
+            if not _valid_agent_id(agent_id):
+                await websocket.close(code=4400, reason="agent id is not valid")
+                return
+            agent = self.agent_users.find(agent_id)
+            if agent is None:
+                await websocket.close(
+                    code=4404, reason=f"agent '{agent_id}' has not used this sandbox yet"
+                )
+                return
+            uid, folder = agent.uid, agent.folder
+        cols, rows = shell_size(params.get("cols"), params.get("rows"))
+        await run_shell(
+            websocket,
+            uid=uid,
+            folder=folder,
+            env=build_bash_env(uid, folder),
+            workspaces_root=self.workspaces_root,
+            term=shell_term(params.get("term")),
+            cols=cols,
+            rows=rows,
+        )
 
     async def files(self, request: Request) -> Response:
         agent_id = request.path_params["agent_id"]

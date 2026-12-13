@@ -69,6 +69,8 @@ class SandboxInfo:
     name: str
     running: bool
     status: str
+    #: When the running sandbox started, in Unix seconds, if the provider knows.
+    started_at: float | None = None
 
 
 class SandboxUnavailableError(RuntimeError):

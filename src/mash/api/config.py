@@ -11,6 +11,7 @@ from mash.core.database import resolve_database_url
 from mash.runtime.host.tokens import resolve_host_secret
 
 MASH_PUBLIC_URL_ENV = "MASH_PUBLIC_URL"
+MASH_SANDBOX_SHELL_ENV = "MASH_SANDBOX_SHELL"
 
 _DEFAULT_CORS_ORIGINS = (
     "http://127.0.0.1:3000",
@@ -47,6 +48,9 @@ class MashHostConfig:
     # Where users reach the host, for sandbox links; falls back to MASH_PUBLIC_URL,
     # then to the bind address.
     public_url: Optional[str] = None
+    # Serve /api/v1/sandboxes/{policy_id}/shell, a shell in any policy's
+    # sandbox for whoever holds the API key; falls back to MASH_SANDBOX_SHELL=1.
+    sandbox_shell: Optional[bool] = None
     cors_allow_origins: Sequence[str] = field(default_factory=lambda: _DEFAULT_CORS_ORIGINS)
     default_events_limit: int = 2000
     default_search_limit: int = 10
@@ -76,6 +80,11 @@ class MashHostConfig:
             return value.rstrip("/")
         bind = self.bind_host if self.bind_host not in ("", "0.0.0.0", "::") else "127.0.0.1"
         return f"http://{bind}:{self.bind_port}"
+
+    def resolved_sandbox_shell(self) -> bool:
+        if self.sandbox_shell is not None:
+            return self.sandbox_shell
+        return os.environ.get(MASH_SANDBOX_SHELL_ENV, "").strip() == "1"
 
     def resolved_runtime_database_url(self) -> Optional[str]:
         return resolve_database_url(self.runtime_database_url)

@@ -634,7 +634,9 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
     )
     policy_rm.add_argument("policy_id")
 
-    add_sandbox_parser(subparsers)
+    add_sandbox_parser(
+        subparsers, lambda args, renderer: _resolve_saved_connection(args, renderer, app)
+    )
     add_browser_parser(subparsers)
     return parser
 

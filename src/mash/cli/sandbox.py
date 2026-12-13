@@ -1,20 +1,24 @@
 """``mash sandbox``: serve and manage per-policy sandboxes.
 
-``serve`` runs inside a sandbox. ``ls``, ``shell`` and ``stop`` run on the
-Docker host: they find sandboxes by their ``mash.sandbox.policy`` label, so no
-host connection is needed. ``--namespace`` (or ``MASH_SANDBOX_NAMESPACE``)
-picks a deployment's sandboxes.
+``serve`` runs inside a sandbox. ``ls``, ``shell`` and ``stop`` ask the host,
+through ``/api/v1/sandboxes``, so they work with whatever provider the host
+runs sandboxes on. They take the host's connection like ``mash policy``:
+``--api-base-url`` and ``--api-key``, the environment, or ``mash connect``.
+``shell`` needs a host with ``MASH_SANDBOX_SHELL=1``.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import contextlib
 import json
 import os
 import shutil
-import subprocess
-from datetime import datetime, timezone
-from typing import Any
+import signal
+import sys
+import time
+from typing import Any, Callable, Optional, Union
 
 from mash.sandbox.daemon import (
     MASH_SANDBOX_TOKEN_ENV,
@@ -23,20 +27,26 @@ from mash.sandbox.daemon import (
     SandboxDaemon,
     resolve_sandbox_token,
 )
-from mash.sandbox.agent_users import UID_MAP
-from mash.sandbox.docker_engine import DockerEngine, DockerEngineError
-from mash.sandbox.docker import sandbox_name, start_sandbox, stop_sandbox
-from mash.sandbox.provider import NAMESPACE_LABEL, POLICY_LABEL, resolve_namespace
 
+from .client import MashHostClient
 from .render import RichRenderer
 
-ADMIN_HISTORY = f"{WORKSPACES_ROOT}/.admin_history"
+#: Resolves the host's base URL and API key from the parsed arguments,
+#: reporting a missing URL through the renderer; None when there is none.
+Connect = Callable[[argparse.Namespace, RichRenderer], Optional[tuple[str, Optional[str]]]]
 
 
-def add_sandbox_parser(subparsers) -> None:
+def add_sandbox_parser(subparsers, connect: Connect) -> None:
     sandbox = subparsers.add_parser("sandbox", help="Serve and manage per-policy sandboxes")
+    sandbox.add_argument("--api-base-url", default=None, help="Mash host base URL")
+    sandbox.add_argument("--api-key", default=None, help="Bearer API key")
     sandbox_subparsers = sandbox.add_subparsers(dest="sandbox_command")
     sandbox.set_defaults(handler=lambda _: (sandbox.print_help(), 0)[1])
+    # The connection flags also go after the subcommand. SUPPRESS keeps a
+    # flag given before it from being reset by the subcommand's default.
+    connection = argparse.ArgumentParser(add_help=False)
+    connection.add_argument("--api-base-url", default=argparse.SUPPRESS, help="Mash host base URL")
+    connection.add_argument("--api-key", default=argparse.SUPPRESS, help="Bearer API key")
 
     serve = sandbox_subparsers.add_parser(
         "serve", help="Run the sandbox daemon (inside a sandbox)"
@@ -50,35 +60,28 @@ def add_sandbox_parser(subparsers) -> None:
     )
     serve.set_defaults(handler=_run_serve)
 
-    ls = sandbox_subparsers.add_parser("ls", help="List sandboxes")
-    _add_namespace_argument(ls)
-    ls.set_defaults(handler=_run_ls)
+    ls = sandbox_subparsers.add_parser("ls", parents=[connection], help="List sandboxes")
+    ls.set_defaults(handler=lambda args: _run_ls(args, connect))
 
     shell = sandbox_subparsers.add_parser(
-        "shell", help="Open a shell in a policy's sandbox, starting it if stopped"
+        "shell",
+        parents=[connection],
+        help="Open a shell in a policy's sandbox, starting it if stopped",
     )
     shell.add_argument("policy_id")
     shell.add_argument(
         "--agent", default=None, help="Run as this agent's uid, in its folder"
     )
     shell.add_argument("--root", action="store_true", help="Open a root shell")
-    _add_namespace_argument(shell)
-    shell.set_defaults(handler=_run_shell)
+    shell.set_defaults(handler=lambda args: _run_shell(args, connect))
 
     stop = sandbox_subparsers.add_parser(
-        "stop", help="Stop a policy's sandbox; its next use starts it again"
+        "stop",
+        parents=[connection],
+        help="Stop a policy's sandbox; its next use starts it again",
     )
     stop.add_argument("policy_id")
-    _add_namespace_argument(stop)
-    stop.set_defaults(handler=_run_stop)
-
-
-def _add_namespace_argument(parser) -> None:
-    parser.add_argument(
-        "--namespace",
-        default=None,
-        help="Deployment sandbox namespace (or set MASH_SANDBOX_NAMESPACE; default mash)",
-    )
+    stop.set_defaults(handler=lambda args: _run_stop(args, connect))
 
 
 def _run_serve(args) -> int:
@@ -92,145 +95,183 @@ def _run_serve(args) -> int:
     return 0
 
 
-def _uptime(started_at: str, running: bool) -> str:
-    if not running or not started_at:
+def _uptime(started_at: Any, running: bool) -> str:
+    if not running or not isinstance(started_at, (int, float)):
         return "-"
-    # Docker reports nanoseconds; fromisoformat takes up to microseconds.
-    trimmed = started_at.split(".")[0].rstrip("Z")
-    started = datetime.fromisoformat(trimmed).replace(tzinfo=timezone.utc)
-    seconds = int((datetime.now(timezone.utc) - started).total_seconds())
+    seconds = max(0, int(time.time() - started_at))
     hours, rest = divmod(seconds, 3600)
     return f"{hours}h{rest // 60:02d}m"
 
 
-async def _list_rows(namespace: str) -> list[list[str]]:
-    engine = DockerEngine()
-    try:
-        rows: list[list[str]] = []
-        containers = await engine.list_containers(
-            labels=[POLICY_LABEL, f"{NAMESPACE_LABEL}={namespace}"]
+def sandbox_rows(sandboxes: list[dict[str, Any]]) -> list[list[str]]:
+    """``ls``'s table rows from ``GET /api/v1/sandboxes``."""
+    rows = []
+    for row in sandboxes:
+        running = bool(row.get("running"))
+        in_flight = int(row.get("in_flight") or 0)
+        rows.append(
+            [
+                str(row.get("policy_id") or ""),
+                str(row.get("status") or ("running" if running else "stopped")),
+                _uptime(row.get("started_at"), running),
+                f"{in_flight} call{'' if in_flight == 1 else 's'}" if in_flight else "-",
+                str(row.get("name") or ""),
+            ]
         )
-        for summary in sorted(containers, key=lambda c: c["Labels"][POLICY_LABEL]):
-            details: dict[str, Any] = await engine.inspect_container(summary["Id"]) or {}
-            state = details.get("State") or {}
-            rows.append(
-                [
-                    summary["Labels"][POLICY_LABEL],
-                    str(state.get("Status") or summary.get("State") or ""),
-                    _uptime(str(state.get("StartedAt") or ""), bool(state.get("Running"))),
-                    str(details.get("Name") or "").lstrip("/"),
-                ]
-            )
-        return rows
-    finally:
-        await engine.close()
+    return rows
 
 
-def _run_ls(args) -> int:
+def _client(args, connect: Connect, renderer: RichRenderer) -> MashHostClient | None:
+    connection = connect(args, renderer)
+    if connection is None:
+        return None
+    base_url, api_key = connection
+    return MashHostClient(base_url, api_key=api_key)
+
+
+def _run_ls(args, connect: Connect) -> int:
     renderer = RichRenderer()
+    client = _client(args, connect, renderer)
+    if client is None:
+        return 1
     try:
-        rows = asyncio.run(_list_rows(resolve_namespace(args.namespace)))
-    except (DockerEngineError, ValueError) as exc:
+        sandboxes = client.list_sandboxes()
+    except Exception as exc:
         renderer.error(str(exc))
         return 1
-    if not rows:
+    finally:
+        client.close()
+    if not sandboxes:
         renderer.info("No sandboxes.")
         return 0
-    renderer.table(["Policy", "Status", "Uptime", "Container and volume"], rows)
+    renderer.table(["Policy", "Status", "Uptime", "In use", "Name"], sandbox_rows(sandboxes))
     return 0
 
 
-async def _start(policy_id: str, namespace: str) -> None:
-    engine = DockerEngine()
-    try:
-        await start_sandbox(engine, policy_id, namespace=namespace)
-    finally:
-        await engine.close()
-
-
-def _run_shell(args) -> int:
+def _run_stop(args, connect: Connect) -> int:
     renderer = RichRenderer()
-    if not args.agent and not args.root:
+    client = _client(args, connect, renderer)
+    if client is None:
+        return 1
+    try:
+        client.stop_sandbox(args.policy_id)
+    except Exception as exc:
+        renderer.error(str(exc))
+        return 1
+    finally:
+        client.close()
+    renderer.info(f"Stopped the sandbox of {args.policy_id}; its files are kept.")
+    return 0
+
+
+def _run_shell(args, connect: Connect) -> int:
+    renderer = RichRenderer()
+    if bool(args.agent) == bool(args.root):
         renderer.error("name an agent with --agent, or open a root shell with --root")
         return 1
-    if shutil.which("docker") is None:
-        renderer.error("the docker CLI is required for `mash sandbox shell`")
+    if not sys.stdin.isatty():
+        renderer.error("`mash sandbox shell` needs a terminal")
         return 1
+    client = _client(args, connect, renderer)
+    if client is None:
+        return 1
+    cols, rows = shutil.get_terminal_size()
+    query = {
+        "term": os.environ.get("TERM") or "xterm-256color",
+        "cols": str(cols),
+        "rows": str(rows),
+        **({"agent": args.agent} if args.agent else {"root": "1"}),
+    }
+    url, headers = client.sandbox_shell_url(args.policy_id, query)
+    client.close()
     try:
-        namespace = resolve_namespace(args.namespace)
-        name = sandbox_name(args.policy_id, namespace)
-        asyncio.run(_start(args.policy_id, namespace))
-    except (DockerEngineError, ValueError) as exc:
+        code, reason = asyncio.run(run_terminal(url, headers))
+    except ShellRefused as exc:
         renderer.error(str(exc))
         return 1
-    uid = None
-    if not args.root:
-        mapped = subprocess.run(
-            ["docker", "exec", "-u", "root", name, "cat", f"{WORKSPACES_ROOT}/{UID_MAP}"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        uid = agent_uid_from_map(mapped.stdout, args.agent)
-        if uid is None:
-            renderer.error(f"agent '{args.agent}' has not used this sandbox yet")
-            return 1
-    # Every shell, root's or an agent's, appends to one history file.
-    subprocess.run(
-        [
-            "docker", "exec", "-u", "root", name, "sh", "-c",
-            f'touch "{ADMIN_HISTORY}" && chmod 0666 "{ADMIN_HISTORY}"',
-        ],
-        check=False,
-    )
-    os.execvp("docker", _shell_argv(name, args.agent, uid=uid))
-    return 0  # pragma: no cover - execvp does not return
+    return shell_exit(code, reason, renderer)
 
 
-def agent_uid_from_map(text: str, agent_id: str) -> int | None:
-    """The agent's uid in the sandbox's uid map, or None when it has none."""
-    try:
-        uid = json.loads(text or "{}").get(agent_id)
-    except (ValueError, AttributeError):
-        return None
-    return int(uid) if isinstance(uid, int) else None
+class ShellRefused(RuntimeError):
+    """The host would not open the shell."""
 
 
-def _shell_argv(name: str, agent_id: str | None, *, uid: int | None) -> list[str]:
-    """A shell as ``uid`` in the agent's folder, or as root when ``uid`` is None."""
-    folder = f"{WORKSPACES_ROOT}/{agent_id}" if agent_id else WORKSPACES_ROOT
-    # docker exec copies the container's environment, token included. Drop it,
-    # or the agent's code could read it from this shell's /proc/<pid>/environ
-    # while the session is open.
-    return [
-        "docker", "exec", "-it",
-        "-u", "root" if uid is None else f"{uid}:{uid}",
-        "-w", folder,
-        "-e", f"HISTFILE={ADMIN_HISTORY}",
-        "-e", "PROMPT_COMMAND=history -a",
-        name, "env", "-u", MASH_SANDBOX_TOKEN_ENV, "/bin/bash",
-    ]
+def shell_exit(code: int | None, reason: str, renderer: RichRenderer) -> int:
+    """The command's exit status from how the shell's socket closed."""
+    if code == 1000 and reason.startswith("exit "):
+        with contextlib.suppress(ValueError, IndexError):
+            return int(reason.split()[1])
+        return 0
+    if code in (1000, None) and not reason:
+        return 0
+    renderer.error(reason or f"the shell closed ({code})")
+    return 1
 
 
-def _run_stop(args) -> int:
-    renderer = RichRenderer()
+async def run_terminal(url: str, headers: dict[str, str]) -> tuple[int | None, str]:
+    """Bridge this terminal to the shell at ``url`` until it closes.
 
-    async def _stop(policy_id: str, namespace: str) -> None:
-        engine = DockerEngine()
-        try:
-            await stop_sandbox(engine, policy_id, namespace=namespace)
-        finally:
-            await engine.close()
+    Returns the socket's close code and reason.
+    """
+    import termios
+    import tty
+
+    import websockets
 
     try:
-        namespace = resolve_namespace(args.namespace)
-        name = sandbox_name(args.policy_id, namespace)
-        asyncio.run(_stop(args.policy_id, namespace))
-    except (DockerEngineError, ValueError) as exc:
-        renderer.error(str(exc))
-        return 1
-    renderer.info(f"Stopped {name} and removed its network; its volume is kept.")
-    return 0
+        ws = await websockets.connect(url, additional_headers=headers, max_size=None)
+    except websockets.exceptions.InvalidStatus as exc:
+        status = exc.response.status_code
+        if status == 404:
+            raise ShellRefused(
+                "this host does not allow shells: start it with MASH_SANDBOX_SHELL=1"
+            ) from exc
+        if status == 403:
+            raise ShellRefused("the host refused the API key") from exc
+        raise ShellRefused(f"the host refused the shell ({status})") from exc
+    except OSError as exc:
+        raise ShellRefused(f"cannot reach the host: {exc}") from exc
+
+    loop = asyncio.get_running_loop()
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    # Keystrokes go up as bytes, a resize as JSON text.
+    outgoing: asyncio.Queue[Union[bytes, str]] = asyncio.Queue()
+
+    def typed() -> None:
+        outgoing.put_nowait(os.read(fd, 4096))
+
+    def resized() -> None:
+        cols, rows = shutil.get_terminal_size()
+        outgoing.put_nowait(json.dumps({"resize": [cols, rows]}))
+
+    async def to_shell() -> None:
+        while (message := await outgoing.get()) != b"":
+            await ws.send(message)
+
+    async def from_shell() -> None:
+        out = sys.stdout.buffer
+        async for message in ws:
+            out.write(message if isinstance(message, bytes) else message.encode())
+            out.flush()
+
+    tty.setraw(fd)
+    loop.add_reader(fd, typed)
+    with contextlib.suppress(NotImplementedError, AttributeError):
+        loop.add_signal_handler(signal.SIGWINCH, resized)
+    tasks = (asyncio.ensure_future(to_shell()), asyncio.ensure_future(from_shell()))
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        loop.remove_reader(fd)
+        with contextlib.suppress(NotImplementedError, AttributeError):
+            loop.remove_signal_handler(signal.SIGWINCH)
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await ws.close()
+    return ws.close_code, ws.close_reason or ""
 
 
-__all__ = ["add_sandbox_parser"]
+__all__ = ["ShellRefused", "add_sandbox_parser", "run_terminal", "sandbox_rows", "shell_exit"]

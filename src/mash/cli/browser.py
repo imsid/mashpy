@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from mash.browser.daemon import (
@@ -29,10 +30,20 @@ from mash.sandbox.docker_engine import DockerEngine, DockerEngineError
 from mash.sandbox.provider import NAMESPACE_LABEL, resolve_namespace
 
 from .render import RichRenderer
-from .sandbox import _uptime
 
 DEFAULT_NOVNC_DIR = "/usr/share/novnc"
 
+
+
+def _uptime(started_at: str, running: bool) -> str:
+    if not running or not started_at:
+        return "-"
+    # Docker reports nanoseconds; fromisoformat takes up to microseconds.
+    trimmed = started_at.split(".")[0].rstrip("Z")
+    started = datetime.fromisoformat(trimmed).replace(tzinfo=timezone.utc)
+    seconds = int((datetime.now(timezone.utc) - started).total_seconds())
+    hours, rest = divmod(seconds, 3600)
+    return f"{hours}h{rest // 60:02d}m"
 
 def add_browser_parser(subparsers) -> None:
     browser = subparsers.add_parser("browser", help="Serve and manage per-policy browsers")

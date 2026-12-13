@@ -28,6 +28,7 @@ import ipaddress
 import logging
 import os
 import socket
+from datetime import datetime, timezone
 from typing import Mapping, Sequence
 
 from .daemon import MASH_SANDBOX_TOKEN_ENV, SANDBOX_PORT, WORKSPACES_ROOT
@@ -210,6 +211,18 @@ async def start_sandbox(
     await engine.start_container(name)
 
 
+def _docker_time(value: object) -> float | None:
+    """Unix seconds from Docker's RFC 3339 time, which carries nanoseconds."""
+    text = str(value or "")
+    if not text or text.startswith("0001-"):
+        return None
+    try:
+        whole = datetime.fromisoformat(text.split(".")[0].rstrip("Z"))
+    except ValueError:
+        return None
+    return whole.replace(tzinfo=timezone.utc).timestamp()
+
+
 def running_in_container() -> bool:
     return os.path.exists("/.dockerenv")
 
@@ -337,15 +350,20 @@ class DockerSandboxProvider:
         containers = await self._engine.list_containers(
             labels=[POLICY_LABEL, f"{NAMESPACE_LABEL}={self.namespace}"]
         )
-        return [
-            SandboxInfo(
-                policy_id=str(summary["Labels"][POLICY_LABEL]),
-                name=str((summary.get("Names") or ["/"])[0]).lstrip("/"),
-                running=summary.get("State") == "running",
-                status=str(summary.get("Status") or summary.get("State") or ""),
+        found: list[SandboxInfo] = []
+        for summary in containers:
+            running = summary.get("State") == "running"
+            details = await self._engine.inspect_container(str(summary["Id"])) if running else None
+            found.append(
+                SandboxInfo(
+                    policy_id=str(summary["Labels"][POLICY_LABEL]),
+                    name=str((summary.get("Names") or ["/"])[0]).lstrip("/"),
+                    running=running,
+                    status=str(summary.get("Status") or summary.get("State") or ""),
+                    started_at=_docker_time(((details or {}).get("State") or {}).get("StartedAt")),
+                )
             )
-            for summary in containers
-        ]
+        return found
 
     def _must_replace(self, container: dict, name: str, network_id: str) -> bool:
         return (
