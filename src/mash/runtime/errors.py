@@ -20,6 +20,18 @@ class SessionPolicyMismatchError(RuntimeError):
     """
 
 
+class EmptyResponseError(RuntimeError):
+    """The model's final step came back with no text and no tool call, twice.
+
+    The request loop retries such a step once; a second empty reply ends the
+    request with this error rather than completing it with no answer. It is
+    not retried again: the loop already spent its one retry.
+    """
+
+    retryable = False
+    error_code = "empty_response"
+
+
 DEFAULT_MAX_STEP_RETRIES = 3
 DEFAULT_RETRY_BASE_DELAY = 1.0
 DEFAULT_RETRY_MAX_DELAY = 30.0

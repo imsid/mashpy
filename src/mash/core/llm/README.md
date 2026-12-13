@@ -338,7 +338,11 @@ Field notes:
 - `stop_reason`: normalized stop reason such as `end_turn`, `tool_call`, `max_tokens`, or `error`
 - `usage`: normalized token accounting if the provider returns it
 - `provider_response`: raw provider SDK response for debugging/introspection
-- `provider_metadata`: extra normalized provider metadata not modeled elsewhere
+- `provider_metadata`: extra normalized provider metadata not modeled elsewhere.
+  Every adapter sets `finish_status`, how the provider said the call ended in
+  its own words: Gemini's interaction status, OpenAI's response status, a Chat
+  Completions `finish_reason`, Anthropic's `stop_reason`. The loop records it
+  on `chat.end` beside the normalized `stop_reason`.
 
 ## Token Usage Contract
 

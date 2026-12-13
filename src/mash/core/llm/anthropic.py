@@ -312,6 +312,7 @@ class AnthropicProvider(BaseLLMProvider):
                 stop_reason=getattr(response, "stop_reason", None),
                 usage=self._anthropic_usage(getattr(response, "usage", None)),
                 provider_response=response,
+                provider_metadata=_finish_status(response),
             )
 
         if isinstance(content, str):
@@ -323,6 +324,7 @@ class AnthropicProvider(BaseLLMProvider):
                 stop_reason=getattr(response, "stop_reason", None),
                 usage=self._anthropic_usage(getattr(response, "usage", None)),
                 provider_response=response,
+                provider_metadata=_finish_status(response),
             )
 
         tool_calls: List[ToolCall] = []
@@ -369,6 +371,7 @@ class AnthropicProvider(BaseLLMProvider):
             stop_reason=getattr(response, "stop_reason", None),
             usage=self._anthropic_usage(getattr(response, "usage", None)),
             provider_response=response,
+            provider_metadata=_finish_status(response),
         )
 
     def _anthropic_usage(self, usage: Any) -> Optional[LLMTokenUsage]:
@@ -392,3 +395,8 @@ class AnthropicProvider(BaseLLMProvider):
             # Anthropic's input_tokens leaves out cached input: add it back.
             context_tokens=token_sum(input_tokens, output_tokens, cache_read_tokens, cache_write_tokens),
         )
+
+
+def _finish_status(response: Any) -> Dict[str, Any]:
+    stop_reason = getattr(response, "stop_reason", None)
+    return {"finish_status": str(stop_reason)} if stop_reason else {}

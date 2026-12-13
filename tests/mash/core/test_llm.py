@@ -229,6 +229,7 @@ class LLMProviderContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed.content_blocks[1].to_dict()["type"], "tool_call")
         assert parsed.usage is not None
         self.assertEqual(parsed.usage.cache_read_tokens, 2)
+        self.assertEqual(parsed.provider_metadata["finish_status"], "completed")
 
     def test_openai_input_translates_tool_results(self) -> None:
         provider = object.__new__(OpenAIProvider)
@@ -874,6 +875,7 @@ class GeminiProviderContractTests(unittest.IsolatedAsyncioTestCase):
         interaction = self._make_interaction(status="incomplete")
         parsed = provider._parse_interaction_response(interaction)
         self.assertEqual(parsed.stop_reason, "max_tokens")
+        self.assertEqual(parsed.provider_metadata["finish_status"], "incomplete")
 
     async def test_mushy_enables_summary_control_and_normalizes_text(self) -> None:
         provider = self._make_provider()
@@ -1474,6 +1476,7 @@ class OSSCompatibleProviderTests(unittest.IsolatedAsyncioTestCase):
         parsed = provider._parse(raw, provider.capabilities())
 
         self.assertEqual(parsed.stop_reason, "max_tokens")
+        self.assertEqual(parsed.provider_metadata["finish_status"], "length")
         self.assertEqual(parsed.text, "partial")
 
     def test_parse_arguments_is_tolerant_of_malformed_json(self) -> None:
@@ -2219,6 +2222,7 @@ class AnthropicReasoningTests(unittest.IsolatedAsyncioTestCase):
         parsed = provider._parse_anthropic_response(response)
 
         self.assertEqual(parsed.stop_reason, "max_tokens")
+        self.assertEqual(parsed.provider_metadata["finish_status"], "max_tokens")
 
     # --- _anthropic_messages: thinking blocks dropped on replay ---
 

@@ -203,11 +203,14 @@ class ToolCallingLLMProvider(LLMProvider):
                 stop_reason="tool_call",
                 usage=LLMTokenUsage(input_tokens=2, output_tokens=1, total_tokens=3),
             )
+        # An empty result (a question that timed out) still gets an answer:
+        # the loop fails a final step with no text.
+        answer = result_text or "The tool returned nothing."
         return LLMResponse(
             thought_summary="",
-            text=result_text,
+            text=answer,
             tool_calls=[],
-            content_blocks=[LLMContentBlock.text(result_text)],
+            content_blocks=[LLMContentBlock.text(answer)],
             stop_reason="end_turn",
             usage=LLMTokenUsage(input_tokens=3, output_tokens=1, total_tokens=4),
         )

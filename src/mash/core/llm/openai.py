@@ -305,7 +305,7 @@ class OpenAIProvider(BaseLLMProvider):
         status = getattr(response, "status", None)
         provider_metadata: Dict[str, Any] = {}
         if status:
-            provider_metadata["status"] = status
+            provider_metadata["finish_status"] = str(status)
         if phase:
             provider_metadata["phase"] = phase
         return LLMResponse(

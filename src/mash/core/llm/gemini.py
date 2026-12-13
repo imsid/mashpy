@@ -412,6 +412,7 @@ class GeminiProvider(BaseLLMProvider):
             stop_reason=stop_reason,
             usage=usage,
             provider_response=interaction,
+            provider_metadata={"finish_status": str(status)} if status else {},
         )
 
     async def _stream_response(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements

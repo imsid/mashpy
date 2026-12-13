@@ -166,6 +166,9 @@ class LLMResponse:
     stop_reason: Optional[str] = None
     usage: Optional[LLMTokenUsage] = None
     provider_response: Any = None
+    # ``finish_status``: how the provider said the call ended, in its own words
+    # (Gemini's interaction status, OpenAI's response status, a Chat
+    # Completions ``finish_reason``, Anthropic's ``stop_reason``).
     provider_metadata: Dict[str, Any] = field(default_factory=dict)
 
 

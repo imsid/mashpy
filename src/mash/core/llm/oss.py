@@ -402,7 +402,7 @@ class OSSCompatibleProvider(BaseLLMProvider):
         )
         provider_metadata: Dict[str, Any] = {}
         if finish_reason:
-            provider_metadata["finish_reason"] = finish_reason
+            provider_metadata["finish_status"] = str(finish_reason)
         if reasoning:
             provider_metadata["reasoning"] = reasoning
 
