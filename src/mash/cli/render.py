@@ -221,6 +221,8 @@ def prompt_style_rules(theme: Mapping[str, str] | None = None) -> dict[str, str]
         "menu.word": "noinherit " + ptk(palette["accent"]),
         "menu.current": "noinherit reverse",
         "menu.meta": "noinherit " + ptk(palette["muted"]),
+        # History suggestions after the cursor: prompt_toolkit draws them gray.
+        "auto-suggestion": "noinherit fg:default",
         # The bar is plain text on the terminal's own background.
         "bottom-toolbar": "noreverse " + ptk(palette["muted"]),
         "bottom-toolbar.text": "noreverse " + ptk(palette["muted"]),
