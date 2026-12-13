@@ -9,6 +9,15 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.47.0](https://github.com/imsid/mashpy/compare/mashpy-v0.46.0...mashpy-v0.47.0) (2026-12-13)
+
+
+### Features
+
+* **cli:** the REPL shows workflow reports as they come ([#325](https://github.com/imsid/mashpy/issues/325)) ([dfbdb8e](https://github.com/imsid/mashpy/commit/dfbdb8ea3c8e46d57d7209c24076ca82f338b391))
+* **cli:** the REPL's input sits in a box at the bottom ([#326](https://github.com/imsid/mashpy/issues/326)) ([24e3d99](https://github.com/imsid/mashpy/commit/24e3d99c03d77a95de6ec948c686e946d62b7d3b))
+* **sandbox:** sandbox providers beyond Docker ([73e0f95](https://github.com/imsid/mashpy/commit/73e0f952697f292c3bf5bfc6975c9d66607e84e9))
+
 ## [0.46.0](https://github.com/imsid/mashpy/compare/mashpy-v0.45.0...mashpy-v0.46.0) (2026-12-06)
 
 
