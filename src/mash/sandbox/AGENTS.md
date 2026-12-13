@@ -19,7 +19,8 @@ Every `SandboxProvider`, Mash's or an app's, keeps these:
 
 ## Change Rules
 - Keep `provider.py` free of any one runtime's code: Docker code lives in `docker.py` and `docker_engine.py`.
-- If the provider contract changes, update this file, `README.md`, `DockerSandboxProvider` and `mash.testing.sandboxes.LocalSandboxProvider` together.
+- `cloud.py` names no vendor and imports no vendor SDK. Rules a vendor has no say in (the spec, the token, HTTPS, the health wait) live in `CloudSandboxProvider`, not in the methods a subclass writes.
+- If the provider contract changes, update this file, `README.md`, `DockerSandboxProvider`, `CloudSandboxProvider` and `mash.testing.sandboxes.LocalSandboxProvider` together.
 
 ## Minimal Validation
 - `pytest tests/mash/sandbox`

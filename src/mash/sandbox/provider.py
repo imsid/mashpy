@@ -142,11 +142,13 @@ def sandbox_labels(policy_id: str, namespace: str = DEFAULT_NAMESPACE) -> dict[s
     return {POLICY_LABEL: policy_id, NAMESPACE_LABEL: namespace}
 
 
-async def wait_healthy(base_url: str, *, timeout: float, what: str) -> None:
-    """Poll ``{base_url}/health`` until it answers 200."""
+async def wait_healthy(
+    base_url: str, *, timeout: float, what: str, headers: Mapping[str, str] | None = None
+) -> None:
+    """Poll ``{base_url}/health``, sending ``headers``, until it answers 200."""
     deadline = time.monotonic() + timeout
     last_error = "no response"
-    async with httpx.AsyncClient(timeout=5.0) as client:
+    async with httpx.AsyncClient(timeout=5.0, headers=dict(headers or {})) as client:
         while True:
             try:
                 response = await client.get(f"{base_url}/health")
