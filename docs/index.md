@@ -315,6 +315,7 @@ The Slack bot itself posts each message to
 - [**Shared board**](posts/shared-board.md): the context every agent in a conversation reads, and its one summary
 - [**Cortex**](posts/cortex.md): memory across sessions, scoped to the app
 - [**Policies: sandbox and browser**](posts/policies-sandbox-browser.md): what agents can use, and the computer they work on
+- [**Worklists**](posts/worklists.md): the key/value log an agent keeps in its sandbox for a job that spans turns
 - [**Durable agent loop**](posts/durable-agent-loop.md): the event log as a request's only state, recovery, and cancel
 - [**Human-in-the-loop**](posts/human-in-the-loop.md): approvals, questions and browser sign-ins on one durable mechanism
 - [**Workflows**](posts/workflows-as-step-pipelines.md): typed step pipelines that run once or on a schedule and report back to the conversation

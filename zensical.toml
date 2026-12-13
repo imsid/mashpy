@@ -23,6 +23,7 @@ nav = [
             { "Shared Board" = "posts/shared-board.md" },
             { "Cortex" = "posts/cortex.md" },
             { "Policies: Sandbox and Browser" = "posts/policies-sandbox-browser.md" },
+            { "Worklists" = "posts/worklists.md" },
             { "Durable Agent Loop" = "posts/durable-agent-loop.md" },
             { "Human-in-the-Loop" = "posts/human-in-the-loop.md" },
             { "Workflows" = "posts/workflows-as-step-pipelines.md" },
