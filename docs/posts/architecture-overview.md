@@ -331,8 +331,7 @@ job. When all 40 are tagged, the analyst passes the tags to its save tool as
 `{"$worklist": {"name": "oct-churn-review", "prefix": "tag:"}}`. The loop
 fills in the values before it records the step, so the approval shows them
 and the model never types them again.
-[Policies: sandbox and browser](policies-sandbox-browser.md#worklists) covers
-the five tools, locking and retention.
+[Worklists](worklists.md) covers the five tools, locking and retention.
 
 ## Processes and trust
 
