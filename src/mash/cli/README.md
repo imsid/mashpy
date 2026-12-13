@@ -40,7 +40,8 @@ and a list of arguments, and may be synchronous or async. `tool_lines` maps
 tool names to functions taking the arguments dict and returning a display
 line. `workflow_renderers` maps workflow ids to result callbacks.
 `theme` overrides the shared palette (`accent`, `agent`, `ok`, `error`,
-`warn`, `muted`, `info`) in Rich output and the live input area. `name` also
+`warn`, `muted`, `info`) in Rich output and the live input area. By default
+the CLI prints in the terminal's own color, with only bold and italic. `name` also
 sets the header and history file under `~/.mash/history/`.
 
 `new_session` makes the id of every session the CLI starts: `repl` without a

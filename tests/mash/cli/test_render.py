@@ -340,7 +340,7 @@ def test_a_theme_overrides_the_palette_in_both_libraries() -> None:
     rules = prompt_style_rules({"accent": "magenta"})
     assert rules["prompt"] == "bold magenta"
     assert rules["live.spinner"] == "magenta"
-    assert rules["live.muted"] == "#888888"
+    assert rules["live.muted"] == ""
     assert rich_theme({"accent": "magenta"}).styles["accent"].color.name == "magenta"
 
 
