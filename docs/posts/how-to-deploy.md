@@ -69,8 +69,10 @@ host serves.
   (default 900) without a call or a link request. At most `MASH_SANDBOX_MAX_RUNNING` (default
   20) run at once.
 - A host that cannot reach a Docker daemon runs without sandboxes, and its
-  agents get no sandbox tools. This is how a host runs on a platform with no
-  Docker socket (Render, Cloud Run, Fargate). The host logs which mode it chose.
+  agents get no sandbox tools, unless the app passes a sandbox provider of its
+  own (see [Sandboxes on another provider](#sandboxes-on-another-provider)).
+  This is how a host runs on a platform with no Docker socket (Render, Cloud
+  Run, Fargate). The host logs which mode it chose.
 - All durable state (events, request event logs, sessions, workflow runs)
   lives in Postgres. Workspace files live on the sandbox volumes.
 
@@ -88,7 +90,8 @@ A deployment runs one host replica.
 export MASH_HOST_SECRET=$(openssl rand -hex 32)
 ```
 
-- For sandboxes: Docker Engine on the machine that runs the host.
+- For sandboxes: Docker Engine on the machine that runs the host, or a
+  sandbox provider of your own.
 
 ## The images
 
@@ -246,7 +249,8 @@ mash host serve --host-app my_agent.spec:build_host --port 8000
 Run the same compose layout on a VM with Docker (EC2, Compute Engine, a
 Hetzner box) and point `MASH_DATABASE_URL` at managed Postgres if you like. On
 a platform without Docker, run the host container alone; it serves every agent
-without sandbox tools.
+without sandbox tools, or with sandboxes on a vendor through a provider of
+your own.
 
 1. Provision Postgres 14+ and note the connection string. Only the host's
    container connects to it.
@@ -281,6 +285,61 @@ or `netfilter-persistent` on Debian and Ubuntu). It also blocks the host's
 container, so give the host's credentials another way, such as environment
 variables.
 
+## Sandboxes on another provider
+
+`DockerSandboxProvider` runs every sandbox on the host's Docker. To run them
+elsewhere, such as on a cloud sandbox vendor, subclass `CloudSandboxProvider`
+with the vendor's SDK and configure it in `build_host()`. Mash names no
+vendor; the subclass writes seven calls and the base class keeps the rest of
+the provider contract in
+[`sandbox/AGENTS.md`](https://github.com/imsid/mashpy/blob/main/src/mash/sandbox/AGENTS.md).
+
+```python
+# my_agent/spec.py
+import os
+
+from mash import HostBuilder
+from mash.sandbox.cloud import CloudSandboxProvider
+from mash.sandbox.manager import SandboxManager
+
+
+class VendorSandboxes(CloudSandboxProvider):
+    def __init__(self, client, **kwargs):
+        super().__init__(**kwargs)
+        self.client = client
+
+    async def find_sandbox(self, labels): ...        # by the mash.sandbox.policy and mash.namespace labels
+    async def create_sandbox(self, spec): ...        # spec.image, command, env, disk_path, port, labels
+    async def start_sandbox(self, sandbox): ...
+    async def stop_sandbox(self, sandbox): ...       # the disk stays
+    async def remove_sandbox(self, sandbox): ...     # the disk goes
+    async def list_sandboxes(self, labels): ...
+    async def sandbox_url(self, sandbox, port): ...  # (https URL, headers)
+
+
+def build_host():
+    host = HostBuilder().agent(...).build()
+    host.configure_sandboxes(
+        SandboxManager(VendorSandboxes(vendor_client(), host_secret=os.environ["MASH_HOST_SECRET"]))
+    )
+    return host
+```
+
+- The vendor runs Mash's sandbox image (`MASH_SANDBOX_IMAGE`, pushed to the
+  vendor's registry if it needs one) as root, with `spec.command` and
+  `spec.env`, which holds only the policy's token. The disk at
+  `spec.disk_path`, `/home/agent/workspaces`, must outlive a stop.
+- `sandbox_url` returns an HTTPS URL for port 9000. The base class refuses
+  plain HTTP except on a loopback address. Any headers it returns go on every
+  call to the daemon, and the daemon passes them on to servers the agent runs
+  in the sandbox, so they must open that one sandbox and nothing wider.
+- A sandbox made from an older image, as after a mashpy upgrade, keeps that
+  image and its files, and the host logs a warning. If the vendor can swap a
+  sandbox's image and keep its disk, also write `replace_sandbox`.
+- `MASH_SANDBOX_IDLE_SECONDS` and `MASH_SANDBOX_MAX_RUNNING` apply as with
+  Docker; on a vendor they bound what idle and running sandboxes cost.
+  `MASH_SANDBOX_MOUNTS` and `MASH_SANDBOX_SUBNETS` apply to Docker only.
+
 ## Operating agents
 
 The host writes each agent process's output to its own log, one line at a
@@ -292,28 +351,38 @@ agents is the deploy's; adding or removing one takes a deploy.
 
 ## Operating sandboxes
 
-These commands run on the Docker host and find sandboxes by their
-`mash.sandbox.policy` label. For a namespaced deployment, pass `--namespace` or
-set `MASH_SANDBOX_NAMESPACE`.
+These commands go through the host's API, `/api/v1/sandboxes`, so they work
+with whatever provider runs the sandboxes. They take the host's connection
+like `mash policy`: `--api-base-url` and `--api-key`, the environment, or
+`mash connect`.
 
 ```bash
-mash sandbox ls                                  # policy, status, uptime, container
+mash sandbox ls                                  # policy, status, uptime, calls in flight, name
 mash sandbox shell acme-ws --agent research      # a shell as research's uid, in its folder
 mash sandbox shell acme-ws --root
-mash sandbox stop acme-ws                        # stop now and remove its network; the volume is kept
+mash sandbox stop acme-ws                        # stop now; the files are kept
 ```
 
-- `shell` starts a stopped sandbox on its network. Commands run from it are not in the event
-  log; their history is appended to `/home/agent/workspaces/.admin_history`.
+- `stop` is refused with `409 SANDBOX_BUSY` while a call is in flight.
+- `shell` needs a terminal and a host started with `MASH_SANDBOX_SHELL=1`.
+  With it, anyone holding the API key can open a shell in any policy's
+  sandbox. A root shell can read that policy's sandbox token, which opens only
+  the same sandbox. The shell starts a stopped sandbox and keeps it from
+  stopping while open, and the command exits with the shell's exit status. An
+  agent that has not used the sandbox yet has no uid, and the command says so.
+- Commands run from a shell are not in the event log; their history is
+  appended to `/home/agent/workspaces/.admin_history`.
 - Anything outside `/home/agent/workspaces` is on the container layer and is
   lost when the container is replaced. `pip install --user` and `npm install`
   install into the agent's folder, so packages persist.
 - Background processes the model left running stop with the sandbox, so a port
   link fails until the code starts its server again. File links keep working.
-- A sandbox keeps the image it was created from. To pick up a new image,
-  remove the containers with
-  `docker rm -f $(docker ps -aq --filter label=mash.sandbox.policy)`; each
-  policy's next call creates a new one on the same volume.
+- With Docker, a sandbox made from another image, as after a mashpy upgrade,
+  is replaced on the policy's next call, on the same volume. A sandbox made
+  from a rebuilt image under the same tag keeps its old image: remove the
+  containers with
+  `docker rm -f $(docker ps -aq --filter label=mash.sandbox.policy)`, and each
+  policy's next call creates a new one.
 
 ## Durability
 
@@ -440,6 +509,8 @@ only credential.
 | `GET` | `/api/v1/health` | Health check and agent info |
 | `GET` | `/api/v1/agent` | List registered agents with their `status` |
 | `PUT` | `/api/v1/policies/{policy_id}` | Create or replace a policy |
+| `GET` | `/api/v1/sandboxes` | List sandboxes with their calls in flight |
+| `POST` | `/api/v1/sandboxes/{policy_id}/stop` | Stop a policy's sandbox, keeping its files |
 | `POST` | `/api/v1/sessions/{session_id}/events` | Post a message as an event; or, with `interaction_id`, answer an interaction |
 | `GET` | `/api/v1/sessions/{session_id}/events/{event_id}/stream` | Stream the event's response (SSE) |
 | `GET` | `/api/v1/sessions/{session_id}/events/{event_id}` | The event's status, open interactions and response |
@@ -565,8 +636,9 @@ The baseline (`001_baseline.sql`) holds the whole schema.
 | `MASH_SANDBOX_MOUNTS` | host | none | Comma-separated `source:target[:ro]` bind mounts added to every sandbox; sources are Docker-host paths |
 | `MASH_SANDBOX_IDLE_SECONDS` | host | `900` | Idle time before a sandbox stops |
 | `MASH_SANDBOX_MAX_RUNNING` | host | `20` | Most sandboxes running at once |
-| `MASH_SANDBOX_NAMESPACE` | host, CLI | `mash` | Prefix for sandbox and browser containers, volumes and networks (`<ns>-sandbox-<key>`, `<ns>-browser-<key>`, `<ns>-browsers`), so deployments sharing a Docker daemon keep them separate |
-| `MASH_SANDBOX_SUBNETS` | host, CLI | `10.213.0.0/16` | IPv4 range each sandbox's network takes a /28 from; `/28` or wider |
+| `MASH_SANDBOX_SHELL` | host | unset | `1` serves `/api/v1/sandboxes/{policy_id}/shell`, for `mash sandbox shell` |
+| `MASH_SANDBOX_NAMESPACE` | host, CLI | `mash` | Prefix for sandbox and browser containers, volumes and networks (`<ns>-sandbox-<key>`, `<ns>-browser-<key>`, `<ns>-browsers`), so deployments sharing a Docker daemon keep them separate; the `mash.namespace` label on a provider's sandboxes; `mash browser` reads it |
+| `MASH_SANDBOX_SUBNETS` | host | `10.213.0.0/16` | IPv4 range each sandbox's network takes a /28 from; `/28` or wider |
 | `MASH_BROWSER_IMAGE` | host | `ghcr.io/imsid/mash-browser:<mashpy version>` | Browser image, pulled when an agent lists sites |
 | `MASH_BROWSER_IDLE_SECONDS` | host | `900` | Idle time before a browser stops; its profile is kept |
 | `MASH_BROWSER_MAX_RUNNING` | host | `10` | Most browsers running at once |

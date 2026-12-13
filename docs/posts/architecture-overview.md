@@ -263,14 +263,61 @@ remote tools call the MCP servers the agent connects to.
 └───────────────────────┘  └───────────────────────┘  └───────────────────────┘
 ```
 
+## Sandboxes
+
+A sandbox is the computer where the code a model writes runs. Each policy has
+one, shared by every session under it, with a folder per agent at
+`/home/agent/workspaces/<agent_id>`. It holds that policy's files and nothing
+else: no secrets, no database access, no environment from the host.
+
+```
+ analyst process        host                                  growth's sandbox
+ run_code ───────────►  /sandbox relay                        mash sandbox serve :9000
+  (agent token,          policy from the request              ┌──────────────────────┐
+   request_id)               │                                │ /exec /files /ports  │
+                             ▼                                │ workspaces/analyst   │
+                        SandboxManager ─── every call ──────► │ workspaces/researcher│
+                         lock, idle stop, cap   policy token  └──────────────────────┘
+                             │                                           ▲
+                             │ first use, idle stop, policy delete       │ create, start,
+                             ▼                                           │ stop, remove
+                        SandboxProvider ─────────────────────────────────┘
+                         Docker, or the app's own
+```
+
+The host's `SandboxManager` is the only way in. It starts a policy's sandbox
+on first use, stops one after 15 minutes without use, and keeps at most 20
+running. To start one it asks the host's `SandboxProvider`, which creates the
+sandbox wherever it runs and returns an address and the policy's token. From
+then on the manager calls the daemon inside the sandbox directly, so commands,
+files and port traffic never pass through provider code. The daemon runs each
+agent's code as a uid of the agent's own, in a folder only that uid can open,
+with a clean environment.
+
+Mash ships `DockerSandboxProvider`, which runs each sandbox as a container on
+the host's Docker, with a volume for the files and a network of its own. An
+app that wants sandboxes off the host, for example on a cloud sandbox vendor,
+subclasses `CloudSandboxProvider` with its vendor's SDK and passes it to the
+host. Mash names no vendor. The base class keeps what the vendor has no say in:
+Mash's sandbox image, the token, the daemon's environment, the folder that
+survives a stop, and an HTTPS address. Agents get the same sandbox either way.
+
+Operators reach sandboxes through the host too. `mash sandbox ls` and
+`mash sandbox stop` call `/api/v1/sandboxes`, and `mash sandbox shell` opens a
+terminal in a policy's sandbox on a host started with `MASH_SANDBOX_SHELL=1`.
+[Policies: sandbox and browser](policies-sandbox-browser.md) covers the
+sandbox's tools and links, and the [deployment guide](how-to-deploy.md) covers
+running one on another provider.
+
 ## Processes and trust
 
 The host is one process that serves the API, runs the session queues, and
 supervises the agent processes. It holds the API key and `MASH_HOST_SECRET`.
 Each agent process holds its own model keys and database connections, and
-gets an agent token derived from the secret. Sandboxes and browsers are
-Docker containers, one of each per policy, started on first use and stopped
-when idle.
+gets an agent token derived from the secret. Each policy has one sandbox and
+one browser, started on first use and stopped when idle. Browsers are Docker
+containers; sandboxes come from the host's sandbox provider, Docker unless the
+app passes its own.
 
 The host is the trust boundary. The app authenticates with the API key and
 asserts its `app_id` and `policy_id`, and the host stores them on every
@@ -301,7 +348,8 @@ the OpenTelemetry span it opens or closes, and can be exported over OTLP.
 ## Running Mash
 
 Mash runs on your infrastructure: one host process, your Postgres, and Docker
-for the sandboxes and browsers. Every request is durable, so a restart picks
+for the browsers and, by default, the sandboxes. Sandboxes can run on a cloud
+vendor instead, through a provider the app writes. Every request is durable, so a restart picks
 up mid-conversation. Each agent picks its own model, from Anthropic, OpenAI
 and Gemini to open-source models like Gemma, Qwen and DeepSeek on your own
 hardware.

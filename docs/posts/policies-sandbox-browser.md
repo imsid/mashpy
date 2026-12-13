@@ -58,8 +58,8 @@ policy on its first event, as [the events post](events-and-sessions.md)
 covered, and each request takes a snapshot of the policy when its event
 starts. A policy change affects events that start after it.
 
-`DELETE /api/v1/policies/growth` removes the policy's sandbox container and
-volume and its browser container and profile, then the policy. It returns
+`DELETE /api/v1/policies/growth` removes the policy's sandbox with its files
+and its browser with its profile, then the policy. It returns
 `409 POLICY_IN_USE` while a session on the policy has a queued or running
 event. The sessions stay, and a later event naming the policy gets `404
 POLICY_NOT_FOUND`.
@@ -91,10 +91,10 @@ Each agent has its own sandbox folder, and each request its own browser tab.
 
 ## The sandbox
 
-The sandbox is a container per policy, started through the Docker socket the
-first time an agent runs code under it. It runs Mash's sandbox image with
-Python 3.12, Node 22, SQLite, git, curl, jq and rg, and it can reach the
-internet. It holds that policy's workspaces, one folder per agent at
+Each policy has one sandbox, started the first time an agent runs code under
+it, on whatever the host's sandbox provider runs it on (see below). It runs
+Mash's sandbox image with Python 3.12, Node 22, SQLite, git, curl, jq and rg,
+and it can reach the internet. It holds that policy's workspaces, one folder per agent at
 `/home/agent/workspaces/<agent_id>`, and nothing else: no secrets, no database
 access, and no environment from the host.
 
@@ -129,13 +129,75 @@ its sandbox folder, and exist only for a spec that declares
 `sandbox_file_roots()`.
 
 A sandbox stops after `MASH_SANDBOX_IDLE_SECONDS` (default 900) without use,
-and at most `MASH_SANDBOX_MAX_RUNNING` (default 20) run at once. Without a
-Docker daemon the host still runs, and its agents get no sandbox tools.
+and at most `MASH_SANDBOX_MAX_RUNNING` (default 20) run at once. A host with
+no Docker daemon and no provider of its own still runs, and its agents get no
+sandbox tools.
+
+## Where sandboxes run
+
+The host's `SandboxManager` starts and stops sandboxes through a
+`SandboxProvider`:
+
+```python
+# src/mash/sandbox/provider.py
+class SandboxProvider(Protocol):
+    async def prepare(self) -> None: ...
+    async def ensure(self, policy_id: str) -> SandboxEndpoint: ...
+    async def stop(self, policy_id: str) -> None: ...      # files stay
+    async def delete(self, policy_id: str) -> None: ...    # files go
+    async def list(self) -> list[SandboxInfo]: ...
+    async def close(self) -> None: ...
+```
+
+`ensure` starts the policy's sandbox if it isn't running and returns a
+`SandboxEndpoint`: the daemon's address, the policy's token, and any headers
+the address needs. The manager calls `ensure` on a policy's first use and
+after an idle stop, then sends every command, file and port request to the
+daemon itself. The rules every provider keeps are in
+[`sandbox/AGENTS.md`](https://github.com/imsid/mashpy/blob/main/src/mash/sandbox/AGENTS.md):
+Mash's image with the token as its only variable, one sandbox per policy,
+files that survive a stop, no route from one policy's sandbox to another's,
+and an HTTPS address once it leaves the host's machine.
+
+`DockerSandboxProvider` is the one Mash ships. It runs `mash-sandbox-<key>` as
+a container on the host's Docker, with a volume of the same name for the files
+and a /28 network of its own.
+
+For sandboxes somewhere else, an app subclasses `CloudSandboxProvider` and
+writes its vendor's calls:
+
+```python
+from mash.sandbox.cloud import CloudSandboxProvider
+from mash.sandbox.manager import SandboxManager
+
+class VendorSandboxes(CloudSandboxProvider):
+    async def find_sandbox(self, labels): ...
+    async def create_sandbox(self, spec): ...      # spec: image, command, env, disk_path, port, labels
+    async def start_sandbox(self, sandbox): ...
+    async def stop_sandbox(self, sandbox): ...     # the disk stays
+    async def remove_sandbox(self, sandbox): ...   # the disk goes
+    async def list_sandboxes(self, labels): ...
+    async def sandbox_url(self, sandbox, port): ...  # an HTTPS URL, and its headers
+
+host.configure_sandboxes(SandboxManager(VendorSandboxes(client, host_secret=secret)))
+```
+
+The base class builds the `spec`, finds a policy's sandbox by its labels
+before creating one, refuses an address that isn't HTTPS, and waits for the
+daemon's `/health` before it hands the address on. A vendor fits when it runs
+a custom image as root, keeps a disk across stop and start, and serves a port
+over HTTPS.
+
+Operators use the same path. `mash sandbox ls` lists a host's sandboxes with
+the calls in flight in each, and `mash sandbox stop growth` stops one unless a
+call is in flight. `mash sandbox shell growth --agent analyst` opens a
+terminal as the analyst's uid in its folder, on a host started with
+`MASH_SANDBOX_SHELL=1`.
 
 ## The browser
 
-Each policy also gets a Chromium in a container of its own, next to the
-sandbox and on a separate Docker network. Its profile, on the container's
+Each policy also gets a Chromium in a Docker container of its own, on a
+network the sandboxes are not on. Its profile, on the container's
 volume, keeps the sites a user signed in to, and every agent and session under
 the policy shares it.
 
