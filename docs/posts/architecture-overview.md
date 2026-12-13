@@ -76,6 +76,11 @@ and hand the user a link to what they made. In the browser, they work on the
 sites the user has signed in to, such as downloading a bill or checking an
 order. Mash never sees the password, and the sandbox holds no secrets.
 
+For work that spans many turns, such as a review the user answers a batch at
+a time, an agent keeps a worklist in its sandbox folder: the goal, the steps
+and what was decided. A later turn or a new conversation picks the job up
+where it stopped.
+
 A host puts several agents and workflows behind one conversation. A built-in
 companion reads each message and hands it to the agent or workflow that fits
 it, and every agent in the conversation reads what was said before, whichever
@@ -94,6 +99,7 @@ watched.
 | Event | One input to a host: a message, posted to a session. | Alice's message |
 | Session | One conversation. Its events run one at a time, in order. | The Slack thread |
 | Policy | A named resource that owns a sandbox and a browser and sets what agents may use. | Policy `growth` |
+| Worklist | A key/value log an agent keeps in its sandbox folder for one long job. | The analyst's tags for last month's churned accounts |
 | Host | The agents and workflows deployed together, which events are posted to. | `analyst`, `researcher`, `weekly-metrics` |
 | Companion | The built-in agent every event to a host starts on. It routes the message. | Picks `analyst` for the churn question |
 | Workflow | An ordered pipeline of typed steps, run once or on a schedule, that reports back to the session that started it. | `weekly-metrics`, and a price watch the companion writes |
@@ -258,7 +264,7 @@ remote tools call the MCP servers the agent connects to.
 ┌───────────────────────┐  ┌───────────────────────┐  ┌───────────────────────┐
 │ Sandbox: per policy   │  │ Browser: per policy   │  │ MCP servers: your own │
 │ workspaces/<agent_id> │  │ Chromium, own profile │  │ remote tools          │
-│ files persist         │  │ listed sites only     │  │ web search            │
+│ files and worklists   │  │ listed sites only     │  │ web search            │
 │ no secrets · no db    │  │ sign-in via live view │  │ listed at startup     │
 └───────────────────────┘  └───────────────────────┘  └───────────────────────┘
 ```
@@ -308,6 +314,25 @@ terminal in a policy's sandbox on a host started with `MASH_SANDBOX_SHELL=1`.
 [Policies: sandbox and browser](policies-sandbox-browser.md) covers the
 sandbox's tools and links, and the [deployment guide](how-to-deploy.md) covers
 running one on another provider.
+
+## Worklists
+
+Some jobs take many turns. Alice asks the analyst to go through last month's
+40 churned accounts with her and tag each with a reason, ten at a time. The
+analyst keeps the job in a worklist: a key/value log in its sandbox folder at
+`worklists/<name>/`, next to a manifest Mash writes from the request. It
+records each batch's tags with `worklist_put` as she answers, and every put
+is on disk when it returns. A failed turn loses nothing already written, and
+a new thread on the same policy finds the job with `worklist_list` and
+continues from the log.
+
+Mash gives keys and values no meaning, and the model shapes the log to the
+job. When all 40 are tagged, the analyst passes the tags to its save tool as
+`{"$worklist": {"name": "oct-churn-review", "prefix": "tag:"}}`. The loop
+fills in the values before it records the step, so the approval shows them
+and the model never types them again.
+[Policies: sandbox and browser](policies-sandbox-browser.md#worklists) covers
+the five tools, locking and retention.
 
 ## Processes and trust
 

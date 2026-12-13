@@ -52,9 +52,9 @@ host serves.
   session's events one at a time on the companion, which runs the host's
   agents and workflows through the host's `/h2a` relay; the relay checks each
   call against the host's members.
-- Every event names an app and a policy. A `run_code`, `sandbox_put` or
-  `sandbox_get` call goes from the agent process to the host's `/sandbox`
-  relay with only the request id; the host looks up the request's policy and
+- Every event names an app and a policy. A `run_code`, `sandbox_put`,
+  `sandbox_get` or worklist call goes from the agent process to the host's
+  `/sandbox` relay with only the request id; the host looks up the request's policy and
   acts in that policy's sandbox, in the agent's folder
   `/home/agent/workspaces/<agent_id>`.
 - A sandbox holds one policy's workspaces and nothing else. It gets no
@@ -647,7 +647,7 @@ The baseline (`001_baseline.sql`) holds the whole schema.
 | `MASH_RUNNER_ID` | host | `default` | Workflow runner identity for this deployment |
 | `MASH_AGENT_TOKEN` | agent process | set by the host | The agent's token |
 | `MASH_HOST_API_URL` | agent process | set by the host | The host address for the companion's calls and the sandbox tools |
-| `MASH_SANDBOX_ENABLED` | agent process | set by the host | `1` when the host has sandboxes, so the agent gets `run_code`, and `sandbox_put` and `sandbox_get` when its spec declares file roots |
+| `MASH_SANDBOX_ENABLED` | agent process | set by the host | `1` when the host has sandboxes, so the agent gets `run_code`, the worklist tools, and `sandbox_put` and `sandbox_get` when its spec declares file roots |
 | `MASH_BROWSER_ENABLED` | agent process | set by the host | `1` when the host has browsers, so an agent whose spec lists sites gets the browser tools |
 | `MASH_PARENT_PID` | agent process | set by the host | The agent process stops when this process exits |
 | `MASH_SANDBOX_TOKEN` | sandbox | set by the host | The policy's sandbox token; the sandbox's only variable |
