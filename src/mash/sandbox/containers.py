@@ -32,6 +32,8 @@ class ContainerEndpoint(Protocol):
 
 
 class ContainerProvider(Protocol):
+    async def prepare(self) -> None: ...
+
     async def ensure(self, policy_id: str) -> Any: ...
 
     async def stop(self, policy_id: str) -> None: ...
@@ -83,10 +85,12 @@ class ContainerManager:
         self._reaper: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
-        """Adopt the containers already running and start the idle reaper.
+        """Prepare the provider, adopt the containers already running and start
+        the idle reaper.
 
         After a host restart every running container counts as active as of now.
         """
+        await self.provider.prepare()
         now = self._clock()
         for info in await self.provider.list():
             if info.running:
@@ -107,6 +111,15 @@ class ContainerManager:
 
     def running(self) -> list[str]:
         return list(self._last_used)
+
+    def activity(self, policy_id: str) -> tuple[int, float | None]:
+        """Calls in flight in the policy's container, and seconds since its last use.
+
+        The seconds are None for a container this host is not running.
+        """
+        last = self._last_used.get(policy_id)
+        idle = None if last is None else max(0.0, self._clock() - last)
+        return self._in_flight.get(policy_id, 0), idle
 
     async def endpoint(self, policy_id: str) -> Any:
         """The policy's running container, started if needed."""
@@ -148,6 +161,14 @@ class ContainerManager:
     async def stop(self, policy_id: str) -> None:
         async with self._policy_locks[policy_id]:
             await self._stop_locked(policy_id)
+
+    async def stop_if_idle(self, policy_id: str) -> bool:
+        """Stop the policy's container unless a call is in flight; whether it stopped."""
+        async with self._policy_locks[policy_id]:
+            if self._in_flight.get(policy_id, 0):
+                return False
+            await self._stop_locked(policy_id)
+            return True
 
     async def delete(self, policy_id: str) -> None:
         """Stop the policy's container and remove it with its volume."""

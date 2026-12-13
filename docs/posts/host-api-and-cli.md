@@ -30,6 +30,8 @@ Each group of endpoints projects one subsystem from the [architecture series](ar
 
 **Policies.** `PUT /policies/{policy_id}` creates or replaces a policy: whether agents get the sandbox, which browser sites they may open, and how long an interaction may wait. `GET` reads it and `DELETE` removes it with its sandbox and browser. Every event names one.
 
+**Sandboxes.** `GET /sandboxes` lists the host's sandboxes, running or stopped, with the calls in flight in each, and `POST /sandboxes/{policy_id}/stop` stops one unless a call is in flight. On a host started with `MASH_SANDBOX_SHELL=1`, `/sandboxes/{policy_id}/shell` is a websocket with a shell in the policy's sandbox. They go through the host's sandbox manager, so they work with any sandbox provider, and `mash sandbox ls`, `stop` and `shell` call them.
+
 **Events.** Every input to a host is an event in a session, from [the events post](events-and-sessions.md):
 
 | Method | Path (under `/api/v1`) | Purpose |

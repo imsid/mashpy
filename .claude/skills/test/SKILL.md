@@ -210,7 +210,10 @@ printf '/agents\n/exit\n' | docker compose -f docker-compose.pilot.yml exec -T -
 # code sees them. docker exec copies the container's env (the sandbox token
 # included), so check what the code's environment holds through a run_code
 # call, not docker exec.
-docker compose -f docker-compose.pilot.yml exec -T pilot mash sandbox ls
+# `mash sandbox ls/stop/shell` ask the host's API; in the host container the
+# key is in the environment, so only the URL is needed. `shell` needs the host
+# started with MASH_SANDBOX_SHELL=1 and a terminal (exec -it).
+docker compose -f docker-compose.pilot.yml exec -T pilot mash sandbox ls --api-base-url http://127.0.0.1:8000
 # each agent has its own uid, from the root-only map on the volume
 sb=$(docker ps -q --filter label=mash.sandbox.policy=<policy_id>)
 docker exec $sb cat /home/agent/workspaces/.mash/uids.json

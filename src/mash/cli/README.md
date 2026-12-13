@@ -143,11 +143,11 @@ Sandboxes
 
 - `sandbox serve [--host H] [--port 9000] [--workspaces DIR]`: the sandbox daemon, run inside each sandbox container. Requires `MASH_SANDBOX_TOKEN`.
 
-Sandbox administration (run on the Docker host; sandboxes are found by the `mash.sandbox.policy` label; `--namespace` defaults to `MASH_SANDBOX_NAMESPACE`, then `mash`)
+Sandbox administration (through the host's `/api/v1/sandboxes`, so with any sandbox provider; the connection comes from `--api-base-url` and `--api-key`, before or after the subcommand, then the environment, then `connect`)
 
-- `sandbox ls [--namespace NS]`: list sandboxes with policy, status, uptime, and container name (the volume has the same name).
-- `sandbox shell <policy_id> (--agent ID | --root) [--namespace NS]`: start the sandbox if it is stopped, then `docker exec -it` a bash shell as that agent's uid in its folder, or as root in `/home/agent/workspaces`. An agent that has not used the sandbox yet has no uid, and the command says so. Needs the docker CLI. History is appended to `/home/agent/workspaces/.admin_history`; admin commands are not in the event log.
-- `sandbox stop <policy_id> [--namespace NS]`: stop the sandbox now. Its volume is kept, and the policy's next call or link starts it again.
+- `sandbox ls`: list sandboxes with policy, status, uptime, the calls in flight, and the provider's name for each.
+- `sandbox shell <policy_id> (--agent ID | --root)`: a shell in the policy's sandbox, started if it is stopped, as that agent's uid in its folder or as root in `/home/agent/workspaces`. Needs a terminal and a host with `MASH_SANDBOX_SHELL=1`. An agent that has not used the sandbox yet has no uid, and the command says so. The command exits with the shell's exit status. History is appended to `/home/agent/workspaces/.admin_history`; admin commands are not in the event log.
+- `sandbox stop <policy_id>`: stop the sandbox now, unless a call is in flight. Its files are kept, and the policy's next call or link starts it again.
 
 Browsers
 

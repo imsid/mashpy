@@ -50,7 +50,17 @@ policy in its token.
     the folder.
   - `/ports/<n>/<path>` proxies HTTP to `127.0.0.1:<n>`, streaming both
     bodies, without the `Authorization` header.
-- `agent_users.py`: `AgentUsers`, a uid for each agent from 20000 up, mapped
+  - `/shell` (websocket, `shell.py`) runs `bash -i` on a pty as an agent that
+    has used the sandbox (`?agent=<id>`, else close `4404`) in its folder, or
+    as root (`?root=1`) in the workspaces folder, with `/exec`'s clean
+    environment, so the token never reaches it; `term`, `cols` and `rows` set
+    the terminal. Binary frames carry the terminal's bytes; a text frame
+    `{"resize": [cols, rows]}` resizes it. Closes `1000` with `exit <status>`
+    when bash exits; when the socket closes first, bash's process group is hung
+    up, then killed. History goes to `<workspaces>/.admin_history`. The token
+    check covers websockets too.
+- `agent_users.py`: `AgentUsers`, a uid for each agent from 20000 up (`get`
+  creates one on first use, `find` only looks one up), mapped
   in `<workspaces>/.mash/uids.json` (root only, on the volume), and a folder
   owned by that uid with mode 0700. The top folder is root's, mode 0711, so
   no agent can create, claim or list another's folder, read another's
@@ -66,8 +76,29 @@ policy in its token.
   it, and one policy's token opens no other sandbox. `derive_link_token` and
   `policy_for_link_token` make and read the `<base64url(policy_id)>.<hmac>`
   tokens in links.
-- `provider.py`: the `SandboxProvider` protocol (`ensure`, `stop`, `delete`,
-  `list`, `close`) and `DockerSandboxProvider`: container and volume
+- `provider.py`: the `SandboxProvider` protocol (`prepare`, `ensure`, `stop`,
+  `delete`, `list`, `close`) and what every provider shares: the image, the
+  policy labels, the namespace and `wait_healthy`. `ensure` returns a
+  `SandboxEndpoint`: the daemon's `base_url`, the policy's token, and
+  `headers` the manager sends on every call, for a provider whose URL needs an
+  auth header of its own. The rules every provider keeps are in `AGENTS.md`.
+  An app passes its own provider with
+  `host.configure_sandboxes(SandboxManager(provider))`.
+- `cloud.py`: `CloudSandboxProvider`, the base class for a provider an app
+  writes for a cloud vendor; Mash names no vendor. The subclass writes the
+  vendor calls with its SDK: `find_sandbox(labels)`, `create_sandbox(spec)`,
+  `start_sandbox`, `stop_sandbox` (the disk is kept), `remove_sandbox` (the
+  disk goes), `list_sandboxes(labels)` and `sandbox_url(sandbox, port)`, which
+  returns the URL and any headers it needs. The base class builds the
+  `SandboxSpec` (the image, `mash sandbox serve` on port 9000, an environment
+  of `MASH_SANDBOX_TOKEN` alone, the disk at `/home/agent/workspaces`, the
+  policy labels), finds a policy's sandbox before creating one, starts a
+  stopped one, refuses a URL that is not HTTPS unless it is on a loopback
+  address, waits on `/health` with the headers, and builds `SandboxEndpoint`
+  and `SandboxInfo`. A sandbox on another image than the host's, as after a
+  mashpy upgrade, keeps its image and files, unless the subclass writes
+  `replace_sandbox` for a vendor that can swap the image and keep the disk.
+- `docker.py`: `DockerSandboxProvider`, the provider Mash ships: container and volume
   `<ns>-sandbox-<key>` (`<key>` is 16 hex characters of the sha256 of
   `policy:<policy_id>`, since Docker names allow no `@` or `:`), labels
   `mash.sandbox.policy` and
@@ -98,7 +129,8 @@ policy in its token.
   waits for one. After a host restart, running sandboxes count as active from
   then.
 - `containers.py`: `ContainerManager`, that lifecycle on its own, shared with
-  the browsers' `BrowserManager` (`mash.browser`). `hold(policy_id)` keeps a
+  the browsers' `BrowserManager` (`mash.browser`). `start()` calls the
+  provider's `prepare()`. `hold(policy_id)` keeps a
   container counted as in use for the length of a block.
 - `docker_engine.py`: the minimal async Docker Engine API client over the Unix
   socket (`DOCKER_HOST`, `/var/run/docker.sock`, or Docker Desktop's

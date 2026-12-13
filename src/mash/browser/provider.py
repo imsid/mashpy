@@ -23,13 +23,12 @@ from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from typing import Mapping
 
+from mash.sandbox.docker import _free_local_port, running_in_container
 from mash.sandbox.docker_engine import DockerEngine
 from mash.sandbox.provider import (
     NAMESPACE_LABEL,
     SandboxInfo,
-    _free_local_port,
     resolve_namespace,
-    running_in_container,
     sandbox_key,
     wait_healthy,
 )

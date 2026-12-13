@@ -43,6 +43,9 @@ class LocalSandboxProvider:
         """The directory holding the policy's agent folders."""
         return self.root / sandbox_key(policy_id)
 
+    async def prepare(self) -> None:
+        pass
+
     async def ensure(self, policy_id: str) -> SandboxEndpoint:
         self.ensure_calls.append(policy_id)
         running = self._running.get(policy_id)
@@ -51,7 +54,7 @@ class LocalSandboxProvider:
         token = derive_sandbox_token(self._host_secret, policy_id)
         daemon = SandboxDaemon(token=token, workspaces_root=str(self.workspaces(policy_id)))
         server = _Server(
-            uvicorn.Config(daemon.app, host="127.0.0.1", port=0, log_level="warning", ws="none")
+            uvicorn.Config(daemon.app, host="127.0.0.1", port=0, log_level="warning")
         )
         task = asyncio.create_task(server.serve())
         while not server.started:

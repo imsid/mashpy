@@ -124,6 +124,17 @@ class AgentUsers:
             self._hand_over(folder, uid)
         return AgentUser(uid=uid, folder=folder)
 
+    def find(self, agent_id: str) -> Optional[AgentUser]:
+        """The agent's uid and folder if it has used this sandbox, creating nothing.
+
+        ``agent_id`` must already be a safe folder name.
+        """
+        folder = self._folder(agent_id)
+        if not self.isolate:
+            return AgentUser(uid=None, folder=folder) if os.path.isdir(folder) else None
+        uid = self._uids.get(agent_id)
+        return None if uid is None else AgentUser(uid=uid, folder=folder)
+
     def _folder(self, agent_id: str) -> str:
         return os.path.join(self.workspaces_root, agent_id)
 

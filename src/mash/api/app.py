@@ -29,6 +29,7 @@ from mash.api.routes.browser import (
     build_browser_router,
 )
 from mash.api.routes.sandbox import build_link_router, build_sandbox_router
+from mash.api.routes.sandboxes import build_sandbox_shell_router, build_sandboxes_router
 from mash.api.routes.common import (
     APIError,
     AppRuntimeState,
@@ -65,7 +66,7 @@ from mash.sandbox.manager import (
     MASH_SANDBOX_MAX_RUNNING_ENV,
     SandboxManager,
 )
-from mash.sandbox.provider import DockerSandboxProvider
+from mash.sandbox.docker import DockerSandboxProvider
 from mash.storage.retention import Retention, retention_days
 from mash.workflows import (
     DuplicateWorkflowRunError,
@@ -461,6 +462,7 @@ def create_app(host: Host, *, config: MashHostConfig | None = None) -> FastAPI:
     api.include_router(build_agent_router())
     api.include_router(build_host_router())
     api.include_router(build_policies_router())
+    api.include_router(build_sandboxes_router())
     api.include_router(build_sessions_router())
     api.include_router(build_workflow_router())
     api.include_router(build_telemetry_router())
@@ -474,6 +476,8 @@ def create_app(host: Host, *, config: MashHostConfig | None = None) -> FastAPI:
     app.include_router(api)
     app.include_router(build_h2a_router())
     app.include_router(build_sandbox_router())
+    if resolved_config.resolved_sandbox_shell():
+        app.include_router(build_sandbox_shell_router(resolved_config.api_prefix))
     app.include_router(build_link_router())
     app.include_router(build_browser_router())
     app.include_router(build_browser_link_router())

@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import unittest
+from unittest.mock import patch
+
+import httpx
 
 from mash.sandbox.manager import SandboxCapacityError, SandboxManager
 from mash.sandbox.provider import SandboxEndpoint, SandboxInfo
@@ -135,6 +139,9 @@ class _SlowStopProvider:
         self.stop_calls: list[str] = []
         self.overlaps: list[str] = []
 
+    async def prepare(self) -> None:
+        pass
+
     async def ensure(self, policy_id: str) -> SandboxEndpoint:
         if policy_id in self.stopping:
             self.overlaps.append(f"ensure {policy_id}")
@@ -190,6 +197,9 @@ class _CountingProvider:
         self.most_running = 0
         self.stopping = 0
         self.most_stopping = 0
+
+    async def prepare(self) -> None:
+        pass
 
     async def ensure(self, policy_id: str) -> SandboxEndpoint:
         self.running.add(policy_id)
@@ -269,6 +279,60 @@ class ParallelEvictionTests(unittest.IsolatedAsyncioTestCase):
         async with manager.hold("p-1"):
             with self.assertRaises(SandboxCapacityError):
                 await manager.endpoint("p-2")
+
+
+class _VendorHeaderProvider(LocalSandboxProvider):
+    """Local sandboxes whose endpoints carry a vendor header, as a cloud one's might."""
+
+    prepared = 0
+
+    async def prepare(self) -> None:
+        self.prepared += 1
+
+    async def ensure(self, policy_id: str) -> SandboxEndpoint:
+        endpoint = await super().ensure(policy_id)
+        return dataclasses.replace(endpoint, headers={"X-Vendor-Token": "v-1"})
+
+
+class EndpointHeaderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_every_call_to_the_daemon_carries_the_provider_headers(self) -> None:
+        provider = _VendorHeaderProvider()
+        manager = SandboxManager(provider, idle_seconds=900, max_running=2, clock=_Clock())
+        sent: list[httpx.Headers] = []
+        send = httpx.AsyncClient.send
+
+        async def spy(client, request, **kwargs):
+            sent.append(request.headers)
+            return await send(client, request, **kwargs)
+
+        try:
+            with patch.object(httpx.AsyncClient, "send", spy):
+                await manager.exec("p-1", agent_id="research", command="true", timeout=10)
+                await manager.write_file("p-1", agent_id="research", path="a.txt", data=b"a")
+                await manager.read_file("p-1", agent_id="research", path="a.txt")
+                streamed = await manager.stream_file("p-1", agent_id="research", path="a.txt")
+                self.assertEqual(b"".join([c async for c in streamed.chunks()]), b"a")
+            token = (await manager.endpoint("p-1")).token
+        finally:
+            await manager.close()
+
+        self.assertEqual(len(sent), 4)
+        for headers in sent:
+            self.assertEqual(headers["X-Vendor-Token"], "v-1")
+            self.assertEqual(headers["Authorization"], f"Bearer {token}")
+
+    async def test_start_prepares_the_provider(self) -> None:
+        provider = _VendorHeaderProvider()
+        manager = SandboxManager(provider, idle_seconds=900, max_running=2, clock=_Clock())
+        await manager.start()
+        await manager.close()
+        self.assertEqual(provider.prepared, 1)
+
+    def test_headers_cannot_replace_the_token(self) -> None:
+        with self.assertRaises(ValueError):
+            SandboxEndpoint(
+                policy_id="p-1", base_url="https://x", token="t", headers={"authorization": "v"}
+            )
 
 
 if __name__ == "__main__":

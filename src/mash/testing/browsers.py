@@ -253,6 +253,9 @@ class LocalBrowserProvider:
             self.browsers[policy_id] = FakeBrowser(home, self._pages)
         return self.browsers[policy_id]
 
+    async def prepare(self) -> None:
+        pass
+
     async def ensure(self, policy_id: str) -> BrowserEndpoint:
         running = self._running.get(policy_id)
         if running is not None:

@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any, AsyncIterator, Iterator, Optional, Sequence
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -286,6 +286,35 @@ class MashHostClient:
         )
         data = response.json()["data"]
         return data if isinstance(data, dict) else {}
+
+    # --- sandboxes ----------------------------------------------------------
+
+    def list_sandboxes(self) -> list[dict[str, Any]]:
+        """This deployment's sandboxes, running or stopped."""
+        response = self._request("GET", "/api/v1/sandboxes")
+        data = response.json()["data"]
+        return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+    def stop_sandbox(self, policy_id: str) -> dict[str, Any]:
+        """Stop the policy's sandbox, keeping its files."""
+        response = self._request(
+            "POST",
+            f"/api/v1/sandboxes/{quote(policy_id, safe='')}/stop",
+            timeout=BROWSER_TIMEOUT,
+        )
+        data = response.json()["data"]
+        return data if isinstance(data, dict) else {}
+
+    def sandbox_shell_url(self, policy_id: str, query: dict[str, str]) -> tuple[str, dict[str, str]]:
+        """The websocket URL of a shell in the policy's sandbox, and its headers."""
+        base = self.base_url
+        if base.startswith("https://"):
+            base = "wss://" + base[len("https://"):]
+        elif base.startswith("http://"):
+            base = "ws://" + base[len("http://"):]
+        url = f"{base}/api/v1/sandboxes/{quote(policy_id, safe='')}/shell?{urlencode(query)}"
+        headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
+        return url, headers
 
     # --- events -------------------------------------------------------------
 
