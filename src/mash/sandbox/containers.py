@@ -32,6 +32,8 @@ class ContainerEndpoint(Protocol):
 
 
 class ContainerProvider(Protocol):
+    async def prepare(self) -> None: ...
+
     async def ensure(self, policy_id: str) -> Any: ...
 
     async def stop(self, policy_id: str) -> None: ...
@@ -83,10 +85,12 @@ class ContainerManager:
         self._reaper: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
-        """Adopt the containers already running and start the idle reaper.
+        """Prepare the provider, adopt the containers already running and start
+        the idle reaper.
 
         After a host restart every running container counts as active as of now.
         """
+        await self.provider.prepare()
         now = self._clock()
         for info in await self.provider.list():
             if info.running:

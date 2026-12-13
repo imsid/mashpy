@@ -12,16 +12,14 @@ from unittest.mock import patch
 import httpx
 
 from mash.sandbox.docker_engine import DockerEngine
-from mash.sandbox.provider import (
+from mash.sandbox.docker import (
     DockerSandboxProvider,
-    SandboxUnavailableError,
     parse_mounts,
-    resolve_namespace,
-    sandbox_key,
     sandbox_name,
     start_sandbox,
     stop_sandbox,
 )
+from mash.sandbox.provider import SandboxUnavailableError, resolve_namespace, sandbox_key
 from mash.sandbox.tokens import derive_sandbox_token
 
 
@@ -263,7 +261,7 @@ class DockerSandboxProviderTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.daemon = _FakeDaemon()
         self.engine = DockerEngine(transport=httpx.MockTransport(self.daemon.handler))
-        healthy = patch("mash.sandbox.provider.wait_healthy")
+        healthy = patch("mash.sandbox.docker.wait_healthy")
         self.wait_healthy = healthy.start()
         self.addCleanup(healthy.stop)
 
@@ -359,7 +357,7 @@ class DockerSandboxProviderTests(unittest.IsolatedAsyncioTestCase):
         self.daemon.add_container(
             "host-ctr", running=True, config={"Image": "sha256:abc", "Labels": {}}
         )
-        gethostname = patch("mash.sandbox.provider.socket.gethostname", return_value="host-ctr")
+        gethostname = patch("mash.sandbox.docker.socket.gethostname", return_value="host-ctr")
         gethostname.start()
         self.addCleanup(gethostname.stop)
         return self._provider(in_container=True, **overrides)

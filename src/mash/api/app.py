@@ -65,7 +65,7 @@ from mash.sandbox.manager import (
     MASH_SANDBOX_MAX_RUNNING_ENV,
     SandboxManager,
 )
-from mash.sandbox.provider import DockerSandboxProvider
+from mash.sandbox.docker import DockerSandboxProvider
 from mash.storage.retention import Retention, retention_days
 from mash.workflows import (
     DuplicateWorkflowRunError,

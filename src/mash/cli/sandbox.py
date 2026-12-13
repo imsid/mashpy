@@ -25,14 +25,8 @@ from mash.sandbox.daemon import (
 )
 from mash.sandbox.agent_users import UID_MAP
 from mash.sandbox.docker_engine import DockerEngine, DockerEngineError
-from mash.sandbox.provider import (
-    NAMESPACE_LABEL,
-    POLICY_LABEL,
-    resolve_namespace,
-    sandbox_name,
-    start_sandbox,
-    stop_sandbox,
-)
+from mash.sandbox.docker import sandbox_name, start_sandbox, stop_sandbox
+from mash.sandbox.provider import NAMESPACE_LABEL, POLICY_LABEL, resolve_namespace
 
 from .render import RichRenderer
 

@@ -76,7 +76,7 @@ class SandboxManager(ContainerManager):
         async def forward(endpoint: SandboxEndpoint) -> dict[str, Any]:
             async with httpx.AsyncClient(timeout=timeout + _EXEC_OVERHEAD_SECONDS) as client:
                 response = await client.post(
-                    f"{endpoint.base_url}{path}", json=body, headers=bearer(endpoint)
+                    f"{endpoint.base_url}{path}", json=body, headers=_headers(endpoint)
                 )
             if response.status_code != 200:
                 raise SandboxUnavailableError(
@@ -93,7 +93,7 @@ class SandboxManager(ContainerManager):
 
         async def forward(endpoint: SandboxEndpoint) -> httpx.Response:
             async with httpx.AsyncClient(timeout=_FILE_TIMEOUT_SECONDS) as client:
-                return await client.get(f"{endpoint.base_url}{url}", headers=bearer(endpoint))
+                return await client.get(f"{endpoint.base_url}{url}", headers=_headers(endpoint))
 
         return await self._use(policy_id, forward)
 
@@ -108,7 +108,7 @@ class SandboxManager(ContainerManager):
                 return await client.put(
                     f"{endpoint.base_url}{url}",
                     content=data,
-                    headers=bearer(endpoint),
+                    headers=_headers(endpoint),
                 )
 
         return await self._use(policy_id, forward)
@@ -162,7 +162,7 @@ class SandboxManager(ContainerManager):
                         method,
                         f"{endpoint.base_url}{url}",
                         content=body,
-                        headers={**dict(headers or {}), **bearer(endpoint)},
+                        headers={**dict(headers or {}), **_headers(endpoint)},
                     ),
                     stream=True,
                 )
@@ -182,6 +182,11 @@ class SandboxManager(ContainerManager):
             await stack.aclose()
             raise
         return Streamed(response, stack.aclose)
+
+
+def _headers(endpoint: SandboxEndpoint) -> dict[str, str]:
+    """The provider's headers for this sandbox, then the policy's token."""
+    return {**endpoint.headers, **bearer(endpoint)}
 
 
 class Streamed:

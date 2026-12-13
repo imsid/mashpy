@@ -66,8 +66,15 @@ policy in its token.
   it, and one policy's token opens no other sandbox. `derive_link_token` and
   `policy_for_link_token` make and read the `<base64url(policy_id)>.<hmac>`
   tokens in links.
-- `provider.py`: the `SandboxProvider` protocol (`ensure`, `stop`, `delete`,
-  `list`, `close`) and `DockerSandboxProvider`: container and volume
+- `provider.py`: the `SandboxProvider` protocol (`prepare`, `ensure`, `stop`,
+  `delete`, `list`, `close`) and what every provider shares: the image, the
+  policy labels, the namespace and `wait_healthy`. `ensure` returns a
+  `SandboxEndpoint`: the daemon's `base_url`, the policy's token, and
+  `headers` the manager sends on every call, for a provider whose URL needs an
+  auth header of its own. The rules every provider keeps are in `AGENTS.md`.
+  An app passes its own provider with
+  `host.configure_sandboxes(SandboxManager(provider))`.
+- `docker.py`: `DockerSandboxProvider`, the provider Mash ships: container and volume
   `<ns>-sandbox-<key>` (`<key>` is 16 hex characters of the sha256 of
   `policy:<policy_id>`, since Docker names allow no `@` or `:`), labels
   `mash.sandbox.policy` and
@@ -98,7 +105,8 @@ policy in its token.
   waits for one. After a host restart, running sandboxes count as active from
   then.
 - `containers.py`: `ContainerManager`, that lifecycle on its own, shared with
-  the browsers' `BrowserManager` (`mash.browser`). `hold(policy_id)` keeps a
+  the browsers' `BrowserManager` (`mash.browser`). `start()` calls the
+  provider's `prepare()`. `hold(policy_id)` keeps a
   container counted as in use for the length of a block.
 - `docker_engine.py`: the minimal async Docker Engine API client over the Unix
   socket (`DOCKER_HOST`, `/var/run/docker.sock`, or Docker Desktop's

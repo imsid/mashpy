@@ -43,6 +43,9 @@ class LocalSandboxProvider:
         """The directory holding the policy's agent folders."""
         return self.root / sandbox_key(policy_id)
 
+    async def prepare(self) -> None:
+        pass
+
     async def ensure(self, policy_id: str) -> SandboxEndpoint:
         self.ensure_calls.append(policy_id)
         running = self._running.get(policy_id)
