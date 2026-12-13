@@ -45,6 +45,33 @@
   sandboxes, and the file tools when the spec also declares roots, unless the
   spec's `enable_sandbox()` returns False. A spec that registers a tool with
   one of the three names then fails to start.
+- `worklist.py`: worklists, a key/value log a model keeps for one long-running
+  or goal-oriented job. Each is a folder `worklists/<name>/` in the agent's
+  sandbox folder with `manifest.json` (name, goal, agent, app, policy,
+  session, request, `created_ts`, `updated_ts`) and `log.jsonl`, one
+  `{"key", "value", "updated_ts"}` line per write; a key's current value is
+  its last line, and a null value removes it. Mash gives keys and values no
+  meaning.
+  - `worklist_create(name, goal)`, `worklist_put(name, entries)`,
+    `worklist_get(name, keys?, prefix?)`, `worklist_list()`,
+    `worklist_remove(name)`. Each runs one fixed Python script through
+    `/sandbox/exec`, as the agent's user in its folder. A put holds a `flock`
+    on the worklist's `.lock`, so puts from two requests never interleave, and
+    rewrites the log with only its live keys once it has at least 100 lines
+    and more than four times as many lines as live keys. Every call first
+    deletes the agent's worklists untouched for the spec's
+    `worklist_retention_days()` (30 by default).
+  - A tool argument `{"$worklist": {"name", "prefix", "limit"?, "offset"?}}`
+    becomes the list of current values whose keys start with `prefix`, sorted
+    by key, then cut by `offset` and `limit` (`fill_worklist_refs`). The
+    engine fills references in before it records the step on `chat.end`, so
+    the approval, `execute_tool.start` and a recovered request see the values;
+    the model's own message keeps the reference. A reference that cannot be
+    filled is an error result for that call.
+  The runtime registers the five tools per request, with the request's app
+  and policy, when the request has a sandbox, and adds `WORKLIST_PROMPT` to
+  that request's system prompt after the agent's own. A spec that registers a
+  tool with one of these names fails to start on a host with sandboxes.
 - `browser.py`: the browser tools, for an agent whose spec lists sites
   (`browser_sites()`) on a host with browsers. They run nothing locally: each
   call goes to the host's `/browser` relay with the agent's token and the
