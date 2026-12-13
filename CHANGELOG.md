@@ -9,6 +9,19 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.48.0](https://github.com/imsid/mashpy/compare/mashpy-v0.47.0...mashpy-v0.48.0) (2026-12-13)
+
+
+### Features
+
+* **tools:** worklists, a key/value log agents keep per job ([#329](https://github.com/imsid/mashpy/issues/329)) ([7f8adf8](https://github.com/imsid/mashpy/commit/7f8adf880cc5dea01aaaf26735b6e4405f53e90d))
+
+
+### Bug Fixes
+
+* **cli:** print the REPL in the terminal's own color ([#332](https://github.com/imsid/mashpy/issues/332)) ([0bef349](https://github.com/imsid/mashpy/commit/0bef3490fae1191c192b5d19421be75c90f84fbe))
+* **runtime:** retry an empty final reply once, then fail the request ([#330](https://github.com/imsid/mashpy/issues/330)) ([3fc682c](https://github.com/imsid/mashpy/commit/3fc682cc8290b38a06409dd00a5b02fcd956e9b4))
+
 ## [0.47.0](https://github.com/imsid/mashpy/compare/mashpy-v0.46.0...mashpy-v0.47.0) (2026-12-13)
 
 
