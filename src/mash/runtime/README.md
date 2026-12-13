@@ -692,10 +692,13 @@ There are three layers of failure handling, each covering a different scenario:
 | Transient error (rate limit, timeout, network) | `retry_transient()` — in-process, immediate, with backoff | None — automatic |
 | Retries exhausted or terminal error | `REQUEST_FAILED` emitted; the event closes `failed`. The companion's request, or the one it routed, saves its message as a failed board entry, which the next request reads with the error | Post the message again as a new event |
 | Cancelled | `REQUEST_CANCELLED` emitted; the event closes `cancelled` | Post the message again as a new event |
+| Final step with no answer (no text and no tool call, at any stop reason) | Retried once from the step's context; a second empty reply raises `EmptyResponseError`, `REQUEST_FAILED` with `error_code=empty_response` and the stop reason and provider `finish_status` in the message | Read `finish_status` on the step's `chat.end` or in the error; raise `max_tokens` if it was the token limit |
 | Step budget exhausted (`max_steps`) | `REQUEST_FAILED` with `error_code=max_steps_exhausted`, `stop_reason=max_steps` | Raise `max_steps` or narrow the task |
 | Process crash (OOM, kill, hardware) | The restarted process continues it from its events | None; after 10 recoveries it fails with `error_type=recovery_limit` |
 
 **Step-level retry** covers transient errors during normal operation. If retries exhaust or the error is non-retryable, the workflow emits `REQUEST_FAILED` with `error_code` and `retryable` fields from `classify_error()` so the developer knows what happened.
+
+**An empty final reply fails the request.** A model step with no tool call and no text, whether it ended normally or at the token limit, would otherwise complete the request with no answer. `plan_request_step` asks the model again once, from the context in the loop state, and records only the attempt that answered. A partial answer cut off at the token limit still completes, marked `truncated`.
 
 **Budget exhaustion is a failure, not a completion.** An agent that spends its whole `max_steps` budget without finishing raises `MaxStepsExhaustedError`, so the request fails before turn persistence, structured-output finalization, or `REQUEST_COMPLETED`. This keeps an unfinished turn from being finalized into a schema-valid but empty business result that a workflow would thread into its next step.
 

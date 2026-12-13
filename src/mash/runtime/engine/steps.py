@@ -27,6 +27,7 @@ from ...tools.tool_results import SAVED_TO, result_file_path
 from .. import context as context_helpers
 from .. import factory as factory_helpers
 from ..events import RequestStatus, RuntimeEvent, RuntimeEventType
+from ..errors import EmptyResponseError
 from ..events.types import EndStatus
 from ..host.directory import append_context_block
 from ..requests import (
@@ -253,6 +254,7 @@ async def _plan_step_payload(
         "assistant_text": action.metadata.get("assistant_text"),
         "assistant_blocks": list(action.metadata.get("assistant_blocks") or []),
         "stop_reason": action.metadata.get("stop_reason"),
+        "finish_status": action.metadata.get("finish_status"),
         "phase": action.metadata.get("phase"),
         "tool_calls": [
             {
@@ -542,19 +544,38 @@ async def plan_request_step(
             payload={"attributes": _chat_attributes(runtime)},
         ),
     )
-    context = context_helpers.deserialize_context(
-        runtime, workflow_state.get("context") or {}
-    )
-    # Bound for the model call, so its chat.delta rows key by this step.
-    with bound_loop_index(loop_index):
-        plan_payload = await _plan_step_payload(
-            runtime,
-            context=context,
-            session_id=session_id,
-            trace_id=trace_id,
-            app_id=workflow_state.get("app_id"),
-            policy=workflow_state.get("policy"),
-            parent_kind=workflow_state.get("parent_kind"),
+    # A final step with no text is retried once, from the state's context,
+    # since the failed attempt added its empty message to the one it read.
+    for attempt in (1, 2):
+        context = context_helpers.deserialize_context(
+            runtime, workflow_state.get("context") or {}
+        )
+        # Bound for the model call, so its chat.delta rows key by this step.
+        with bound_loop_index(loop_index):
+            plan_payload = await _plan_step_payload(
+                runtime,
+                context=context,
+                session_id=session_id,
+                trace_id=trace_id,
+                app_id=workflow_state.get("app_id"),
+                policy=workflow_state.get("policy"),
+                parent_kind=workflow_state.get("parent_kind"),
+            )
+        if not _is_empty_final(plan_payload):
+            break
+        detail = (
+            f"stop_reason={plan_payload.get('stop_reason')}, "
+            f"finish_status={plan_payload.get('finish_status')}"
+        )
+        if attempt == 2:
+            raise EmptyResponseError(
+                f"The model returned no answer twice ({detail})."
+            )
+        log.warning(
+            "request %s step %d: the model returned no answer (%s); retrying once",
+            request_id,
+            loop_index,
+            detail,
         )
     action_payload = {
         key: value
@@ -581,6 +602,13 @@ async def plan_request_step(
         with_approval(runtime, action_payload),
         step_started_at=step_started_at,
     )
+
+
+def _is_empty_final(plan_payload: dict[str, Any]) -> bool:
+    """A final step with no text: no tool call and no answer, whatever the stop reason."""
+    return not plan_payload.get("tool_calls") and not str(
+        plan_payload.get("assistant_text") or ""
+    ).strip()
 
 
 def with_approval(runtime: "AgentRuntime", action_payload: dict[str, Any]) -> dict[str, Any]:

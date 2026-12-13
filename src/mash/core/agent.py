@@ -641,6 +641,9 @@ class Agent:
             action_metadata["assistant_blocks"] = blocks
         if stop_reason:
             action_metadata["stop_reason"] = stop_reason
+        finish_status = response.provider_metadata.get("finish_status")
+        if finish_status:
+            action_metadata["finish_status"] = str(finish_status)
 
         # Store the assistant's response in context
         phase = response.provider_metadata.get("phase")
