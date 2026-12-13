@@ -123,6 +123,14 @@ class AgentSpec(ABC):
         """
         return {}
 
+    def worklist_retention_days(self) -> int:
+        """Days a worklist the model never removed lasts after its last write.
+
+        30 by default. Every worklist call first deletes this agent's
+        worklists, in the request's sandbox, untouched for longer.
+        """
+        return 30
+
     def browser_sites(self) -> List[str]:
         """The sites this agent may open in the browser of the request's policy.
 

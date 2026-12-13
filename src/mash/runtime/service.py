@@ -319,6 +319,7 @@ class AgentRuntime:
         session_id: str,
         trace_id: str,
         app_id: str | None = None,
+        policy_id: str | None = None,
         policy: dict[str, Any] | None = None,
         parent_kind: str | None = None,
     ) -> Any:
@@ -326,6 +327,7 @@ class AgentRuntime:
             self,
             session_id=session_id,
             app_id=app_id,
+            policy_id=policy_id,
             policy=policy,
             parent_kind=parent_kind,
         )

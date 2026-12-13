@@ -44,8 +44,8 @@ class Policy(BaseModel):
 ```
 
 - `sandbox` (default `true`): `false` removes `run_code`, `edit_file`,
-  `sandbox_put`, `sandbox_get`, `browser_save` and `browser_upload` from every
-  agent for requests under the policy.
+  `sandbox_put`, `sandbox_get`, the worklist tools, `browser_save` and
+  `browser_upload` from every agent for requests under the policy.
 - `browser_sites` (default `null`): `null` keeps each agent's own
   `browser_sites()`. A list is intersected with each agent's sites, so it
   narrows and never widens. `[]` removes the browser tools.
@@ -132,6 +132,59 @@ A sandbox stops after `MASH_SANDBOX_IDLE_SECONDS` (default 900) without use,
 and at most `MASH_SANDBOX_MAX_RUNNING` (default 20) run at once. A host with
 no Docker daemon and no provider of its own still runs, and its agents get no
 sandbox tools.
+
+## Worklists
+
+A request with a sandbox also gets five worklist tools. A worklist is a
+key/value log an agent keeps for one long-running or goal-oriented job: the
+goal, the steps, what is done and what was decided. It lives in the agent's
+sandbox folder:
+
+```
+/home/agent/workspaces/analyst/worklists/
+  oct-churn-review/
+    manifest.json   name, goal, agent, app, policy, session, request, created_ts, updated_ts
+    log.jsonl       one {"key", "value", "updated_ts"} line per write
+```
+
+`worklist_create(name, goal)` writes the manifest from the request; the model
+gives only the name and the goal. `worklist_put(name, entries)` appends
+entries, and a null value removes a key. `worklist_get(name, keys?, prefix?)`
+returns current values, `worklist_list()` returns each worklist's name, goal,
+times and number of keys, and `worklist_remove(name)` deletes the folder. A
+key's current value is its last line. Mash gives keys and values no meaning,
+so the model decides whether it works through items one at a time, in
+batches, or as a list of steps.
+
+The tools run one fixed script through the same `/sandbox` relay as
+`run_code`, as the agent's uid. A put holds a lock on the worklist, so two
+requests on the same policy never interleave their writes, and it is on disk
+when it returns. The log is rewritten with only its live keys once it has at
+least 100 lines and more than four times as many lines as keys. A worklist
+belongs to the policy's sandbox, so it outlives the session: a later turn, or
+a new thread on the same policy, finds it with `worklist_list` and carries on.
+Requests with a sandbox get one line in their system prompt telling the model
+to check for a worklist already started and to record the goal, steps and
+decisions as it goes. `run_code` can read the files like any others.
+
+Say Alice asks the analyst to tag last month's 40 churned accounts with a
+reason, ten at a time. The analyst records each batch's tags as
+`tag:<account_id>` entries as she answers. When all 40 are tagged, it passes
+them to a `save_tags` tool without typing them again:
+
+```json
+{"tags": {"$worklist": {"name": "oct-churn-review", "prefix": "tag:", "limit": 100}}}
+```
+
+The loop replaces the reference with the current values under that prefix,
+sorted by key and cut by `offset` and `limit`, before it records the step on
+`chat.end`. An approval shows the values, and a recovered request runs with
+them. The model's own message keeps the reference. A reference that names no
+worklist or matches no key comes back to the model as an error for that call.
+
+The model removes a worklist when its job is done. A worklist untouched for
+the spec's `worklist_retention_days()` (default 30) is deleted the next time
+the agent uses a worklist tool in that sandbox.
 
 ## Where sandboxes run
 

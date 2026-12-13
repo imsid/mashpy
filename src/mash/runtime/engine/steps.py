@@ -23,6 +23,12 @@ from ...logging.trace_context import (
 )
 from ...otel import semconv
 from ...tools.sandbox import write_sandbox_file
+from ...tools.worklist import (
+    WORKLIST_PROMPT,
+    WorklistError,
+    fill_worklist_refs,
+    has_worklist_refs,
+)
 from ...tools.tool_results import SAVED_TO, result_file_path
 from .. import context as context_helpers
 from .. import factory as factory_helpers
@@ -34,6 +40,7 @@ from ..requests import (
     append_runtime_event,
     is_conversation_request,
     policy_from_request_metadata,
+    policy_id_from_request_metadata,
 )
 
 if TYPE_CHECKING:
@@ -235,6 +242,7 @@ async def _plan_step_payload(
     session_id: str,
     trace_id: str,
     app_id: str | None = None,
+    policy_id: str | None = None,
     policy: dict[str, Any] | None = None,
     parent_kind: str | None = None,
 ) -> dict[str, Any]:
@@ -242,6 +250,7 @@ async def _plan_step_payload(
         session_id=session_id,
         trace_id=trace_id,
         app_id=app_id,
+        policy_id=policy_id,
         policy=policy,
         parent_kind=parent_kind,
     )
@@ -282,6 +291,7 @@ async def _run_tool_call_payload(
     session_id: str,
     trace_id: str,
     app_id: str | None = None,
+    policy_id: str | None = None,
     policy: dict[str, Any] | None = None,
     parent_kind: str | None = None,
 ) -> tuple[ContextToolResult, int]:
@@ -289,6 +299,7 @@ async def _run_tool_call_payload(
         session_id=session_id,
         trace_id=trace_id,
         app_id=app_id,
+        policy_id=policy_id,
         policy=policy,
         parent_kind=parent_kind,
     )
@@ -454,6 +465,7 @@ def initial_state(
     return {
         "context": dict(context or {}),
         "app_id": app_id_from_request_metadata(metadata),
+        "policy_id": policy_id_from_request_metadata(metadata),
         "policy": policy_from_request_metadata(metadata),
         "parent_kind": parent.get("kind") if isinstance(parent, dict) else None,
         "loop_index": 0,
@@ -483,8 +495,12 @@ async def load_request_context(
     """
     metadata = dict(request_metadata or {})
     app_id = app_id_from_request_metadata(metadata)
+    system_prompt = runtime.system_prompt
+    if factory_helpers.request_sandbox(runtime, policy_from_request_metadata(metadata)):
+        # The request gets the worklist tools (``build_turn_agent``).
+        system_prompt = append_context_block(system_prompt, WORKLIST_PROMPT)
     # The caller's per-request context goes after the agent's own prompt.
-    system_prompt = append_context_block(runtime.system_prompt, metadata.get("context"))
+    system_prompt = append_context_block(system_prompt, metadata.get("context"))
     cortex = runtime.get_cortex()
     if cortex is not None and app_id:
         system_prompt = append_context_block(
@@ -553,6 +569,7 @@ async def plan_request_step(
             session_id=session_id,
             trace_id=trace_id,
             app_id=workflow_state.get("app_id"),
+            policy_id=workflow_state.get("policy_id"),
             policy=workflow_state.get("policy"),
             parent_kind=workflow_state.get("parent_kind"),
         )
@@ -561,6 +578,12 @@ async def plan_request_step(
         for key, value in dict(plan_payload or {}).items()
         if key != "context"
     }
+    # Filled in before chat.end, so the approval, execute_tool.start and a
+    # recovered request all see the values. The assistant blocks keep the
+    # reference: the model's context never holds the values twice.
+    action_payload = await _fill_action_worklist_refs(
+        runtime, action_payload, policy=workflow_state.get("policy")
+    )
     await append_runtime_event(
         runtime,
         RuntimeEvent(
@@ -581,6 +604,41 @@ async def plan_request_step(
         with_approval(runtime, action_payload),
         step_started_at=step_started_at,
     )
+
+
+async def _fill_action_worklist_refs(
+    runtime: "AgentRuntime",
+    action_payload: dict[str, Any],
+    *,
+    policy: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """The action with each tool call's ``$worklist`` references filled in.
+
+    A reference that cannot be filled stays as it is; running the call tries
+    again and returns the error to the model (``_execute_and_record_tool_call``).
+    """
+    calls = list(action_payload.get("tool_calls") or [])
+    if not any(has_worklist_refs((call or {}).get("arguments")) for call in calls):
+        return action_payload
+    sandbox = factory_helpers.request_sandbox(runtime, policy)
+    if sandbox is None:
+        return action_payload
+    host_api_url, token = sandbox
+    filled = []
+    for call in calls:
+        arguments = (call or {}).get("arguments")
+        if has_worklist_refs(arguments):
+            try:
+                call = {
+                    **call,
+                    "arguments": await fill_worklist_refs(
+                        host_api_url=host_api_url, token=token, arguments=arguments
+                    ),
+                }
+            except WorklistError as exc:
+                log.info("could not fill the worklist reference of %s: %s", call.get("id"), exc)
+        filled.append(call)
+    return {**action_payload, "tool_calls": filled}
 
 
 def with_approval(runtime: "AgentRuntime", action_payload: dict[str, Any]) -> dict[str, Any]:
@@ -745,6 +803,7 @@ async def _execute_and_record_tool_call(
     loop_index: int,
     tool_call: ToolCall,
     app_id: str | None = None,
+    policy_id: str | None = None,
     policy: dict[str, Any] | None = None,
     parent_kind: str | None = None,
 ) -> dict[str, Any]:
@@ -761,16 +820,24 @@ async def _execute_and_record_tool_call(
         "loop_index": loop_index,
         "tool_call": tool_call,
     }
+    unfilled = await _fill_call_worklist_refs(runtime, tool_call, policy=policy)
+    if isinstance(unfilled, ToolCall):
+        tool_call = ids["tool_call"] = unfilled
+        unfilled = None
     await record_tool_start(runtime, **ids)
-    result, duration_ms = await _run_tool_call_payload(
-        runtime,
-        tool_call=tool_call,
-        session_id=session_id,
-        trace_id=trace_id,
-        app_id=app_id,
-        policy=policy,
-        parent_kind=parent_kind,
-    )
+    if unfilled is not None:
+        result, duration_ms = unfilled, 0
+    else:
+        result, duration_ms = await _run_tool_call_payload(
+            runtime,
+            tool_call=tool_call,
+            session_id=session_id,
+            trace_id=trace_id,
+            app_id=app_id,
+            policy_id=policy_id,
+            policy=policy,
+            parent_kind=parent_kind,
+        )
     result_payload = _step_tool_result_payload(
         tool_call,
         result,
@@ -786,6 +853,30 @@ async def _execute_and_record_tool_call(
     )
     await record_tool_end(runtime, **ids, result_payload=result_payload)
     return result_payload
+
+
+async def _fill_call_worklist_refs(
+    runtime: "AgentRuntime", tool_call: ToolCall, *, policy: dict[str, Any] | None
+) -> ToolCall | ContextToolResult | None:
+    """A call still holding ``$worklist`` references, filled in; or the error
+    the model gets when they cannot be; None when the call holds none."""
+    if not has_worklist_refs(tool_call.arguments):
+        return None
+    sandbox = factory_helpers.request_sandbox(runtime, policy)
+    if sandbox is None:
+        return ContextToolResult(
+            tool_call_id=tool_call.id,
+            content="$worklist references need a sandbox, and this request has none",
+            is_error=True,
+        )
+    host_api_url, token = sandbox
+    try:
+        arguments = await fill_worklist_refs(
+            host_api_url=host_api_url, token=token, arguments=tool_call.arguments
+        )
+    except WorklistError as exc:
+        return ContextToolResult(tool_call_id=tool_call.id, content=str(exc), is_error=True)
+    return ToolCall(id=tool_call.id, name=tool_call.name, arguments=arguments)
 
 
 async def _save_long_result(
@@ -853,6 +944,7 @@ async def run_step_tool_call(
         loop_index=loop_index,
         tool_call=tool_call,
         app_id=workflow_state.get("app_id"),
+        policy_id=workflow_state.get("policy_id"),
         policy=workflow_state.get("policy"),
         parent_kind=workflow_state.get("parent_kind"),
     )
@@ -919,6 +1011,7 @@ async def run_step_tool_batch(
     """
     loop_index = int(workflow_state.get("loop_index") or 0)
     app_id = workflow_state.get("app_id")
+    policy_id = workflow_state.get("policy_id")
     policy = workflow_state.get("policy")
     parent_kind = workflow_state.get("parent_kind")
     tool_calls = [_tool_call_from_payload(p) for p in tool_call_payloads]
@@ -933,6 +1026,7 @@ async def run_step_tool_batch(
             loop_index=loop_index,
             tool_call=tool_calls[index],
             app_id=app_id,
+            policy_id=policy_id,
             policy=policy,
             parent_kind=parent_kind,
         )
