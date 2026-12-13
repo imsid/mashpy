@@ -110,7 +110,8 @@ async def _run(
     progress = None
     if not json_output and stderr.isatty():
         progress = OutputPrinter(
-            RichRenderer(Console(file=stderr, theme=rich_theme(theme))), tool_lines=tool_lines
+            RichRenderer(Console(file=stderr, theme=rich_theme(theme), highlight=False)),
+            tool_lines=tool_lines,
         )
     asked: Interaction | None = None
     try:

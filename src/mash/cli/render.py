@@ -46,15 +46,16 @@ from .views import (
 )
 
 # One palette for both libraries: rich styles, and prompt_toolkit classes for
-# the live rows and status bar.
+# the live rows and status bar. Everything prints in the terminal's own
+# color: no hues and no dimming, only weight where a line needs it.
 DEFAULT_THEME: dict[str, str] = {
-    "info": "bold cyan",
-    "warn": "bold yellow",
-    "error": "bold red",
-    "muted": "dim",
-    "accent": "cyan",
-    "ok": "green",
-    "agent": "magenta",
+    "info": "bold",
+    "warn": "bold",
+    "error": "bold",
+    "muted": "none",
+    "accent": "none",
+    "ok": "none",
+    "agent": "none",
 }
 
 # A tool's display line: (arguments) -> one line of text.
@@ -200,8 +201,8 @@ def prompt_style_rules(theme: Mapping[str, str] | None = None) -> dict[str, str]
     palette = {**DEFAULT_THEME, **dict(theme or {})}
 
     def ptk(style: str) -> str:
-        # rich says "dim"; prompt_toolkit has no dim, so use a gray.
-        return " ".join("#888888" if word == "dim" else word for word in style.split())
+        # rich's "none" and "dim" have no prompt_toolkit word: leave them out.
+        return " ".join(word for word in style.split() if word not in ("none", "dim"))
 
     return {
         "prompt": ptk(f"bold {palette['accent']}"),
@@ -215,9 +216,11 @@ def prompt_style_rules(theme: Mapping[str, str] | None = None) -> dict[str, str]
         "ask.number": ptk(palette["muted"]),
         "ask.hint": ptk(palette["muted"]),
         "input.rule": ptk(palette["muted"]),
-        "menu.word": ptk(palette["accent"]),
-        "menu.current": ptk(f"reverse bold {palette['accent']}"),
-        "menu.meta": ptk(palette["muted"]),
+        # The rows under the box. "noinherit" drops prompt_toolkit's own
+        # "menu" style, white on a gray background.
+        "menu.word": "noinherit " + ptk(palette["accent"]),
+        "menu.current": "noinherit reverse",
+        "menu.meta": "noinherit " + ptk(palette["muted"]),
         # The bar is plain text on the terminal's own background.
         "bottom-toolbar": "noreverse " + ptk(palette["muted"]),
         "bottom-toolbar.text": "noreverse " + ptk(palette["muted"]),
@@ -411,7 +414,9 @@ class RichRenderer:
         *,
         theme: Mapping[str, str] | None = None,
     ) -> None:
-        self._console = console or Console(file=TerminalFile(), theme=rich_theme(theme))
+        self._console = console or Console(
+            file=TerminalFile(), theme=rich_theme(theme), highlight=False
+        )
         # What was printed last, for the blank lines between blocks: None,
         # "blank", "line" (one-line output), "markdown", or "echo" (the
         # user's message, which everything after it is set apart from).
@@ -491,7 +496,7 @@ class RichRenderer:
         """Render Markdown-formatted text, with nothing drawn around it."""
         if not text.strip():
             return
-        self._emit("markdown", Trimmed(AnswerMarkdown(text)), style="dim" if dim else None)
+        self._emit("markdown", Trimmed(AnswerMarkdown(text)), style="italic" if dim else None)
 
     def gap_before_markdown(self) -> bool:
         """Whether the next Markdown block prints after a blank line."""
@@ -661,7 +666,7 @@ class OutputPrinter:
                 grid = Table.grid(padding=(0, 0))
                 grid.add_column(no_wrap=True)
                 grid.add_column()
-                grid.add_row("    ", RichText(step.thinking, style="dim italic"))
+                grid.add_row("    ", RichText(step.thinking, style="italic"))
                 self._renderer.print(grid)
         if step.preamble:
             self._renderer.markdown(step.preamble)
