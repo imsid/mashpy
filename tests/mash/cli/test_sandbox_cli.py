@@ -78,3 +78,19 @@ def test_a_shell_needs_an_agent_or_root(capsys) -> None:
 
     assert _run_shell(Namespace(agent=None, root=False, policy_id="p-1"), never) == 1
     assert "name an agent" in capsys.readouterr().out
+
+
+def test_a_refused_shell_says_whether_the_key_or_the_setting_is_why() -> None:
+    from mash.cli.sandbox import ShellRefused, _refusal
+
+    def host(status: int) -> MashHostClient:
+        transport = httpx.MockTransport(
+            lambda _: httpx.Response(status, json={"data": []} if status == 200 else {"error": {"code": "UNAUTHORIZED", "message": "no"}})
+        )
+        return MashHostClient("http://h", api_key="k", transport=transport)
+
+    refused = ShellRefused("the host refused the shell (403)", 403)
+    assert _refusal(refused, host(401)) == "the host refused the API key"
+    assert "MASH_SANDBOX_SHELL=1" in _refusal(refused, host(200))
+    other = ShellRefused("the host refused the shell (500)", 500)
+    assert _refusal(other, host(200)) == "the host refused the shell (500)"

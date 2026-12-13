@@ -28,7 +28,7 @@ from mash.sandbox.daemon import (
     resolve_sandbox_token,
 )
 
-from .client import MashHostClient
+from .client import MashHostClient, MashHostClientError
 from .render import RichRenderer
 
 #: Resolves the host's base URL and API key from the parsed arguments,
@@ -183,17 +183,37 @@ def _run_shell(args, connect: Connect) -> int:
         **({"agent": args.agent} if args.agent else {"root": "1"}),
     }
     url, headers = client.sandbox_shell_url(args.policy_id, query)
-    client.close()
     try:
         code, reason = asyncio.run(run_terminal(url, headers))
     except ShellRefused as exc:
-        renderer.error(str(exc))
+        renderer.error(_refusal(exc, client))
         return 1
+    finally:
+        client.close()
     return shell_exit(code, reason, renderer)
 
 
 class ShellRefused(RuntimeError):
-    """The host would not open the shell."""
+    """The host would not open the shell; ``status`` is its HTTP status, if any."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _refusal(exc: ShellRefused, client: MashHostClient) -> str:
+    """Why the host refused. A websocket to a route the host does not serve is
+    refused with 403 like a wrong key, so a 403 asks an HTTP route which it was."""
+    if exc.status != 403:
+        return str(exc)
+    try:
+        client.list_sandboxes()
+    except MashHostClientError as error:
+        if error.status_code == 401:
+            return "the host refused the API key"
+    except Exception:
+        pass
+    return "this host does not allow shells: start it with MASH_SANDBOX_SHELL=1"
 
 
 def shell_exit(code: int | None, reason: str, renderer: RichRenderer) -> int:
@@ -222,13 +242,7 @@ async def run_terminal(url: str, headers: dict[str, str]) -> tuple[int | None, s
         ws = await websockets.connect(url, additional_headers=headers, max_size=None)
     except websockets.exceptions.InvalidStatus as exc:
         status = exc.response.status_code
-        if status == 404:
-            raise ShellRefused(
-                "this host does not allow shells: start it with MASH_SANDBOX_SHELL=1"
-            ) from exc
-        if status == 403:
-            raise ShellRefused("the host refused the API key") from exc
-        raise ShellRefused(f"the host refused the shell ({status})") from exc
+        raise ShellRefused(f"the host refused the shell ({status})", status) from exc
     except OSError as exc:
         raise ShellRefused(f"cannot reach the host: {exc}") from exc
 
