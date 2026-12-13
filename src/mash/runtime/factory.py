@@ -22,6 +22,7 @@ from ..tools.browser import (
 )
 from ..tools.ask_user import AskUserTool
 from ..tools.sandbox import SANDBOX_TOOL_NAMES, build_sandbox_tools
+from ..tools.worklist import WORKLIST_TOOL_NAMES, build_worklist_tools
 from ..tools.runtime import RuntimeToolBuilder
 from ..tools.board import board_tools
 
@@ -45,7 +46,7 @@ def register_sandbox_tools(self: "AgentRuntime", agent: Agent) -> None:
     """Register the sandbox tools, when the host has sandboxes."""
     if self._sandbox_tools is None:
         return
-    for name in SANDBOX_TOOL_NAMES:
+    for name in (*SANDBOX_TOOL_NAMES, *WORKLIST_TOOL_NAMES):
         if name in agent.tools:
             raise ValueError(
                 f"agent '{self.agent_id}' registers its own '{name}' tool; the host "
@@ -72,6 +73,30 @@ def request_sandbox(
     if self._sandbox_tools is None or not (policy or {}).get("sandbox", True):
         return None
     return self._sandbox_tools
+
+
+def register_worklist_tools(
+    self: "AgentRuntime",
+    agent: Agent,
+    *,
+    app_id: str | None,
+    policy_id: str | None,
+    policy: dict[str, Any] | None,
+) -> None:
+    """Register the worklist tools for one request, when it has a sandbox."""
+    sandbox = request_sandbox(self, policy)
+    if sandbox is None:
+        return
+    host_api_url, token = sandbox
+    for tool in build_worklist_tools(
+        host_api_url=host_api_url,
+        token=token,
+        agent_id=self.agent_id,
+        app_id=app_id,
+        policy_id=policy_id,
+        retention_days=self.definition.worklist_retention_days(),
+    ):
+        agent.tools.register(tool)
 
 
 def register_browser_tools(self: "AgentRuntime", agent: Agent) -> None:
@@ -125,6 +150,7 @@ def build_turn_agent(
     *,
     session_id: str,
     app_id: str | None = None,
+    policy_id: str | None = None,
     policy: dict[str, Any] | None = None,
     parent_kind: str | None = None,
 ) -> Agent:
@@ -132,7 +158,8 @@ def build_turn_agent(
 
     It shares the base agent's LLM, skills and tool objects, and adds the
     tools bound to the request: the conversation tools for its session and
-    app, and ``search_cortex`` for its app. The request's policy narrows the
+    app, ``search_cortex`` for its app, and the worklist tools when the
+    request has a sandbox. The request's policy narrows the
     sandbox and browser tools. A request the companion routed gets
     ``read_board`` and ``search_board`` over its session. The workflow manager
     gets ``manage_workflow`` and ``compose_workflow``, which act through the
@@ -164,6 +191,7 @@ def build_turn_agent(
     cortex = self.get_cortex()
     if cortex is not None and app_id:
         agent.tools.register(cortex.search_tool(app_id))
+    register_worklist_tools(self, agent, app_id=app_id, policy_id=policy_id, policy=policy)
     apply_policy(self, agent, policy)
     if parent_kind == "workflow":
         drop_person_tools(agent)
