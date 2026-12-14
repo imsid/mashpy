@@ -97,6 +97,23 @@ class ChromiumCDP:
             raise RuntimeError(f"{method} failed: {reply['error'].get('message')}")
         return dict(reply.get("result") or {})
 
+    async def keep_visible(self, target_id: str) -> None:
+        """Keep the tab ``target_id`` rendering while another tab is in front.
+
+        Playwright MCP attaches with ``noDefaults``, so Playwright leaves focus
+        emulation off and a tab that is not in front is hidden: it runs no
+        animation frames, and every click in it times out waiting for the
+        element to be stable. Focus emulation on a session of this
+        connection keeps the tab visible while the session stays attached,
+        which is until the tab closes or Chromium restarts.
+        """
+        attached = await self.call("Target.attachToTarget", {"targetId": target_id, "flatten": True})
+        await self.call(
+            "Emulation.setFocusEmulationEnabled",
+            {"enabled": True},
+            session_id=str(attached["sessionId"]),
+        )
+
     async def page_targets(self) -> set[str]:
         """The target ids of Chromium's open tabs."""
         targets = (await self.call("Target.getTargets")).get("targetInfos") or []

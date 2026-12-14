@@ -572,11 +572,21 @@ class BrowserDaemon:
                 opened = (await self._page_targets()) - before
                 if len(opened) == 1:
                     entry.target_id = opened.pop()
+                    await self._keep_visible(entry.target_id)
                 self._requests[request_id] = entry
             return entry
 
     def _mcp_gone(self) -> asyncio.Event | None:
         return self._processes.gone(MCP_CHILD) if self._processes is not None else None
+
+    async def _keep_visible(self, target_id: str) -> None:
+        """Keep the request's tab visible while another request's is in front."""
+        if self.cdp is None:
+            return
+        try:
+            await self.cdp.keep_visible(target_id)
+        except Exception:
+            logger.warning("could not keep tab %s visible", target_id, exc_info=True)
 
     async def _page_targets(self) -> set[str]:
         if self.cdp is None:

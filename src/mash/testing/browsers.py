@@ -72,6 +72,8 @@ class FakeCDP:
         self.downloads: dict[str, Download] = {}
         self.cookies: dict[str, int] = {}
         self._tabs = tabs
+        # Tabs kept visible by focus emulation, by target id.
+        self.kept_visible: set[str] = set()
 
     async def start(self) -> None:
         self.downloads_dir.mkdir(parents=True, exist_ok=True)
@@ -82,12 +84,17 @@ class FakeCDP:
     async def browser_ws_url(self) -> str:
         raise RuntimeError("the fake browser has no CDP websocket")
 
-    async def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def call(
+        self, method: str, params: dict[str, Any] | None = None, *, session_id: str | None = None
+    ) -> dict[str, Any]:
         if method == "Target.closeTarget":
             target_id = (params or {}).get("targetId")
             self._tabs[:] = [t for t in self._tabs if t.id != target_id]
             return {"success": True}
         raise RuntimeError(f"the fake browser does not answer {method}")
+
+    async def keep_visible(self, target_id: str) -> None:
+        self.kept_visible.add(target_id)
 
     async def page_targets(self) -> set[str]:
         return {t.id for t in self._tabs}
