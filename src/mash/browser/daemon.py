@@ -51,7 +51,8 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .catalog import RELAYED_TOOLS
-from .cdp import ChromiumCDP
+from .cdp import ChromiumCDP, Download
+from .processes import MCP_CHILD
 from .sites import check_sites, origin_of, url_allowed
 
 MASH_BROWSER_TOKEN_ENV = "MASH_BROWSER_TOKEN"
@@ -59,8 +60,13 @@ BROWSER_PORT = 9000
 BROWSER_HOME = "/home/browser"
 # A request's tab and session close after this long without a call.
 SESSION_IDLE_SECONDS = 600.0
-# How long a call waits for a download it started to finish.
+# How long a call waits for its tab's downloads to finish.
 DOWNLOAD_WAIT_SECONDS = 15.0
+# How long a call waits for Playwright MCP to answer; under the host's 180s,
+# so a browser that never answers fails here, with a reason.
+CALL_DEADLINE_SECONDS = 120.0
+# How long opening a request's MCP session may take.
+CONNECT_SECONDS = 30.0
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 WEB_CONTENT_OPEN = "<web-content>"
 WEB_CONTENT_CLOSE = "</web-content>"
@@ -110,10 +116,13 @@ class PlaywrightMCPSession:
 
     async def aclose(self) -> None:
         await self._queue.put(None)
-        with contextlib.suppress(Exception):
-            await self._task
+        # A session whose Playwright MCP died can wait on it forever.
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await asyncio.wait_for(self._task, timeout=5.0)
 
     async def _run(self) -> None:
+        current: asyncio.Future[dict[str, Any]] | None = None
+        reason = "MCP session closed"
         try:
             from mcp import ClientSession
             from mcp.client.streamable_http import streamable_http_client
@@ -123,26 +132,43 @@ class PlaywrightMCPSession:
                     await session.initialize()
                     self._ready.set_result(None)
                     while (item := await self._queue.get()) is not None:
-                        name, arguments, future = item
+                        name, arguments, current = item
                         try:
                             result = await session.call_tool(name, arguments)
-                            future.set_result(result.model_dump(mode="json"))
+                            current.set_result(result.model_dump(mode="json"))
                         except Exception as exc:  # reported to the caller
-                            future.set_exception(exc)
+                            current.set_exception(exc)
+                        current = None
         except Exception as exc:
+            reason = f"MCP session closed: {exc}"
             if not self._ready.done():
                 self._ready.set_exception(exc)
+        finally:
+            if not self._ready.done():
+                self._ready.set_exception(RuntimeError(reason))
+            pending = [current] if current is not None else []
             while not self._queue.empty():
                 item = self._queue.get_nowait()
-                if item is not None and not item[2].done():
-                    item[2].set_exception(RuntimeError(f"MCP session closed: {exc}"))
+                if item is not None:
+                    pending.append(item[2])
+            for future in pending:
+                if not future.done():
+                    future.set_exception(RuntimeError(reason))
 
 
 @dataclass
 class _Request:
     session: MCPSession
+    # The target id of the request's tab, for matching its downloads.
+    target_id: str = ""
+    # Set when the Playwright MCP process the session talks to exits.
+    mcp_gone: asyncio.Event | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     last_used: float = field(default_factory=time.monotonic)
+
+
+class _BrowserDown(Exception):
+    """Playwright MCP exited or did not answer; the message says which."""
 
 
 @dataclass
@@ -243,6 +269,7 @@ class BrowserDaemon:
         vnc_port: int = 5900,
         session_idle_seconds: float = SESSION_IDLE_SECONDS,
         download_wait_seconds: float = DOWNLOAD_WAIT_SECONDS,
+        call_deadline_seconds: float = CALL_DEADLINE_SECONDS,
         processes: Any = None,
     ) -> None:
         if not str(token or "").strip():
@@ -257,7 +284,11 @@ class BrowserDaemon:
         self._vnc_port = vnc_port
         self._idle_seconds = float(session_idle_seconds)
         self._download_wait = float(download_wait_seconds)
+        self._call_deadline = float(call_deadline_seconds)
         self._requests: dict[str, _Request] = {}
+        # Downloads already listed in some call's result; each is listed once.
+        self._reported: set[str] = set()
+        self._closing: set[asyncio.Task[None]] = set()
         self._open_lock = asyncio.Lock()
         self._reaper: asyncio.Task[None] | None = None
         routes: list[Any] = [
@@ -291,6 +322,8 @@ class BrowserDaemon:
             self._reaper.cancel()
             for request_id in list(self._requests):
                 await self._close(request_id)
+            if self._closing:
+                await asyncio.gather(*self._closing, return_exceptions=True)
             if self._processes is not None and self.cdp is not None:
                 # Chromium batches cookie writes and drops them on a signal;
                 # closing it over CDP runs its own shutdown, which writes the
@@ -340,24 +373,26 @@ class BrowserDaemon:
                 return _off_sites_error(url, sites)
         try:
             entry = await self._entry(request_id)
+        except _BrowserDown as exc:
+            return CallResult(str(exc), [], None, True)
         except Exception as exc:
-            return CallResult(f"The browser is not ready: {exc}", [], None, True)
+            reason = str(exc) or type(exc).__name__
+            return CallResult(f"The browser is not ready: {reason}", [], None, True)
         async with entry.lock:
             entry.last_used = time.monotonic()
-            started = time.monotonic()
             try:
-                raw = await entry.session.call_tool(tool, arguments)
+                raw = await self._call_session(entry, tool, arguments)
             except Exception as exc:
                 # The session is broken; the request's next call opens another.
-                self._requests.pop(request_id, None)
-                with contextlib.suppress(Exception):
-                    await entry.session.aclose()
+                await self._drop(request_id, entry)
+                if isinstance(exc, _BrowserDown):
+                    return CallResult(str(exc), [], None, True)
                 return CallResult(f"Browser call failed: {exc}", [], None, True)
             result = shape_result(raw, output_root=self.home)
             if result.page_url and not url_allowed(result.page_url, sites):
-                await self._leave(entry.session, sites)
+                await self._leave(entry, sites)
                 return _off_sites_error(result.page_url, sites)
-            downloads = await self._downloads_since(started)
+            downloads = await self._new_downloads(entry)
         if downloads:
             result.content += "\n### Downloads\n" + "\n".join(
                 f"- download_id: {d.id}, file: {d.file_name}, state: {d.state}"
@@ -396,7 +431,13 @@ class BrowserDaemon:
         if entry is None:
             return JSONResponse(CallResult("The browser session ended", [], None, True).to_json())
         async with entry.lock:
-            raw = await entry.session.call_tool("browser_file_upload", {"paths": [str(path)]})
+            try:
+                raw = await self._call_session(
+                    entry, "browser_file_upload", {"paths": [str(path)]}
+                )
+            except Exception as exc:
+                await self._drop(request_id, entry)
+                return JSONResponse(CallResult(str(exc), [], None, True).to_json())
         result = shape_result(raw, output_root=self.home)
         if not result.is_error:
             result.content = f"{WEB_CONTENT_OPEN}\n{result.content}\n{WEB_CONTENT_CLOSE}"
@@ -409,13 +450,13 @@ class BrowserDaemon:
             return JSONResponse({"front": False})
         async with entry.lock:
             listed = shape_result(
-                await entry.session.call_tool("browser_tabs", {"action": "list"}),
+                await self._call_session(entry, "browser_tabs", {"action": "list"}),
                 output_root=self.home,
             )
             current = _CURRENT_TAB.search(listed.content)
             if current is not None:
-                await entry.session.call_tool(
-                    "browser_tabs", {"action": "select", "index": int(current.group(1))}
+                await self._call_session(
+                    entry, "browser_tabs", {"action": "select", "index": int(current.group(1))}
                 )
         return JSONResponse({"front": current is not None})
 
@@ -508,13 +549,86 @@ class BrowserDaemon:
     async def _entry(self, request_id: str) -> _Request:
         async with self._open_lock:
             entry = self._requests.get(request_id)
+            if entry is not None and entry.mcp_gone is not None and entry.mcp_gone.is_set():
+                # Its Playwright MCP exited; the session talks to nothing. Say
+                # so once, rather than answer from a new, blank tab.
+                await self._drop(request_id, entry)
+                raise _BrowserDown(_MCP_RESTARTED)
             if entry is None:
-                session = await self._connect()
+                mcp_gone = self._mcp_gone()
+                if mcp_gone is not None and mcp_gone.is_set():
+                    raise _BrowserDown(_MCP_DOWN)
+                session = await asyncio.wait_for(self._connect(), timeout=CONNECT_SECONDS)
+                entry = _Request(session=session, mcp_gone=mcp_gone)
+                before = await self._page_targets()
                 # Sessions share Chromium's tabs; a new one keeps this request's
                 # actions off every other request's tab.
-                await session.call_tool("browser_tabs", {"action": "new"})
-                entry = self._requests[request_id] = _Request(session=session)
+                try:
+                    await self._call_session(entry, "browser_tabs", {"action": "new"})
+                except Exception:
+                    with contextlib.suppress(Exception):
+                        await session.aclose()
+                    raise
+                opened = (await self._page_targets()) - before
+                if len(opened) == 1:
+                    entry.target_id = opened.pop()
+                self._requests[request_id] = entry
             return entry
+
+    def _mcp_gone(self) -> asyncio.Event | None:
+        return self._processes.gone(MCP_CHILD) if self._processes is not None else None
+
+    async def _page_targets(self) -> set[str]:
+        if self.cdp is None:
+            return set()
+        try:
+            return await self.cdp.page_targets()
+        except Exception:
+            return set()
+
+    async def _call_session(
+        self, entry: _Request, tool: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        """One call on the request's session, failed early if Playwright MCP
+        exits or does not answer by the deadline."""
+        call = asyncio.ensure_future(entry.session.call_tool(tool, arguments))
+        waits: set[asyncio.Future[Any]] = {call}
+        gone = None
+        if entry.mcp_gone is not None:
+            gone = asyncio.ensure_future(entry.mcp_gone.wait())
+            waits.add(gone)
+        try:
+            done, _ = await asyncio.wait(
+                waits, timeout=self._call_deadline, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for waiter in waits:
+                waiter.cancel()
+        if call in done:
+            return call.result()
+        if gone is not None and gone in done:
+            raise _BrowserDown(_MCP_DOWN)
+        raise _BrowserDown(
+            f"The browser did not answer within {self._call_deadline:.0f}s. "
+            "The next call starts in a new tab, so navigate again."
+        )
+
+    async def _drop(self, request_id: str, entry: _Request) -> None:
+        """Forget a broken session and close it and its tab, which nothing
+        drives now, without holding up the caller: a session whose Playwright
+        MCP died takes seconds to close."""
+        if self._requests.get(request_id) is entry:
+            del self._requests[request_id]
+        task = asyncio.create_task(self._close_dropped(entry))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+
+    async def _close_dropped(self, entry: _Request) -> None:
+        with contextlib.suppress(Exception):
+            await entry.session.aclose()
+        if self.cdp is not None and entry.target_id:
+            with contextlib.suppress(Exception):
+                await self.cdp.call("Target.closeTarget", {"targetId": entry.target_id})
 
     async def _close(self, request_id: str) -> bool:
         entry = self._requests.pop(request_id, None)
@@ -522,29 +636,44 @@ class BrowserDaemon:
             return False
         async with entry.lock:
             with contextlib.suppress(Exception):
-                await entry.session.call_tool("browser_tabs", {"action": "close"})
+                await self._call_session(entry, "browser_tabs", {"action": "close"})
             with contextlib.suppress(Exception):
                 await entry.session.aclose()
         return True
 
-    async def _leave(self, session: MCPSession, sites: Sequence[str]) -> None:
+    async def _leave(self, entry: _Request, sites: Sequence[str]) -> None:
         """Go back from a page outside ``sites``, or to a blank page."""
         with contextlib.suppress(Exception):
             back = shape_result(
-                await session.call_tool("browser_navigate_back", {}), output_root=self.home
+                await self._call_session(entry, "browser_navigate_back", {}),
+                output_root=self.home,
             )
             if back.page_url and url_allowed(back.page_url, sites):
                 return
         with contextlib.suppress(Exception):
-            await session.call_tool("browser_navigate", {"url": "about:blank"})
+            await self._call_session(entry, "browser_navigate", {"url": "about:blank"})
 
-    async def _downloads_since(self, started: float) -> list[Any]:
+    async def _new_downloads(self, entry: _Request) -> list[Download]:
+        """The downloads of the request's tab not yet listed in a result.
+
+        A page may start a download after the call that caused it returned,
+        so each call lists whatever has begun since. One that matches no
+        request's tab (a popup's, a frame's) goes to the next call of any
+        request. Waits for those in progress to finish, up to a limit.
+        """
         if self.cdp is None:
             return []
         deadline = time.monotonic() + self._download_wait
         while True:
-            downloads = self.cdp.downloads_since(started)
+            tabs = {e.target_id for e in self._requests.values() if e.target_id}
+            downloads = [
+                d
+                for d in self.cdp.downloads.values()
+                if d.id not in self._reported
+                and (d.frame_id == entry.target_id or d.frame_id not in tabs)
+            ]
             if all(d.state != "inProgress" for d in downloads) or time.monotonic() >= deadline:
+                self._reported.update(d.id for d in downloads)
                 return downloads
             await asyncio.sleep(0.2)
 
@@ -566,6 +695,18 @@ class BrowserDaemon:
                 await self.reap_idle()
             except Exception:  # pragma: no cover - logged, retried next pass
                 logger.exception("closing idle browser sessions failed")
+
+
+_MCP_DOWN = (
+    "The browser's Playwright process exited and is restarting. Try again in "
+    "a few seconds; the next call starts in a new tab, so navigate again."
+)
+
+
+_MCP_RESTARTED = (
+    "The browser's Playwright process restarted, which closed this request's "
+    "tab. Navigate again; the next call starts in a new tab."
+)
 
 
 def _off_sites_error(url: str, sites: Sequence[str]) -> CallResult:

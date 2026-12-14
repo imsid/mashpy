@@ -29,6 +29,8 @@ SCREEN = "1280x800x24"
 CDP_PORT = 9222
 MCP_PORT = 8931
 VNC_PORT = 5900
+# The child the daemon's MCP sessions talk to.
+MCP_CHILD = "playwright-mcp"
 # Playwright MCP's snapshots and screenshots: evicted past this size.
 OUTPUT_MAX_BYTES = 50 * 1024 * 1024
 _RESTART_DELAY = 1.0
@@ -99,7 +101,7 @@ def child_commands(layout: BrowserLayout, *, chromium: str) -> dict[str, list[st
             "x11vnc", "-display", DISPLAY, "-localhost", "-rfbport", str(VNC_PORT),
             "-forever", "-shared", "-nopw", "-quiet",
         ],
-        "playwright-mcp": [
+        MCP_CHILD: [
             "playwright-mcp",
             "--cdp-endpoint", f"http://127.0.0.1:{CDP_PORT}",
             # Binds localhost and answers only Host: localhost, its defaults.
@@ -121,6 +123,8 @@ class BrowserProcesses:
         self._tasks: list[asyncio.Task[None]] = []
         self._stopping = False
         self._running: dict[str, asyncio.subprocess.Process] = {}
+        # Set when the child's current process exits; a new one gets a new event.
+        self._gone: dict[str, asyncio.Event] = {}
 
     async def start(self) -> None:
         for folder in (self.layout.profile, self.layout.downloads, self.layout.output):
@@ -155,6 +159,15 @@ class BrowserProcesses:
             await asyncio.gather(task, return_exceptions=True)
         self._tasks.clear()
 
+    def gone(self, name: str) -> asyncio.Event:
+        """An event set once the child's current process exits, or already set
+        while no process of it runs."""
+        event = self._gone.get(name)
+        if event is None:
+            event = self._gone[name] = asyncio.Event()
+            event.set()
+        return event
+
     async def ready(self) -> bool:
         """Whether Chromium's CDP and Playwright MCP both answer."""
         try:
@@ -167,11 +180,19 @@ class BrowserProcesses:
 
     async def _keep_running(self, name: str, argv: list[str], env: dict[str, str]) -> None:
         while True:
-            # Playwright MCP resolves output paths against its working folder.
-            process = await asyncio.create_subprocess_exec(
-                *argv, env=env, cwd=str(self.layout.home)
-            )
+            try:
+                # Playwright MCP resolves output paths against its working folder.
+                process = await asyncio.create_subprocess_exec(
+                    *argv, env=env, cwd=str(self.layout.home)
+                )
+            except Exception as exc:
+                # Under memory pressure fork fails (ENOMEM, EAGAIN); try again
+                # rather than leave the child down for good.
+                logger.warning("%s failed to start: %s; retrying", name, exc)
+                await asyncio.sleep(_RESTART_DELAY)
+                continue
             self._running[name] = process
+            gone = self._gone[name] = asyncio.Event()
             try:
                 code = await process.wait()
             except asyncio.CancelledError:
@@ -183,6 +204,8 @@ class BrowserProcesses:
                     with contextlib.suppress(ProcessLookupError):
                         process.kill()
                 raise
+            finally:
+                gone.set()
             if self._stopping:
                 return
             logger.warning("%s exited with %s; restarting", name, code)
@@ -193,6 +216,7 @@ __all__ = [
     "BrowserLayout",
     "BrowserProcesses",
     "CDP_PORT",
+    "MCP_CHILD",
     "MCP_PORT",
     "PLAYWRIGHT_MCP_VERSION",
     "VNC_PORT",
