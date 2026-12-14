@@ -161,6 +161,41 @@ class WorklistTests(_Harness):
         self.assertEqual(list(by_prefix["entries"]), ["row:a", "row:b"])
         self.assertEqual(list(by_keys["entries"]), ["rules"])
 
+    async def test_get_pages_by_limit_and_offset(self) -> None:
+        await self._call("worklist_create", name="job", goal="g")
+        await self._call(
+            "worklist_put",
+            name="job",
+            entries=[{"key": f"row:{n:03d}", "value": n} for n in range(150)],
+        )
+
+        first = await self._call("worklist_get", name="job")
+        middle = await self._call("worklist_get", name="job", offset=140, limit=5)
+        last = await self._call("worklist_get", name="job", offset=145, limit=5)
+
+        self.assertEqual((len(first["entries"]), first["total"], first["next_offset"]), (100, 150, 100))
+        self.assertEqual(list(middle["entries"]), [f"row:{n}" for n in range(140, 145)])
+        self.assertEqual(middle["next_offset"], 145)
+        self.assertNotIn("next_offset", last)
+
+    async def test_keys_only_lists_keys_without_values(self) -> None:
+        await self._call("worklist_create", name="job", goal="g")
+        await self._call(
+            "worklist_put",
+            name="job",
+            entries=[{"key": "row:b", "value": 2}, {"key": "row:a", "value": 1}],
+        )
+
+        got = await self._call("worklist_get", name="job", keys_only=True)
+
+        self.assertEqual(got, {"total": 2, "keys": ["row:a", "row:b"]})
+
+    async def test_get_refuses_a_bad_limit_or_offset(self) -> None:
+        await self._call("worklist_create", name="job", goal="g")
+        self.assertIn("limit", await self._error("worklist_get", name="job", limit=0))
+        self.assertIn("offset", await self._error("worklist_get", name="job", offset=-1))
+        self.assertIn("limit", await self._error("worklist_get", name="job", limit=True))
+
     async def test_put_moves_the_manifest_update_time(self) -> None:
         created = (await self._call("worklist_create", name="job", goal="g"))["manifest"]
         with open(self._path("job", "manifest.json"), "w", encoding="utf-8") as fh:
@@ -223,8 +258,8 @@ class WorklistTests(_Harness):
             )
         )
 
-        got = await self._call("worklist_get", name="job")
-        self.assertEqual(len(got["entries"]), 180)
+        got = await self._call("worklist_get", name="job", keys_only=True)
+        self.assertEqual(got["total"], 180)
 
     async def test_stale_worklists_go_on_the_next_call(self) -> None:
         await self._call("worklist_create", name="old", goal="g")

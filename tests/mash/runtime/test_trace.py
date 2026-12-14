@@ -299,3 +299,16 @@ class RuntimeTraceTests(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+def test_tool_call_preview_shows_lists_and_objects_by_size() -> None:
+    from mash.runtime.events.trace import tool_call_preview
+
+    rows = [{"id": n, "category": "Commute"} for n in range(100)]
+    assert tool_call_preview("save", {"decisions": rows, "note": {"a": 1}}) == (
+        "save(decisions=[100 items], note={…})"
+    )
+    assert tool_call_preview("save", {"ids": ["t1"]}) == "save(ids=[1 item])"
+    assert tool_call_preview("save", {"n": 7, "text": "x" * 50}) == (
+        f"save(n=7, text={'x' * 37}...)"
+    )

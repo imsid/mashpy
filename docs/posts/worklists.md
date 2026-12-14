@@ -77,7 +77,7 @@ The agent works with the log through five tools:
 | --- | --- |
 | `worklist_create(name, goal)` | Makes the folder and writes the manifest. Fails if the name is taken. |
 | `worklist_put(name, entries)` | Appends `{key, value}` entries to the log. |
-| `worklist_get(name, keys?, prefix?)` | Returns current values for the keys asked for, the keys under a prefix, or all keys. |
+| `worklist_get(name, keys?, prefix?, limit?, offset?, keys_only?)` | Returns current values for the keys asked for, the keys under a prefix, or all keys, 100 at a time unless `limit` says otherwise. `keys_only` returns just the keys. |
 | `worklist_list()` | Returns each worklist's name, goal, times and number of keys. |
 | `worklist_remove(name)` | Deletes the folder. |
 
@@ -134,8 +134,9 @@ plan and the batch number with `worklist_get` and starts on batch three.
 The key names are up to the model. The analyst uses `tag:<account_id>` for
 the tags and plain keys for the plan and the batch number. A different job
 might keep one key per step, or a single key it rewrites. The tool
-descriptions say only that a value can be any JSON and that null removes a
-key.
+descriptions say that a value can be any JSON and that null removes a key.
+They also say how to store items that another tool will take: one key per
+item under a shared prefix, so a reference can pass them (next section).
 
 The files are ordinary files in the agent's folder, so `run_code` can read
 them like any others. If Alice wants a count of reasons before saving, the
@@ -157,7 +158,9 @@ A `$worklist` reference becomes the list of current values whose keys start
 with `prefix`, sorted by key. `offset` and `limit` are optional and cut that
 list, so a tool that takes 25 at a time can be called with `"limit": 25` and
 then with `"offset": 25`. Only the values are passed, so the analyst put the
-account id inside each value.
+account id inside each value, and gave each value the shape `save_tags`
+takes for one tag. A value that holds many tags would reach `save_tags` as a
+list of lists.
 
 The model writes a few dozen tokens no matter how many values the reference
 fills in, and the values come from the log exactly as they were written.
