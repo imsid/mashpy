@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from mash.browser.catalog import PLAYWRIGHT_MCP_VERSION, RELAYED_TOOLS, load_catalog
 from mash.browser.daemon import shape_result
-from mash.browser.processes import BrowserLayout, child_commands
+from mash.browser import processes
+from mash.browser.processes import BrowserLayout, BrowserProcesses, child_commands
 from mash.browser.sites import check_sites, intersect_sites, origin_of, request_sites, url_allowed
 from mash.browser.tokens import derive_browser_token, make_view_token, read_view_token
 
@@ -156,6 +159,35 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(mcp[mcp.index("--cdp-endpoint") + 1], "http://127.0.0.1:9222")
         self.assertNotIn("--host", mcp)
 
+
+
+class ProcessesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_child_that_fails_to_start_is_retried_and_its_exit_is_signalled(self) -> None:
+        children = BrowserProcesses(BrowserLayout(Path(tempfile.mkdtemp())))
+        self.assertTrue(children.gone("sleeper").is_set())
+        spawn = asyncio.create_subprocess_exec
+        attempts = 0
+
+        async def flaky_spawn(*argv, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError(12, "Cannot allocate memory")
+            return await spawn(*argv, **kwargs)
+
+        with mock.patch.object(processes, "_RESTART_DELAY", 0.0), mock.patch.object(
+            processes.asyncio, "create_subprocess_exec", flaky_spawn
+        ):
+            task = asyncio.create_task(children._keep_running("sleeper", ["sleep", "0.2"], {}))
+            while "sleeper" not in children._running:
+                await asyncio.sleep(0.01)
+            gone = children.gone("sleeper")
+            self.assertFalse(gone.is_set())
+            children.begin_stop()
+            await asyncio.wait_for(gone.wait(), timeout=2.0)
+            await task
+
+        self.assertEqual(attempts, 2)
 
 if __name__ == "__main__":
     unittest.main()

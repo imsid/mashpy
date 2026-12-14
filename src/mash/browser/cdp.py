@@ -36,6 +36,8 @@ class Download:
     url: str
     started_at: float
     state: str = "inProgress"
+    # The frame that started it; a tab's main frame has the tab's target id.
+    frame_id: str = ""
 
 
 class ChromiumCDP:
@@ -95,8 +97,10 @@ class ChromiumCDP:
             raise RuntimeError(f"{method} failed: {reply['error'].get('message')}")
         return dict(reply.get("result") or {})
 
-    def downloads_since(self, started: float) -> list[Download]:
-        return [d for d in self.downloads.values() if d.started_at >= started]
+    async def page_targets(self) -> set[str]:
+        """The target ids of Chromium's open tabs."""
+        targets = (await self.call("Target.getTargets")).get("targetInfos") or []
+        return {str(t.get("targetId")) for t in targets if t.get("type") == "page"}
 
     def download_path(self, download_id: str) -> Path | None:
         download = self.downloads.get(download_id)
@@ -222,6 +226,7 @@ class ChromiumCDP:
                     file_name=str(params.get("suggestedFilename") or guid),
                     url=str(params.get("url") or ""),
                     started_at=time.monotonic(),
+                    frame_id=str(params.get("frameId") or ""),
                 )
         elif method == "Browser.downloadProgress":
             download = self.downloads.get(str(params.get("guid") or ""))

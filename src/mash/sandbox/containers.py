@@ -137,7 +137,9 @@ class ContainerManager:
                 self._endpoints.pop(policy_id, None)
                 return await forward(await self._ensure(policy_id))
         except httpx.HTTPError as exc:
-            raise self.unavailable_error(f"{self.kind} for '{policy_id}' failed: {exc}") from exc
+            # Timeouts carry no message; name the error instead.
+            reason = str(exc) or type(exc).__name__
+            raise self.unavailable_error(f"{self.kind} for '{policy_id}' failed: {reason}") from exc
         finally:
             self._in_flight[policy_id] -= 1
             if policy_id in self._endpoints:

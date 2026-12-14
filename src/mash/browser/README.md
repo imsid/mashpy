@@ -36,13 +36,19 @@ workflow code ─────► ctx.browser() ───────────
   request (`PlaywrightMCPSession`), and the first call of a request opens a tab
   for it, since every session sees every tab. Each call's result is shaped for
   the model (`shape_result`): the snapshot file an action names is read in, the
-  generated Playwright code is dropped, downloads the call started are listed
-  by id and name, and the page goes between `<web-content>` tags. A URL outside
+  generated Playwright code is dropped, downloads are listed by id and name,
+  and the page goes between `<web-content>` tags. Each download is listed
+  once, in the next result of the request whose tab started it (a download
+  from no request's tab goes to the next call of any), so one a page starts
+  after a click returns shows up in the call after. A URL outside
   the call's sites fails before it runs, and a call that lands outside them
   goes back and returns an error instead of the page. A request's tab and
-  session close after 10 minutes without a call. Every route but `/health`
+  session close after 10 minutes without a call. A call fails at once, with
+  that reason, when Playwright MCP exits, and after 120 seconds without an
+  answer; the request's next call opens a new session and tab. Every route but `/health`
   needs the browser token, on HTTP and websockets.
-- `processes.py`: the daemon's children, restarted when they exit: Xvfb at
+- `processes.py`: the daemon's children, restarted when they exit or fail
+  to start: Xvfb at
   1280x800, Chromium headed on it with `/home/browser/profile` and CDP on
   `127.0.0.1:9222`, x11vnc on `127.0.0.1:5900`, and Playwright MCP attached
   over CDP on `127.0.0.1:8931` with its output in `/home/browser/output`.

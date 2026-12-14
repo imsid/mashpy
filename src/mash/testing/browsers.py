@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import itertools
 import shutil
 import tempfile
 import time
@@ -49,9 +50,14 @@ class FakePage:
     refs: dict[str, tuple[Any, ...]] = field(default_factory=dict)
 
 
+_TAB_IDS = itertools.count(1)
+
+
 @dataclass
 class _Tab:
     history: list[str] = field(default_factory=lambda: ["about:blank"])
+    # Its CDP target id, which is also its main frame's id.
+    id: str = field(default_factory=lambda: f"tab-{next(_TAB_IDS)}")
 
     @property
     def url(self) -> str:
@@ -61,10 +67,11 @@ class _Tab:
 class FakeCDP:
     """``ChromiumCDP``'s surface, over the fake browser's downloads and cookies."""
 
-    def __init__(self, downloads_dir: Path) -> None:
+    def __init__(self, downloads_dir: Path, tabs: list["_Tab"]) -> None:
         self.downloads_dir = downloads_dir
         self.downloads: dict[str, Download] = {}
         self.cookies: dict[str, int] = {}
+        self._tabs = tabs
 
     async def start(self) -> None:
         self.downloads_dir.mkdir(parents=True, exist_ok=True)
@@ -75,8 +82,15 @@ class FakeCDP:
     async def browser_ws_url(self) -> str:
         raise RuntimeError("the fake browser has no CDP websocket")
 
-    def downloads_since(self, started: float) -> list[Download]:
-        return [d for d in self.downloads.values() if d.started_at >= started]
+    async def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if method == "Target.closeTarget":
+            target_id = (params or {}).get("targetId")
+            self._tabs[:] = [t for t in self._tabs if t.id != target_id]
+            return {"success": True}
+        raise RuntimeError(f"the fake browser does not answer {method}")
+
+    async def page_targets(self) -> set[str]:
+        return {t.id for t in self._tabs}
 
     def download_path(self, download_id: str) -> Path | None:
         download = self.downloads.get(download_id)
@@ -98,15 +112,27 @@ class FakeBrowser:
         self.home = home
         self.pages = dict(pages or {})
         self.tabs: list[_Tab] = [_Tab()]
-        self.cdp = FakeCDP(home / "downloads")
+        self.cdp = FakeCDP(home / "downloads", self.tabs)
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.uploaded: list[list[str]] = []
         self._chooser_open = False
         self._snapshots = 0
+        # Calls never answer while set, like a Playwright MCP that died mid-call.
+        self.hang = False
         (home / "output").mkdir(parents=True, exist_ok=True)
 
     async def connect(self) -> "FakeSession":
         return FakeSession(self)
+
+    def start_download(self, tab: _Tab, file_name: str, data: bytes) -> Download:
+        """A download the page in ``tab`` starts, finished at once."""
+        guid = f"dl-{len(self.cdp.downloads) + 1}"
+        (self.cdp.downloads_dir / guid).write_bytes(data)
+        download = self.cdp.downloads[guid] = Download(
+            id=guid, file_name=file_name, url=tab.url,
+            started_at=time.monotonic(), state="completed", frame_id=tab.id,
+        )
+        return download
 
     def _page(self, url: str) -> FakePage:
         return self.pages.get(url) or FakePage(title="")
@@ -139,6 +165,8 @@ class FakeSession:
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         b = self.browser
         b.calls.append((name, dict(arguments)))
+        if b.hang:
+            await asyncio.Event().wait()
         if name == "browser_tabs":
             return self._tabs(arguments)
         if self.current is None:
@@ -160,12 +188,7 @@ class FakeSession:
             if action[0] == "goto":
                 tab.history.append(action[1])
             elif action[0] == "download":
-                guid = f"dl-{len(b.cdp.downloads) + 1}"
-                (b.cdp.downloads_dir / guid).write_bytes(action[2])
-                b.cdp.downloads[guid] = Download(
-                    id=guid, file_name=action[1], url=tab.url,
-                    started_at=time.monotonic(), state="completed",
-                )
+                b.start_download(tab, action[1], action[2])
             elif action[0] == "chooser":
                 b._chooser_open = True
             return self._page_result(tab, inline=False)
