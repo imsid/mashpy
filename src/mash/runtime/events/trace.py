@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from ...otel import semconv
+from ...tools.preview import default_preview
 from .types import EndStatus, RuntimeEvent, RuntimeEventType, event_attributes
 
 
@@ -296,45 +297,8 @@ def _tool_call_entry(tool_call: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "name": name,
         "arguments": arguments,
-        "preview": tool_call_preview(name, arguments),
+        "preview": _clean_text(tool_call.get("preview")) or default_preview(name, arguments),
     }
-
-
-def run_code_preview(tool_args: Mapping[str, Any]) -> str:
-    """One line for a ``run_code`` call: ``$ <first line>`` for shell, else ``<language>: ...``."""
-    lines = [line for line in str(tool_args.get("code") or "").splitlines() if line.strip()]
-    first = lines[0].strip() if lines else ""
-    if len(lines) > 1:
-        first += " ..."
-    if len(first) > 80:
-        first = first[:77] + "..."
-    language = str(tool_args.get("language") or "")
-    return f"$ {first}" if language == "shell" else f"{language}: {first}"
-
-
-def tool_call_preview(tool_name: str, tool_args: Mapping[str, Any]) -> str:
-    """One line for a tool call: its name and its first two arguments, clipped."""
-    if tool_name == "run_code" and "code" in tool_args:
-        return run_code_preview(tool_args)
-    if not tool_args:
-        return tool_name
-    args_preview = [
-        f"{key}={_argument_preview(value)}" for key, value in list(tool_args.items())[:2]
-    ]
-    if len(tool_args) > 2:
-        args_preview.append(f"+{len(tool_args) - 2} more")
-    return f"{tool_name}({', '.join(args_preview)})"
-
-
-def _argument_preview(value: Any) -> str:
-    """An argument in a few characters: a list as its length, an object as
-    ``{…}``, anything else as its text clipped to 40 characters."""
-    if isinstance(value, (list, tuple)):
-        return f"[{len(value)} item{'' if len(value) == 1 else 's'}]"
-    if isinstance(value, dict):
-        return "{…}"
-    text = str(value)
-    return text if len(text) <= 40 else text[:37] + "..."
 
 
 def _tool_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:

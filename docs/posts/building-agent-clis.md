@@ -35,7 +35,6 @@ app = App(
     default_policy=lambda: f"my-app-{getpass.getuser()}",
     commands=[Command(name="hello", help="Say hello", handler=hello, group="App")],
     theme={"accent": "green"},
-    tool_lines={"search_docs": lambda args: f"Searching docs for {args.get('query', '')}"},
 )
 
 
@@ -131,8 +130,10 @@ list. It may be an async function; synchronous handlers run in a worker
 thread so input and streaming stay responsive. Use `ctx.renderer` for output.
 Commands appear in `/help` and slash completion, grouped by `Command.group`.
 
-`tool_lines` callbacks receive tool arguments and return a short line, used
-both while a call runs and when it finishes. `theme` applies to Rich and
+The line shown for a tool call, while it runs, when it finishes and in an
+approval, is the preview the tool gives with `preview(args)`, or its name and
+first two arguments. The host sends it with the call, so every client shows
+the same line. `theme` applies to Rich and
 prompt_toolkit. `workflow_renderers={"export": render_export}` supplies a
 callback for that workflow's result, in the REPL and top-level workflow
 commands.

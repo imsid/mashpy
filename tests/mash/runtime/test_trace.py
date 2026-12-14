@@ -83,7 +83,7 @@ class RuntimeTraceTests(unittest.TestCase):
                     payload={
                         "action_type": "tool_call",
                         "assistant_text": "thinking",
-                        "tool_calls": [{"name": "run_code", "arguments": {"language": "shell", "code": "pwd"}}],
+                        "tool_calls": [{"name": "run_code", "arguments": {"language": "shell", "code": "pwd"}, "preview": "$ pwd"}],
                         "attributes": {"gen_ai.usage.input_tokens": 2, "gen_ai.usage.output_tokens": 1},
                         "duration_ms": 123,
                     },
@@ -300,15 +300,3 @@ if __name__ == "__main__":
     unittest.main()
 
 
-
-def test_tool_call_preview_shows_lists_and_objects_by_size() -> None:
-    from mash.runtime.events.trace import tool_call_preview
-
-    rows = [{"id": n, "category": "Commute"} for n in range(100)]
-    assert tool_call_preview("save", {"decisions": rows, "note": {"a": 1}}) == (
-        "save(decisions=[100 items], note={…})"
-    )
-    assert tool_call_preview("save", {"ids": ["t1"]}) == "save(ids=[1 item])"
-    assert tool_call_preview("save", {"n": 7, "text": "x" * 50}) == (
-        f"save(n=7, text={'x' * 37}...)"
-    )

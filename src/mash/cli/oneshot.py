@@ -26,7 +26,7 @@ from mash.agents.companion import COMPANION_AGENT_ID
 
 from .client import MashHostClient, MashHostClientError
 from .mention import host_agents, split_mention
-from .render import OutputPrinter, RichRenderer, ToolLine, rich_theme
+from .render import OutputPrinter, RichRenderer, rich_theme
 from .views import (
     COMPLETED,
     Interaction,
@@ -89,7 +89,6 @@ async def _run(
     stdout: TextIO,
     stderr: TextIO,
     theme: Mapping[str, str] | None,
-    tool_lines: Mapping[str, ToolLine] | None,
 ) -> int:
     event_id, request_id = await asyncio.to_thread(
         lambda: _submit(
@@ -111,7 +110,6 @@ async def _run(
     if not json_output and stderr.isatty():
         progress = OutputPrinter(
             RichRenderer(Console(file=stderr, theme=rich_theme(theme), highlight=False)),
-            tool_lines=tool_lines,
         )
     asked: Interaction | None = None
     try:
@@ -161,7 +159,6 @@ def run_once(
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
     theme: Mapping[str, str] | None = None,
-    tool_lines: Mapping[str, ToolLine] | None = None,
 ) -> int:
     """Run one request to its end; returns the process exit status.
 
@@ -191,7 +188,6 @@ def run_once(
                 stdout=stdout,
                 stderr=stderr,
                 theme=theme,
-                tool_lines=tool_lines,
             )
         )
         loop = asyncio.get_running_loop()

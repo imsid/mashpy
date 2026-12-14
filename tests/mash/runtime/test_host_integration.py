@@ -964,7 +964,10 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     self.assertEqual(events[-1]["event"], "request.completed")
                     self.assertEqual(opened["type"], "approval")
-                    self.assertEqual(opened["prompt"], "Approve execution of: deploy?")
+                    self.assertEqual(opened["prompt"], "Approve deploy?")
+                    self.assertEqual(
+                        [(c["name"], c["preview"]) for c in opened["tool_calls"]], [("deploy", "deploy")]
+                    )
                     self.assertEqual(opened["schema"]["options"], ["approve", "deny", "skip"])
                     # The tool ran only because the user's approve reached the agent.
                     self.assertEqual(events[-1]["data"]["response"]["text"], "deployed")

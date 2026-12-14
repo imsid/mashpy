@@ -29,7 +29,7 @@ from rich.table import Table
 from rich.text import Text as RichText
 from rich.theme import Theme
 
-from mash.runtime.events.trace import tool_call_preview
+from mash.tools.preview import default_preview
 
 from .views import (
     CANCELLED,
@@ -57,9 +57,6 @@ DEFAULT_THEME: dict[str, str] = {
     "ok": "none",
     "agent": "none",
 }
-
-# A tool's display line: (arguments) -> one line of text.
-ToolLine = Callable[[Mapping[str, Any]], str]
 
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 # The input box's top and bottom edges are lines of this.
@@ -258,17 +255,10 @@ def clip(text: str, width: int) -> str:
     return flat if len(flat) <= width else flat[: max(0, width - 1)] + "…"
 
 
-def tool_display(call: ToolCall, tool_lines: Mapping[str, ToolLine] | None = None) -> str:
-    """One line for a tool call: the app's own line for that tool, or a preview."""
-    custom = (tool_lines or {}).get(call.name)
-    if custom is not None:
-        try:
-            line = custom(call.arguments)
-        except Exception:
-            line = ""
-        if line:
-            return clip(line, 200)
-    return tool_call_preview(call.name, call.arguments)
+def tool_display(call: ToolCall) -> str:
+    """One line for a tool call: the preview the engine stamped on it, or the
+    default for a call that has none."""
+    return call.preview or default_preview(call.name, call.arguments)
 
 
 class _PlainCodeBlock(CodeBlock):
@@ -634,11 +624,9 @@ class OutputPrinter:
         renderer: RichRenderer,
         *,
         detail: Callable[[], bool] = lambda: False,
-        tool_lines: Mapping[str, ToolLine] | None = None,
     ) -> None:
         self._renderer = renderer
         self._detail = detail
-        self._tool_lines = tool_lines
 
     def _print(self, line: str) -> None:
         self._renderer.print(line, soft_wrap=True, highlight=False)
@@ -675,7 +663,7 @@ class OutputPrinter:
 
     def _tool(self, tool: Tool) -> None:
         call = tool.call
-        line = escape(tool_display(call, self._tool_lines))
+        line = escape(tool_display(call))
         seconds = (call.duration_ms or 0) / 1000
         timing = f" [muted]{fmt_seconds(seconds)}[/muted]" if seconds >= 1 else ""
         prefix = "  "
@@ -705,15 +693,13 @@ class OutputPrinter:
 Fragments = list[tuple[str, str]]
 
 
-def _activity(
-    view: RequestView, tool_lines: Mapping[str, ToolLine] | None
-) -> str:
+def _activity(view: RequestView) -> str:
     """What a running request is doing, in a few words, after the agent
     doing it once the companion has passed the message on."""
     if view.status == WAITING:
         activity = "waiting on you"
     elif (tool := view.current_tool()) is not None:
-        activity = tool_display(tool, tool_lines)
+        activity = tool_display(tool)
     elif view.phase in ("answering", "starting", "finishing"):
         activity = view.phase
     else:
@@ -725,7 +711,6 @@ def _row(
     view: RequestView,
     now: float,
     width: int,
-    tool_lines: Mapping[str, ToolLine] | None,
 ) -> Fragments:
     """One live row: spinner or mark, activity, time and tokens."""
     stats = _stats(view, now)
@@ -742,7 +727,7 @@ def _row(
     else:
         style = "live.warn" if view.status == WAITING else "live.spinner"
         fragments.append((f"class:{style}", SPINNER[int(now * 10) % len(SPINNER)] + " "))
-        activity = _activity(view, tool_lines)
+        activity = _activity(view)
     used += 2
     room = max(8, width - used - len(stats) - 3)
     fragments.append(("", clip(activity, room)))
@@ -757,7 +742,6 @@ def live_rows(
     width: int,
     *,
     queued: list[str] | None = None,
-    tool_lines: Mapping[str, ToolLine] | None = None,
 ) -> Fragments:
     """The live area above the input: the running request and the queue.
 
@@ -766,7 +750,7 @@ def live_rows(
     """
     fragments: Fragments = []
     if view is not None and not view.ended:
-        fragments.extend(_row(view, now, width, tool_lines))
+        fragments.extend(_row(view, now, width))
     for message in queued or []:
         fragments.append(("class:live.muted", f"  queued: {clip(message, width - 12)}\n"))
     return fragments

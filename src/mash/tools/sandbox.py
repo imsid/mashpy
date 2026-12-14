@@ -215,6 +215,13 @@ class RunCodeTool:
             "URLs in the pages it serves. Servers stop when the sandbox goes idle; "
             "prefer files for pages that need no live server.\n"
             "\n"
+            "Handing a file to another tool:\n"
+            "- To pass data you built to any tool, write it to a .json file (one "
+            "value) or a .jsonl file (one value per line, becoming a list) in the "
+            "shape the tool's argument takes, and give that argument "
+            '{"$file": "<path>"}. The tool, and the user approving the call, get '
+            "the file's contents. Never read the file back to retype it into a call.\n"
+            "\n"
             + (
                 "Files from elsewhere: copy files in with sandbox_put, from "
                 f"{file_roots.describe()} on the agent's machine. "
@@ -304,6 +311,17 @@ class RunCodeTool:
                 metadata={"exit_code": exit_code},
             )
         return ToolResult.success(output, exit_code=exit_code)
+
+    def preview(self, args: Dict[str, Any]) -> str:
+        """``$ <first line>`` for shell, else ``<language>: <first line>``."""
+        lines = [line for line in str(args.get("code") or "").splitlines() if line.strip()]
+        first = lines[0].strip() if lines else ""
+        if len(lines) > 1:
+            first += " ..."
+        if len(first) > 80:
+            first = first[:77] + "..."
+        language = str(args.get("language") or "")
+        return f"$ {first}" if language == "shell" else f"{language}: {first}"
 
     def to_llm_format(self) -> Dict[str, Any]:
         return {
@@ -628,6 +646,35 @@ async def write_sandbox_file(
         raise RuntimeError(f"Error reaching the sandbox: {exc}") from exc
     if response.status_code != 200:
         raise RuntimeError(f"Sandbox error: {_error_message(response)}")
+
+
+async def read_sandbox_file(
+    *, host_api_url: str, token: str, request_id: str, path: str, max_bytes: int
+) -> bytes:
+    """The bytes of ``path`` in the agent's folder of the request's sandbox.
+
+    Raises ``RuntimeError`` when the file is missing or larger than
+    ``max_bytes``, or the sandbox refuses the read or cannot be reached.
+    """
+    relay = _Relay(host_api_url, token)
+    try:
+        async with httpx.AsyncClient(timeout=_FILE_RELAY_TIMEOUT) as client:
+            response = await client.get(
+                f"{relay.base_url}/files",
+                params={"request_id": request_id, "path": path},
+                headers=relay.headers,
+            )
+    except httpx.HTTPError as exc:
+        raise RuntimeError(f"Error reaching the sandbox: {exc}") from exc
+    if response.status_code != 200:
+        if _error_code(response) == "FILE_NOT_FOUND":
+            raise RuntimeError("no such file")
+        raise RuntimeError(f"Sandbox error: {_error_message(response)}")
+    if len(response.content) > max_bytes:
+        raise RuntimeError(
+            f"the file is {len(response.content):,} bytes; at most {max_bytes:,} can be read"
+        )
+    return response.content
 
 
 def build_sandbox_tools(
