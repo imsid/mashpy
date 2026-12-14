@@ -288,6 +288,7 @@ class BrowserDaemon:
         self._requests: dict[str, _Request] = {}
         # Downloads already listed in some call's result; each is listed once.
         self._reported: set[str] = set()
+        self._closing: set[asyncio.Task[None]] = set()
         self._open_lock = asyncio.Lock()
         self._reaper: asyncio.Task[None] | None = None
         routes: list[Any] = [
@@ -321,6 +322,8 @@ class BrowserDaemon:
             self._reaper.cancel()
             for request_id in list(self._requests):
                 await self._close(request_id)
+            if self._closing:
+                await asyncio.gather(*self._closing, return_exceptions=True)
             if self._processes is not None and self.cdp is not None:
                 # Chromium batches cookie writes and drops them on a signal;
                 # closing it over CDP runs its own shutdown, which writes the
@@ -547,9 +550,10 @@ class BrowserDaemon:
         async with self._open_lock:
             entry = self._requests.get(request_id)
             if entry is not None and entry.mcp_gone is not None and entry.mcp_gone.is_set():
-                # Its Playwright MCP exited; the session talks to nothing.
+                # Its Playwright MCP exited; the session talks to nothing. Say
+                # so once, rather than answer from a new, blank tab.
                 await self._drop(request_id, entry)
-                entry = None
+                raise _BrowserDown(_MCP_RESTARTED)
             if entry is None:
                 mcp_gone = self._mcp_gone()
                 if mcp_gone is not None and mcp_gone.is_set():
@@ -610,9 +614,16 @@ class BrowserDaemon:
         )
 
     async def _drop(self, request_id: str, entry: _Request) -> None:
-        """Forget a broken session and close its tab, which nothing drives now."""
+        """Forget a broken session and close it and its tab, which nothing
+        drives now, without holding up the caller: a session whose Playwright
+        MCP died takes seconds to close."""
         if self._requests.get(request_id) is entry:
             del self._requests[request_id]
+        task = asyncio.create_task(self._close_dropped(entry))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+
+    async def _close_dropped(self, entry: _Request) -> None:
         with contextlib.suppress(Exception):
             await entry.session.aclose()
         if self.cdp is not None and entry.target_id:
@@ -689,6 +700,12 @@ class BrowserDaemon:
 _MCP_DOWN = (
     "The browser's Playwright process exited and is restarting. Try again in "
     "a few seconds; the next call starts in a new tab, so navigate again."
+)
+
+
+_MCP_RESTARTED = (
+    "The browser's Playwright process restarted, which closed this request's "
+    "tab. Navigate again; the next call starts in a new tab."
 )
 
 

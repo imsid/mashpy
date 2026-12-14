@@ -265,7 +265,8 @@ class DeadBrowserTests(unittest.TestCase):
 
         self.assertTrue(result.is_error)
         self.assertIn("Playwright process exited and is restarting", result.content)
-        # Its tab is closed; only Chromium's first tab is left.
+        # Its tab is closed, after the reply; only Chromium's first tab is left.
+        self.http.portal.call(asyncio.sleep, 0.05)
         self.assertEqual(len(self.browser.tabs), 1)
 
     def test_calls_fail_at_once_while_playwright_mcp_is_down_then_reopen(self) -> None:
@@ -274,7 +275,10 @@ class DeadBrowserTests(unittest.TestCase):
 
         down = self.run_tool("r-1", "browser_snapshot")
         self.assertTrue(down.is_error)
-        self.assertIn("Playwright process exited", down.content)
+        self.assertIn("Playwright process restarted, which closed this request's tab", down.content)
+        new = self.run_tool("r-2", "browser_snapshot")
+        self.assertTrue(new.is_error)
+        self.assertIn("Playwright process exited", new.content)
 
         self.http.portal.call(self.processes.restart)
         up = self.run_tool("r-1", "browser_navigate", url="https://www.pge.com/bill")
