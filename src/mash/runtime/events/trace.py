@@ -318,15 +318,23 @@ def tool_call_preview(tool_name: str, tool_args: Mapping[str, Any]) -> str:
         return run_code_preview(tool_args)
     if not tool_args:
         return tool_name
-    args_preview: list[str] = []
-    for key, value in list(tool_args.items())[:2]:
-        display_value = value
-        if isinstance(display_value, str) and len(display_value) > 40:
-            display_value = display_value[:37] + "..."
-        args_preview.append(f"{key}={display_value}")
+    args_preview = [
+        f"{key}={_argument_preview(value)}" for key, value in list(tool_args.items())[:2]
+    ]
     if len(tool_args) > 2:
         args_preview.append(f"+{len(tool_args) - 2} more")
     return f"{tool_name}({', '.join(args_preview)})"
+
+
+def _argument_preview(value: Any) -> str:
+    """An argument in a few characters: a list as its length, an object as
+    ``{…}``, anything else as its text clipped to 40 characters."""
+    if isinstance(value, (list, tuple)):
+        return f"[{len(value)} item{'' if len(value) == 1 else 's'}]"
+    if isinstance(value, dict):
+        return "{…}"
+    text = str(value)
+    return text if len(text) <= 40 else text[:37] + "..."
 
 
 def _tool_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:

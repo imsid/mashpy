@@ -53,7 +53,8 @@
   its last line, and a null value removes it. Mash gives keys and values no
   meaning.
   - `worklist_create(name, goal)`, `worklist_put(name, entries)`,
-    `worklist_get(name, keys?, prefix?)`, `worklist_list()`,
+    `worklist_get(name, keys?, prefix?, limit?, offset?, keys_only?)`,
+    `worklist_list()`,
     `worklist_remove(name)`. Each runs one fixed Python script through
     `/sandbox/exec`, as the agent's user in its folder. A put holds a `flock`
     on the worklist's `.lock`, so puts from two requests never interleave, and
@@ -61,6 +62,9 @@
     and more than four times as many lines as live keys. Every call first
     deletes the agent's worklists untouched for the spec's
     `worklist_retention_days()` (30 by default).
+  - `worklist_get` returns at most `limit` entries (100 by default) from
+    `offset`, sorted by key, with `total` matched and `next_offset` when more
+    remain; `keys_only` returns the keys without values.
   - A tool argument `{"$worklist": {"name", "prefix", "limit"?, "offset"?}}`
     becomes the list of current values whose keys start with `prefix`, sorted
     by key, then cut by `offset` and `limit` (`fill_worklist_refs`). The

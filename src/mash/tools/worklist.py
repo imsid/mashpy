@@ -56,6 +56,8 @@ _NAME_ERROR = (
 )
 _TIMEOUT = 60
 _RELAY_TIMEOUT = 240.0
+# The most entries one worklist_get returns when the model sets no limit.
+_GET_LIMIT = 100
 
 # Runs in the sandbox as the agent's user, in its folder. The request comes on
 # stdin as JSON; the answer goes to stdout as one JSON object, {"error": ...}
@@ -191,12 +193,24 @@ if op == "get":
     keys = request.get("keys")
     prefix = request.get("prefix")
     state = live(log_lines(path))
-    entries = {
-        key: {"value": line["value"], "updated_ts": line["updated_ts"]}
+    matched = [
+        (key, line)
         for key, line in sorted(state.items())
         if (keys is None or key in keys) and (prefix is None or key.startswith(prefix))
-    }
-    done({"entries": entries})
+    ]
+    offset = request.get("offset") or 0
+    page = matched[offset:offset + request["limit"]]
+    answer = {"total": len(matched)}
+    if request.get("keys_only"):
+        answer["keys"] = [key for key, _ in page]
+    else:
+        answer["entries"] = {
+            key: {"value": line["value"], "updated_ts": line["updated_ts"]}
+            for key, line in page
+        }
+    if offset + len(page) < len(matched):
+        answer["next_offset"] = offset + len(page)
+    done(answer)
 
 if op == "list":
     worklists = []
@@ -279,6 +293,13 @@ def _check_name(args: Mapping[str, Any]) -> str:
     if not isinstance(name, str) or not _NAME.match(name):
         raise WorklistError(_NAME_ERROR)
     return name
+
+
+def _check_whole_number(label: str, number: Any, *, minimum: int) -> None:
+    if number is not None and (
+        isinstance(number, bool) or not isinstance(number, int) or number < minimum
+    ):
+        raise WorklistError(f"{label} must be a whole number of at least {minimum}")
 
 
 _NAME_PARAM = {
@@ -372,7 +393,11 @@ class WorklistPutTool(_WorklistTool):
         "failed turn loses nothing already written. To pass recorded values to another "
         "tool without retyping them, give that tool's argument "
         '{"$worklist": {"name": ..., "prefix": ..., "limit"?: ..., "offset"?: ...}}: it '
-        "becomes the list of current values whose keys start with prefix, sorted by key."
+        "becomes the list of current values whose keys start with prefix, sorted by key. "
+        "So store each item another tool will take under its own key, with a shared "
+        "prefix and zero-padded numbers or ids (save:0001, save:0002), and its value in "
+        "exactly the shape that tool's argument takes for one item. Never store many "
+        "items in one value: a reference then passes one list holding a list."
     )
     parameters = {
         "type": "object",
@@ -418,8 +443,12 @@ class WorklistPutTool(_WorklistTool):
 class WorklistGetTool(_WorklistTool):
     name = "worklist_get"
     description = (
-        "Read a worklist's current values: the keys asked for, the keys that start "
-        "with prefix, or all of them. Each comes with the time it was last written."
+        "Read a worklist's current values, sorted by key: the keys asked for, the keys "
+        "that start with prefix, or all of them. Each comes with the time it was last "
+        f"written. At most limit entries come back ({_GET_LIMIT} by default), from "
+        "offset; total says how many matched, and next_offset where the next page "
+        "starts. keys_only returns just the keys: use it to see what a large "
+        "worklist holds before reading values."
     )
     parameters = {
         "type": "object",
@@ -427,6 +456,9 @@ class WorklistGetTool(_WorklistTool):
             "name": _NAME_PARAM,
             "keys": {"type": "array", "items": {"type": "string"}},
             "prefix": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1},
+            "offset": {"type": "integer", "minimum": 0},
+            "keys_only": {"type": "boolean"},
         },
         "required": ["name"],
     }
@@ -441,7 +473,21 @@ class WorklistGetTool(_WorklistTool):
             raise WorklistError("keys must be a list of strings")
         if prefix is not None and not isinstance(prefix, str):
             raise WorklistError("prefix must be a string")
-        return await self._call({"op": "get", "name": name, "keys": keys, "prefix": prefix})
+        limit = args.get("limit")
+        offset = args.get("offset")
+        _check_whole_number("limit", limit, minimum=1)
+        _check_whole_number("offset", offset, minimum=0)
+        return await self._call(
+            {
+                "op": "get",
+                "name": name,
+                "keys": keys,
+                "prefix": prefix,
+                "limit": _GET_LIMIT if limit is None else limit,
+                "offset": offset or 0,
+                "keys_only": bool(args.get("keys_only")),
+            }
+        )
 
 
 class WorklistListTool(_WorklistTool):
@@ -528,10 +574,10 @@ async def fill_worklist_refs(
             raise WorklistError(f"{argument}: {WORKLIST_REF} needs a string prefix")
         limit, offset = ref.get("limit"), ref.get("offset")
         for label, number in (("limit", limit), ("offset", offset)):
-            if number is not None and (
-                isinstance(number, bool) or not isinstance(number, int) or number < 0
-            ):
-                raise WorklistError(f"{argument}: {label} must be a whole number")
+            try:
+                _check_whole_number(label, number, minimum=0)
+            except WorklistError as exc:
+                raise WorklistError(f"{argument}: {exc}") from None
         answer = await _run(
             relay,
             {"op": "values", "name": name, "prefix": prefix, "limit": limit, "offset": offset},
