@@ -65,14 +65,12 @@ from .render import (
     Fragments,
     OutputPrinter,
     RichRenderer,
-    ToolLine,
     clip,
     fmt_tokens,
     live_rows,
     prompt_style_rules,
     rule,
     status_bar,
-    tool_display,
 )
 from .sessions import PICKER_HINT, PICKER_LIMIT, session_options, session_title
 from .slash import register_default_commands
@@ -215,7 +213,6 @@ class Repl:
         debug: bool = False,
         app_name: str = "mash",
         theme: Mapping[str, str] | None = None,
-        tool_lines: Mapping[str, ToolLine] | None = None,
         new_session: Callable[[], str] = new_session_id,
         list_sessions: Callable[[], list[str] | None] = lambda: None,
         console: Console | None = None,
@@ -229,15 +226,12 @@ class Repl:
         self.app_name = app_name
         # The detail level: each model turn and tool results.
         self.detail = debug
-        self.tool_lines = tool_lines
         # Makes the id of the session /new starts.
         self.new_session = new_session
         # The ids of the sessions /resume may list; None for all of the app's.
         self.list_sessions = list_sessions
         self.renderer = RichRenderer(console, theme=theme)
-        self.printer = OutputPrinter(
-            self.renderer, detail=lambda: self.detail, tool_lines=tool_lines
-        )
+        self.printer = OutputPrinter(self.renderer, detail=lambda: self.detail)
         self.command_registry = CommandRegistry(
             agent_id=target.agent_id,
             event_logger=RemoteCommandEventLogger(
@@ -450,7 +444,6 @@ class Repl:
             self.now(),
             width,
             queued=self.queue,
-            tool_lines=self.tool_lines,
         )
         return rows + rule(width) + [("", "\n"), ("class:prompt", PROMPT)]
 
@@ -954,20 +947,24 @@ class Repl:
     def _approval_calls(self, interaction: Interaction) -> list[ToolCall]:
         """The tool calls an approval is about, from the turn that asked.
 
-        Only calls the prompt names are returned: other calls of the turn need
-        no approval.
+        Only the calls the interaction lists are returned: other calls of the
+        turn need no approval.
         """
-        view = interaction.view
-        prompt = str(interaction.payload.get("prompt") or "")
+        asked = {
+            str(call.get("id") or "")
+            for call in list(interaction.payload.get("tool_calls") or [])
+            if isinstance(call, dict)
+        }
         return [
             ToolCall(
                 call_id=call["id"],
                 name=call["name"],
                 arguments=call["arguments"],
                 started_at=self.now(),
+                preview=call["preview"],
             )
-            for call in view.pending_tool_calls
-            if call["name"] in prompt
+            for call in interaction.view.pending_tool_calls
+            if call["id"] in asked
         ]
 
     async def _ask(self, interaction: Interaction) -> Any:
@@ -999,11 +996,8 @@ class Repl:
             )
 
         if interaction_type == "approval":
+            # The prompt names each call by its preview.
             calls = self._approval_calls(interaction)
-            for call in calls:
-                self.renderer.muted(
-                    "    " + escape(tool_display(call, self.tool_lines))
-                )
             choices: list[tuple[Any, str]] = [
                 ("approve", "Approve"),
                 ("deny", "Deny"),
@@ -1143,9 +1137,6 @@ class Repl:
         if isinstance(output, Interaction):
             prompt = str(output.payload.get("prompt") or "Input required:")
             self.renderer.section(escape(prompt))
-            if str(output.payload.get("type") or "") == "approval":
-                for call in self._approval_calls(output):
-                    self.renderer.muted("    " + escape(tool_display(call, self.tool_lines)))
             return
         if isinstance(output, Ack):
             if output.payload.get("timed_out"):

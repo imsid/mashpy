@@ -39,10 +39,10 @@ def renderer(width: int = 80, **kwargs: Any) -> tuple[RichRenderer, io.StringIO]
     return RichRenderer(console), buffer
 
 
-def printed(*events: dict[str, Any], detail: bool = False, tool_lines=None, view=None) -> str:
+def printed(*events: dict[str, Any], detail: bool = False, view=None) -> str:
     """What the printer writes for a request's events."""
     out, buffer = renderer(100)
-    printer = OutputPrinter(out, detail=lambda: detail, tool_lines=tool_lines)
+    printer = OutputPrinter(out, detail=lambda: detail)
     view = view or RequestView(agent_id="primary", request_id="r-1", started_at=0.0)
     for event in events:
         for output in reduce(view, event, 10.0):
@@ -177,16 +177,11 @@ def test_a_table_prints_its_headers_and_rows() -> None:
     assert "Agent" in text and "energy" in text and "Review" in text
 
 
-def test_tool_display_uses_the_preview_or_the_apps_own_line() -> None:
+def test_tool_display_uses_the_stamped_preview_or_the_default() -> None:
     call = ToolCall("t1", "search", {"query": "pge march"}, started_at=0.0)
     assert tool_display(call) == "search(query=pge march)"
-    code = ToolCall("t2", "run_code", {"language": "shell", "code": "ls -la\npwd"}, 0.0)
-    assert tool_display(code) == "$ ls -la ..."
-    lines = {"search": lambda args: f"Searching for {args['query']}"}
-    assert tool_display(call, lines) == "Searching for pge march"
-    # A line function that fails or returns nothing falls back to the preview.
-    assert tool_display(call, {"search": lambda args: args["missing"]}) == "search(query=pge march)"
-    assert tool_display(call, {"search": lambda args: ""}) == "search(query=pge march)"
+    stamped = ToolCall("t2", "run_code", {"code": "ls"}, 0.0, preview="$ ls")
+    assert tool_display(stamped) == "$ ls"
 
 
 def test_default_level_prints_one_line_per_tool_and_the_answer() -> None:
@@ -211,7 +206,7 @@ def test_a_fast_tool_shows_no_duration() -> None:
 def test_a_failed_tool_shows_the_last_line_of_a_traceback() -> None:
     traceback = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: boom\n'
     text = printed(
-        tool_start("t1", "run_code", {"language": "python", "code": "x"}),
+        tool_start("t1", "run_code", {"language": "python", "code": "x"}, preview="python: x"),
         tool_end("t1", "run_code", content=traceback, is_error=True),
     )
     assert text.splitlines() == ["  ✗ python: x", "    ValueError: boom"]
@@ -226,7 +221,7 @@ def test_long_code_lines_fold_instead_of_being_cropped() -> None:
 
 def test_a_failed_tool_shows_the_first_line_of_its_error() -> None:
     text = printed(
-        tool_start("t1", "run_code", {"language": "python", "code": "x"}),
+        tool_start("t1", "run_code", {"language": "python", "code": "x"}, preview="python: x"),
         tool_end("t1", "run_code", content="\nNameError: name 'x' is not defined\n  File ...", is_error=True),
     )
     assert text.splitlines() == [
@@ -322,10 +317,10 @@ def test_queued_messages_are_listed_under_the_request() -> None:
     assert rows.splitlines()[1:] == ["  queued: and then this", "  queued: also that"]
 
 
-def test_the_live_row_uses_the_apps_tool_line() -> None:
+def test_the_live_row_uses_the_calls_preview() -> None:
     view = RequestView(agent_id="primary", request_id="r-1", started_at=0.0)
-    reduce(view, tool_start("t1", "search", {"query": "pge"}), 1.0)
-    rows = text_of(live_rows(view, 2.0, 80, tool_lines={"search": lambda a: "Looking up bills"}))
+    reduce(view, tool_start("t1", "search", {"query": "pge"}, preview="Looking up bills"), 1.0)
+    rows = text_of(live_rows(view, 2.0, 80))
     assert "Looking up bills" in rows
 
 

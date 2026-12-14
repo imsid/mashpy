@@ -406,7 +406,7 @@ def test_run_submits_the_message_in_a_new_session() -> None:
     assert {key: value for key, value in kwargs.items() if key != "session_id"} == {
         "app_id": "app-42", "policy_id": "p-1",
         "message": "why was march high", "json_output": False,
-        "theme": None, "tool_lines": None,
+        "theme": None,
     }
     client.list_sessions.assert_not_called()
 

@@ -29,6 +29,8 @@ class ToolCall:
     name: str
     arguments: dict[str, Any]
     started_at: float
+    # The call's one line, as the engine stamped it (``tools/preview.py``).
+    preview: str = ""
     duration_ms: int | None = None
     is_error: bool = False
     result: str = ""
@@ -208,6 +210,7 @@ def _tool_calls(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
             "arguments": dict(call.get("arguments") or {})
             if isinstance(call.get("arguments"), dict)
             else {},
+            "preview": str(call.get("preview") or ""),
         }
         for call in calls
         if isinstance(call, dict)
@@ -303,6 +306,7 @@ def _reduce_trace(view: RequestView, data: Mapping[str, Any], now: float) -> lis
             if isinstance(payload.get("arguments"), Mapping)
             else {},
             started_at=now,
+            preview=str(payload.get("preview") or ""),
         )
         view.running_tools[call.call_id] = call
         view.phase = "tool"

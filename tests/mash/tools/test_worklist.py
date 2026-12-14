@@ -15,10 +15,7 @@ import httpx
 from mash.logging.trace_context import set_request_id, set_session_id
 from mash.sandbox.daemon import run_command
 from mash.tools.worklist import (
-    WorklistError,
     build_worklist_tools,
-    fill_worklist_refs,
-    has_worklist_refs,
 )
 
 
@@ -32,6 +29,15 @@ class _Harness(unittest.IsolatedAsyncioTestCase):
         folder = self.folder
 
         async def relay(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/files"):
+                self.assertEqual(request.url.params["request_id"], "req-1")
+                path = os.path.join(folder, request.url.params["path"])
+                if not os.path.isfile(path):
+                    return httpx.Response(
+                        404, json={"error": {"code": "FILE_NOT_FOUND", "message": "missing"}}
+                    )
+                with open(path, "rb") as fh:
+                    return httpx.Response(200, content=fh.read())
             body = json.loads(request.content)
             self.assertEqual(body["request_id"], "req-1")
             result = await run_command(
@@ -47,12 +53,13 @@ class _Harness(unittest.IsolatedAsyncioTestCase):
             )
 
         client = httpx.AsyncClient
-        patcher = patch(
-            "mash.tools.worklist.httpx.AsyncClient",
-            lambda **kwargs: client(transport=httpx.MockTransport(relay), **kwargs),
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for module in ("worklist", "sandbox"):
+            patcher = patch(
+                f"mash.tools.{module}.httpx.AsyncClient",
+                lambda **kwargs: client(transport=httpx.MockTransport(relay), **kwargs),
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.tools = self._tools()
 
     def _tools(self, retention_days: int = 30) -> dict[str, Any]:
@@ -274,53 +281,6 @@ class WorklistTests(_Harness):
 
         self.assertEqual([w["name"] for w in listed], ["new"])
         self.assertFalse(os.path.exists(self._path("old")))
-
-
-class WorklistRefTests(_Harness):
-    """``$worklist`` references, against the same folder."""
-
-    async def _fill(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        return await fill_worklist_refs(
-            host_api_url="http://host", token="tok", arguments=arguments
-        )
-
-    async def asyncSetUp(self) -> None:
-        await super().asyncSetUp()
-        await self._call("worklist_create", name="job", goal="g")
-        await self._call(
-            "worklist_put",
-            name="job",
-            entries=[{"key": f"decision:{n:03d}", "value": {"n": n}} for n in (2, 0, 1, 3)]
-            + [{"key": "decision:003", "value": None}, {"key": "row:x", "value": "r"}],
-        )
-
-    async def test_a_reference_becomes_the_values_sorted_by_key(self) -> None:
-        ref = {"$worklist": {"name": "job", "prefix": "decision:"}}
-
-        filled = await self._fill({"account": "a", "decisions": ref})
-
-        self.assertEqual(filled, {"account": "a", "decisions": [{"n": 0}, {"n": 1}, {"n": 2}]})
-
-    async def test_offset_and_limit_cut_the_values(self) -> None:
-        ref = {"$worklist": {"name": "job", "prefix": "decision:", "offset": 1, "limit": 1}}
-
-        filled = await self._fill({"decisions": ref})
-
-        self.assertEqual(filled["decisions"], [{"n": 1}])
-
-    async def test_a_missing_worklist_or_prefix_is_an_error(self) -> None:
-        with self.assertRaisesRegex(WorklistError, "no worklist named 'gone'"):
-            await self._fill({"d": {"$worklist": {"name": "gone", "prefix": "x"}}})
-        with self.assertRaisesRegex(WorklistError, "starts with 'nope:'"):
-            await self._fill({"d": {"$worklist": {"name": "job", "prefix": "nope:"}}})
-        with self.assertRaisesRegex(WorklistError, "prefix"):
-            await self._fill({"d": {"$worklist": {"name": "job"}}})
-
-    def test_only_a_bare_reference_counts(self) -> None:
-        self.assertTrue(has_worklist_refs({"d": {"$worklist": {"name": "j", "prefix": "p"}}}))
-        self.assertFalse(has_worklist_refs({"d": {"$worklist": {}, "other": 1}}))
-        self.assertFalse(has_worklist_refs({"d": [1]}))
-        self.assertFalse(has_worklist_refs(None))
 
 
 if __name__ == "__main__":

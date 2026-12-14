@@ -36,7 +36,7 @@ from .client import MashHostClient
 from .commands import Command
 from .config import CLIConfig, load_config, save_config
 from .oneshot import read_message, run_once
-from .render import RichRenderer, ToolLine
+from .render import RichRenderer
 from .session import Repl, Target, new_session_id
 from .sessions import PICKER_HINT, PICKER_LIMIT, session_options, session_title
 
@@ -61,8 +61,6 @@ class App:
     theme: Mapping[str, str] | None = None
     # Slash commands added to the REPL's own.
     commands: Sequence[Command] = ()
-    # Tool name -> (arguments) -> the line shown for a call of that tool.
-    tool_lines: Mapping[str, ToolLine] | None = None
     # Workflow id -> (result) -> None, which prints that workflow's result.
     workflow_renderers: Mapping[str, Callable[[dict[str, Any]], None]] | None = None
     # () -> the id of each session the CLI starts: the REPL without a
@@ -195,14 +193,13 @@ def _resolve_connection(
 def _build_repl(
     app: App, client: MashHostClient, target: Target, *, debug: bool = False
 ) -> Repl:
-    """A REPL with the app's name, theme, tool lines, commands and renderers."""
+    """A REPL with the app's name, theme, commands and renderers."""
     repl = Repl(
         client,
         target,
         debug=debug,
         app_name=app.name,
         theme=app.theme,
-        tool_lines=app.tool_lines,
         new_session=app.new_session,
         list_sessions=app.session_ids,
     )
@@ -809,7 +806,6 @@ def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
                 message=message,
                 json_output=args.json_output,
                 theme=app.theme,
-                tool_lines=app.tool_lines,
             )
 
         if args.command == "workflow":

@@ -156,11 +156,11 @@ def test_tool_calls_print_one_line_each_before_the_answer() -> None:
     assert lines.index("  ✓ search(q=x) 2.5s") < lines.index("Found it.")
 
 
-def test_the_apps_tool_lines_replace_the_preview() -> None:
+def test_the_calls_stamped_preview_replaces_the_default() -> None:
     host = FakeHost()
     host.script(
         "r-1",
-        tool_start("t1", "search", {"q": "x"}),
+        tool_start("t1", "search", {"q": "x"}, preview="Searching for x"),
         tool_end("t1", "search"),
         *simple(),
     )
@@ -168,7 +168,7 @@ def test_the_apps_tool_lines_replace_the_preview() -> None:
     async def script(d: ReplDriver) -> None:
         await d.say("find x")
 
-    d = run(script, host, tool_lines={"search": lambda args: f"Searching for {args['q']}"})
+    d = run(script, host)
     assert "  ✓ Searching for x" in d.output
 
 
@@ -581,7 +581,7 @@ def test_piped_input_ends_at_the_end_of_the_pipe() -> None:
 def test_a_piped_request_that_asks_something_is_cancelled() -> None:
     host = FakeHost()
     gate = Gate()
-    host.script("r-1", interaction("i-1", "approval", "Approve execution of: deploy?"),
+    host.script("r-1", interaction("i-1", "approval", "Approve deploy(env=prod)?"),
                 gate, cancelled())
     original = host.cancel_event
 
@@ -593,7 +593,7 @@ def test_a_piped_request_that_asks_something_is_cancelled() -> None:
     out = _piped("deploy\n", host)
     assert host.cancelled == [("companion", "r-1")]
     assert host.answers == []
-    assert "Approve execution of: deploy?" in out
+    assert "Approve deploy(env=prod)?" in out
     assert "Input is not a terminal, so this cannot be answered." in out
     assert "Request cancelled." in out
 
@@ -863,12 +863,12 @@ def _asking(d: ReplDriver):
     return lambda: d.repl._asking is not None
 
 
-def _approval(host: FakeHost, *before: Any) -> Gate:
+def _approval(host: FakeHost, *before: Any, prompt: str = "Approve deploy(env=prod)?", **extra: Any) -> Gate:
     gate = Gate()
     host.script(
         "r-1",
         *before,
-        interaction("i-1", "approval", "Approve execution of: deploy?"),
+        interaction("i-1", "approval", prompt, **extra),
         gate,
         ack("i-1", "approve"),
         *simple("Deployed."),
@@ -876,9 +876,9 @@ def _approval(host: FakeHost, *before: Any) -> Gate:
     return gate
 
 
-def _answer_approval(keys: str, *before: Any) -> tuple[FakeHost, str]:
+def _answer_approval(keys: str, *before: Any, **extra: Any) -> tuple[FakeHost, str]:
     host = FakeHost()
-    gate = _approval(host, *before)
+    gate = _approval(host, *before, **extra)
 
     async def script(d: ReplDriver) -> None:
         d.type("deploy it" + ENTER)
@@ -897,7 +897,7 @@ def test_enter_approves_and_the_answer_is_posted() -> None:
         {"agent_id": "companion", "request_id": "r-1", "interaction_id": "i-1", "response": "approve"}
     ]
     lines = [line.rstrip() for line in out.splitlines()]
-    assert lines.index("Approve execution of: deploy?") < lines.index("  → approve")
+    assert lines.index("Approve deploy(env=prod)?") < lines.index("  → approve")
     assert "Deployed." in out
 
 
@@ -907,21 +907,21 @@ def test_an_option_is_picked_by_arrow_number_or_first_letter() -> None:
     assert _answer_approval("d" + ENTER)[0].answers[0]["response"] == "deny"
 
 
-def test_an_approval_shows_the_call_and_can_show_all_of_it() -> None:
+def test_an_approval_can_show_all_of_the_calls_it_lists() -> None:
     call = {"id": "t1", "name": "deploy", "arguments": {"env": "prod", "notes": "x" * 300}}
     other = {"id": "t2", "name": "search", "arguments": {"q": "y"}}
     host, out = _answer_approval(
-        "4" + ENTER + ENTER, chat_end("tool_call", tool_calls=[call, other])
+        "4" + ENTER + ENTER,
+        chat_end("tool_call", tool_calls=[call, other]),
+        tool_calls=[{"id": "t1", "name": "deploy", "preview": "deploy(env=prod)"}],
     )
     lines = [line.rstrip() for line in out.splitlines()]
-    # The call the approval names is shown under the question, clipped.
-    shown = lines[lines.index("Approve execution of: deploy?") + 1]
-    assert shown.startswith("    deploy(env=prod")
-    assert "x" * 300 not in shown
-    assert not any(line.startswith("    search(") for line in lines)
-    # "View the full call" prints every argument and asks again.
+    # The prompt names the call by its preview; nothing is printed under it.
+    assert lines[lines.index("Approve deploy(env=prod)?") + 1].strip() != "deploy(env=prod)"
+    # "View the full call" prints every argument of the listed call only.
     assert '"env": "prod"' in out
     assert "x" * 60 in out
+    assert '"q": "y"' not in out
     assert host.answers[0]["response"] == "approve"
 
 
@@ -1120,8 +1120,8 @@ def test_the_question_says_how_many_more_are_waiting() -> None:
     gate = Gate()
     host.script(
         "r-1",
-        interaction("i-1", "approval", "Approve execution of: a?"),
-        interaction("i-2", "approval", "Approve execution of: b?"),
+        interaction("i-1", "approval", "Approve a(env=prod)?"),
+        interaction("i-2", "approval", "Approve b(env=prod)?"),
         gate,
         *simple(),
     )
@@ -1139,7 +1139,7 @@ def test_the_question_says_how_many_more_are_waiting() -> None:
 
     out = run(script, host).output
     assert [a["response"] for a in host.answers] == ["approve", "deny"]
-    assert "Approve execution of: b?" in out
+    assert "Approve b(env=prod)?" in out
 
 
 def test_a_draft_survives_an_interaction_that_arrives_while_typing() -> None:

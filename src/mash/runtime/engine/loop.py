@@ -498,6 +498,11 @@ class RequestRun:
                 options=interaction.get("options"),
                 timeout_seconds=int(interaction.get("timeout_seconds") or 300),
                 step_prefix="interaction",
+                extra=(
+                    {"tool_calls": interaction["tool_calls"]}
+                    if interaction.get("tool_calls")
+                    else None
+                ),
             )
             state = {**state, "interaction_response": response}
 

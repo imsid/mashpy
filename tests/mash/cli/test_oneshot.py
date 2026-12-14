@@ -137,12 +137,12 @@ def test_a_host_that_refuses_the_request_exits_1() -> None:
 
 def test_a_request_that_asks_for_input_is_cancelled_and_exits_2() -> None:
     host = FakeHost()
-    host.script("r-1", interaction("i-1", "approval", "Approve execution of: deploy?"),
+    host.script("r-1", interaction("i-1", "approval", "Approve deploy(env=prod)?"),
                 completed("never"))
     code, out, err = _run(host)
     assert code == EXIT_NEEDS_INPUT
     assert out == ""
-    assert "Approve execution of: deploy?" in err
+    assert "Approve deploy(env=prod)?" in err
     assert host.cancelled == [("companion", "r-1")]
     assert host.answers == []
 

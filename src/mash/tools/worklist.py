@@ -16,8 +16,7 @@ deletes the worklists untouched for the agent's retention days.
 A tool argument can read from a worklist: ``{"$worklist": {"name", "prefix",
 "limit"?, "offset"?}}`` becomes the list of current values whose keys start
 with ``prefix``, sorted by key, then cut by ``offset`` and ``limit``
-(``fill_worklist_refs``). The runtime fills references in before it records
-the model's step, so the approval and the tool see the values.
+(``worklist_values``; ``refs.py`` fills references in).
 """
 
 from __future__ import annotations
@@ -541,49 +540,26 @@ def build_worklist_tools(
     ]
 
 
-def has_worklist_refs(arguments: Any) -> bool:
-    """Whether any top-level argument is a ``$worklist`` reference."""
-    return isinstance(arguments, dict) and any(
-        _is_ref(value) for value in arguments.values()
-    )
+async def worklist_values(*, host_api_url: str, token: str, ref: Any) -> list[Any]:
+    """The values a ``$worklist`` reference names (``refs.fill_refs``).
 
-
-def _is_ref(value: Any) -> bool:
-    return isinstance(value, dict) and set(value) == {WORKLIST_REF}
-
-
-async def fill_worklist_refs(
-    *, host_api_url: str, token: str, arguments: Dict[str, Any]
-) -> Dict[str, Any]:
-    """``arguments`` with each ``$worklist`` reference replaced by its values.
-
-    Raises ``WorklistError`` when a reference is malformed, names no worklist,
-    or matches no key.
+    Raises ``WorklistError`` when the reference is malformed, names no
+    worklist, or matches no key.
     """
-    relay = _Relay(host_api_url, token)
-    filled = dict(arguments)
-    for argument, value in arguments.items():
-        if not _is_ref(value):
-            continue
-        ref = value[WORKLIST_REF]
-        if not isinstance(ref, dict):
-            raise WorklistError(f"{argument}: {WORKLIST_REF} must be an object")
-        name = _check_name(ref)
-        prefix = ref.get("prefix")
-        if not isinstance(prefix, str):
-            raise WorklistError(f"{argument}: {WORKLIST_REF} needs a string prefix")
-        limit, offset = ref.get("limit"), ref.get("offset")
-        for label, number in (("limit", limit), ("offset", offset)):
-            try:
-                _check_whole_number(label, number, minimum=0)
-            except WorklistError as exc:
-                raise WorklistError(f"{argument}: {exc}") from None
-        answer = await _run(
-            relay,
-            {"op": "values", "name": name, "prefix": prefix, "limit": limit, "offset": offset},
-        )
-        filled[argument] = answer["values"]
-    return filled
+    if not isinstance(ref, dict):
+        raise WorklistError(f"{WORKLIST_REF} must be an object")
+    name = _check_name(ref)
+    prefix = ref.get("prefix")
+    if not isinstance(prefix, str):
+        raise WorklistError(f"{WORKLIST_REF} needs a string prefix")
+    limit, offset = ref.get("limit"), ref.get("offset")
+    _check_whole_number("limit", limit, minimum=0)
+    _check_whole_number("offset", offset, minimum=0)
+    answer = await _run(
+        _Relay(host_api_url, token),
+        {"op": "values", "name": name, "prefix": prefix, "limit": limit, "offset": offset},
+    )
+    return answer["values"]
 
 
 __all__ = [
@@ -594,6 +570,5 @@ __all__ = [
     "WORKLISTS_FOLDER",
     "WorklistError",
     "build_worklist_tools",
-    "fill_worklist_refs",
-    "has_worklist_refs",
+    "worklist_values",
 ]

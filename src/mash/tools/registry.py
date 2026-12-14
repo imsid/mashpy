@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import inspect
-from typing import Any, Dict, List, Optional
+import logging
+from typing import Any, Dict, List, Mapping, Optional
 
 from .base import Tool
+from .preview import default_preview, one_line
+
+log = logging.getLogger(__name__)
 
 
 class ToolRegistry:
@@ -74,6 +78,20 @@ class ToolRegistry:
             List of tool names.
         """
         return list(self._tools.keys())
+
+    def preview(self, name: str, arguments: Mapping[str, Any]) -> str:
+        """One line for a call: the tool's own ``preview(args)``, or the default
+        (``preview.py``) when it has none, it fails, or it returns nothing."""
+        own = getattr(self._tools.get(name), "preview", None)
+        if callable(own):
+            try:
+                line = one_line(own(dict(arguments)))
+            except Exception:
+                log.warning("the preview of %s failed", name, exc_info=True)
+                line = ""
+            if line:
+                return line
+        return default_preview(name, arguments)
 
     def tools_requiring_approval(self, names: List[str]) -> List[str]:
         """Return tool names from the given list that require approval."""

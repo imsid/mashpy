@@ -564,8 +564,9 @@ def to_public_event(event: RuntimeEvent) -> dict[str, Any]:
             "schema": event.payload.get("schema"),
             "timeout_seconds": event.payload.get("timeout_seconds"),
         }
-        # A browser handoff's live-view link and when it lapses.
-        for field_name in ("url", "expires_at"):
+        # A browser handoff's live-view link and when it lapses; the calls an
+        # approval asks about, each with its preview.
+        for field_name in ("url", "expires_at", "tool_calls"):
             if field_name in event.payload:
                 data[field_name] = event.payload[field_name]
         return {"event": "request.interaction.create", "data": data}

@@ -134,7 +134,7 @@ def test_chat_end_reports_reasoning_tokens_and_thinking() -> None:
 
 def test_a_tool_call_turn_keeps_its_calls_for_an_approval() -> None:
     v = view()
-    calls = [{"id": "t1", "name": "deploy", "arguments": {"env": "prod"}}]
+    calls = [{"id": "t1", "name": "deploy", "arguments": {"env": "prod"}, "preview": "Deploy to prod"}]
     (step,) = apply(v, chat_end("tool_call", tool_calls=calls))
     assert step.tool_names == ("deploy",)
     assert v.pending_tool_calls == calls
@@ -216,7 +216,7 @@ def test_a_tool_result_made_of_blocks_is_read_as_text() -> None:
 def test_an_interaction_waits_and_its_ack_resumes() -> None:
     v = view()
     apply(v, delta("Before asking"))
-    outputs = apply(v, interaction("i-1", "approval", "Approve execution of: deploy?"))
+    outputs = apply(v, interaction("i-1", "approval", "Approve deploy(env=prod)?"))
     assert outputs[0] == Text(v, "Before asking")
     assert isinstance(outputs[1], Interaction)
     assert outputs[1].payload["interaction_id"] == "i-1"
