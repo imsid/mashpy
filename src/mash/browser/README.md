@@ -34,7 +34,10 @@ workflow code ─────► ctx.browser() ───────────
 - `daemon.py`: `BrowserDaemon`, the app `mash browser serve` runs in each
   browser container. It is Playwright MCP's client, with one MCP session per
   request (`PlaywrightMCPSession`), and the first call of a request opens a tab
-  for it, since every session sees every tab. Each call's result is shaped for
+  for it, since every session sees every tab. The daemon turns on focus emulation for
+  each request's tab over its own CDP connection, so a tab that is not in
+  front stays visible and its clicks don't time out (Playwright MCP attaches
+  with `noDefaults`, which leaves it off). Each call's result is shaped for
   the model (`shape_result`): the snapshot file an action names is read in, the
   generated Playwright code is dropped, downloads are listed by id and name,
   and the page goes between `<web-content>` tags. Each download is listed

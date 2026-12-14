@@ -72,6 +72,12 @@ class BrowserDaemonTests(unittest.TestCase):
         # The tab Chromium started with is untouched; each request has its own.
         self.assertEqual(urls, ["about:blank", "https://www.pge.com/", "https://www.pge.com/bill"])
 
+    def test_each_requests_tab_is_kept_visible(self) -> None:
+        self.call("r-1", "browser_navigate", url="https://www.pge.com/")
+        self.call("r-2", "browser_navigate", url="https://www.pge.com/bill")
+
+        self.assertEqual(self.browser.cdp.kept_visible, {t.id for t in self.browser.tabs[1:]})
+
     def test_action_results_carry_the_page_inline_as_web_content(self) -> None:
         result = self.call("r-1", "browser_navigate", url="https://www.pge.com/")
 
