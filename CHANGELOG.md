@@ -9,6 +9,13 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.49.1](https://github.com/imsid/mashpy/compare/mashpy-v0.49.0...mashpy-v0.49.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **browser:** report late downloads and fail fast when Playwright MCP dies ([#340](https://github.com/imsid/mashpy/issues/340)) ([f0465a5](https://github.com/imsid/mashpy/commit/f0465a51bff684ddc00b03eac4b5beebc09f413a))
+
 ## [0.49.0](https://github.com/imsid/mashpy/compare/mashpy-v0.48.0...mashpy-v0.49.0) (2026-12-14)
 
 
