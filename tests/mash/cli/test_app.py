@@ -39,7 +39,6 @@ def _main(app: App, argv: list[str], saved: CLIConfig | None = None):
 
 def test_an_app_opens_its_repl_on_its_own_target_identity_and_look() -> None:
     hello = Command(name="hello", help="Say hello", handler=lambda ctx, args: None)
-    lines = {"search": lambda args: "searching"}
     app = App(
         name="fudge",
         default_base_url="http://127.0.0.1:8001",
@@ -47,7 +46,6 @@ def test_an_app_opens_its_repl_on_its_own_target_identity_and_look() -> None:
         default_policy="fudge-policy",
         theme={"accent": "green"},
         commands=[hello],
-        tool_lines=lines,
         workflow_renderers={"export": print},
     )
     code, shell, made = _main(app, [])
@@ -63,7 +61,6 @@ def test_an_app_opens_its_repl_on_its_own_target_identity_and_look() -> None:
         "debug": False,
         "app_name": "fudge",
         "theme": {"accent": "green"},
-        "tool_lines": lines,
         "new_session": app.new_session,
         "list_sessions": app.session_ids,
     }

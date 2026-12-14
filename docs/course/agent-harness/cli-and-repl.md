@@ -53,17 +53,16 @@ prompt told it to, and the folder rules enter the conversation. It calls
 tool runs and the REPL asks you:
 
 ```text
-Approve execution of: move_file?
-    move_file(src=invoice-march.pdf, dest=Documents/invoice-march.pdf)
+Approve move_file(src=invoice-march.pdf, dest=Documents/invoice-march.pdf)?
 ❯ Approve
   Deny
   Skip
   View the full call
 ```
 
-The line under the question is the planned call. `View the full call` prints
-its arguments as JSON. If the model plans several moves in one step, the one
-question covers all of them and lists each call.
+The question names the planned call by its preview. `View the full call`
+prints its arguments as JSON. If the model plans several moves in one step,
+the one question covers all of them and lists each call on its own line.
 
 Approve a few. Each approved move happens in `./downloads` on your machine as
 it runs:

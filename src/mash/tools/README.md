@@ -67,15 +67,25 @@
     remain; `keys_only` returns the keys without values.
   - A tool argument `{"$worklist": {"name", "prefix", "limit"?, "offset"?}}`
     becomes the list of current values whose keys start with `prefix`, sorted
-    by key, then cut by `offset` and `limit` (`fill_worklist_refs`). The
-    engine fills references in before it records the step on `chat.end`, so
-    the approval, `execute_tool.start` and a recovered request see the values;
-    the model's own message keeps the reference. A reference that cannot be
-    filled is an error result for that call.
+    by key, then cut by `offset` and `limit` (`worklist_values`, filled in by
+    `refs.py`).
   The runtime registers the five tools per request, with the request's app
   and policy, when the request has a sandbox, and adds `WORKLIST_PROMPT` to
   that request's system prompt after the agent's own. A spec that registers a
   tool with one of these names fails to start on a host with sandboxes.
+- `refs.py`: argument references. A top-level tool argument that is exactly
+  `{"$worklist": {...}}` or `{"$file": "<path>"}` is replaced by the value it
+  names: a worklist's values (above), or a file in the agent's sandbox folder,
+  read through `/sandbox/files`. A `.json` file becomes its parsed value and a
+  `.jsonl` file the list of its lines' values, blank lines skipped; other
+  files, files over 4 MiB and JSON that does not parse are refused. The engine
+  fills references in before it records the step on `chat.end`, so the
+  approval, the preview, `execute_tool.start` and a recovered request see the
+  values; the model's own message keeps the reference. A reference that cannot
+  be filled is an error result for that call. The `run_code` description
+  tells the model to hand files it built to tools this way.
+- `preview.py`: the default one-line preview of a tool call (see Tool
+  Previews).
 - `browser.py`: the browser tools, for an agent whose spec lists sites
   (`browser_sites()`) on a host with browsers. They run nothing locally: each
   call goes to the host's `/browser` relay with the agent's token and the
@@ -128,6 +138,14 @@ class DeployTool:
 If the user responds `"approve"`, the tool executes normally. If `"deny"` or `"skip"`, or the interaction times out, the tool call is skipped and the agent receives an error result indicating denial. Any other answer is refused with `400 INVALID_RESPONSE` and the interaction stays open.
 
 The approval check is automatic — no additional wiring is needed beyond setting the attribute. The registry exposes `tools_requiring_approval(names)` for the runtime to query which tools in a planned step need consent.
+
+The approval names each call by its preview (next section): `"Approve <preview>?"` for one call, or `"Approve these calls?"` and one `- <preview>` line per call. The interaction also carries `tool_calls`, a list of `{id, name, preview}` for the calls it asks about, so a client can show them or look up their full arguments in the step's `chat.end`.
+
+## Tool Previews
+
+Every tool call has one line, its preview, shown in the CLI while it runs and when it ends, in an approval and in traces. A tool may give its own by defining `preview(args) -> str` (on `FunctionTool`, the `preview` field). Write what the call will do, for example `"348 rows: Travel → Commute (Clipper 160, FasTrak 86, …)"`. `preview.py` holds the default for a tool without one, which also covers a preview that raises or returns nothing: the tool's name and first two arguments, with a list shown as `[n items]`, an object as `{…}` and text cut at 40 characters. `ToolRegistry.preview(name, args)` picks one and makes it a single line of at most 200 characters. `run_code` defines its own: `$ <first line>`.
+
+The engine computes each call's preview after it fills in references, so a preview describes the real values. It stamps it on the call in `chat.end` (`tool_calls[i].preview`) and on `execute_tool.start` (`preview`). Clients read the stamped line and do not compute their own.
 
 ## AskUser
 

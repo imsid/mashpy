@@ -36,9 +36,10 @@ matches the resolved URL. The app and policy fall back to `default_app` and
 the resolved connection, app and policy.
 
 `commands` takes extra `Command` objects; a handler receives `CLIContext`
-and a list of arguments, and may be synchronous or async. `tool_lines` maps
-tool names to functions taking the arguments dict and returning a display
-line. `workflow_renderers` maps workflow ids to result callbacks.
+and a list of arguments, and may be synchronous or async. The line shown for a
+tool call, in the live row, the printed output and an approval, is the
+preview the engine stamps on the call: the tool's own `preview(args)`, or
+its name and first two arguments (`mash.tools.preview`). `workflow_renderers` maps workflow ids to result callbacks.
 `theme` overrides the shared palette (`accent`, `agent`, `ok`, `error`,
 `warn`, `muted`, `info`) in Rich output and the live input area. By default
 the CLI prints in the terminal's own color, with only bold and italic. `name` also

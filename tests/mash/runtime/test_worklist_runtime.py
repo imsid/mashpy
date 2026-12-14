@@ -1,5 +1,6 @@
-"""Worklists in the request loop: the tools and prompt line per request, and
-``$worklist`` references filled in before the step is recorded."""
+"""Worklists in the request loop: the tools and prompt line per request,
+references filled in before the step is recorded, and the previews and
+approval prompt made from the filled-in calls."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ import asyncio
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -19,9 +21,11 @@ from mash.runtime import AgentRuntime, AgentSpec
 from mash.runtime.events import RuntimeEventType
 from mash.skills.registry import SkillRegistry
 from mash.testing.runtime_fixtures import TEST_IDENTITY
-from mash.tools.base import ToolResult
+from mash.runtime.engine.steps import _with_previews, with_approval
+from mash.tools.base import FunctionTool, ToolResult
 from mash.tools.registry import ToolRegistry
-from mash.tools.worklist import WORKLIST_PROMPT, WORKLIST_TOOL_NAMES, WorklistError
+from mash.tools.refs import RefError
+from mash.tools.worklist import WORKLIST_PROMPT, WORKLIST_TOOL_NAMES
 
 REF = {"$worklist": {"name": "nov-review", "prefix": "decision:", "limit": 100}}
 VALUES = [{"hash_id": "a", "category": "Shopping"}, {"hash_id": "b", "category": "Home"}]
@@ -40,6 +44,10 @@ class _SaveTool:
     async def execute(self, args: dict[str, Any]) -> ToolResult:
         self.calls.append(args)
         return ToolResult.success(f"saved {len(args['decisions'])}")
+
+    def preview(self, args: dict[str, Any]) -> str:
+        decisions = args["decisions"]
+        return f"{len(decisions)} decisions: " + ", ".join(d["hash_id"] for d in decisions)
 
     def to_llm_format(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "input_schema": self.parameters}
@@ -128,12 +136,12 @@ class WorklistRuntimeTests(unittest.IsolatedAsyncioTestCase):
         async def fill(*, host_api_url: str, token: str, arguments: dict[str, Any]):
             self.fills.append(arguments)
             if fail:
-                raise WorklistError("no worklist named 'nov-review'")
+                raise RefError("no worklist named 'nov-review'")
             return {**arguments, "decisions": VALUES}
 
         for target in (
             patch("mash.runtime.factory.request_sandbox", return_value=sandbox),
-            patch("mash.runtime.engine.steps.fill_worklist_refs", side_effect=fill),
+            patch("mash.runtime.engine.steps.fill_refs", side_effect=fill),
         ):
             target.start()
             self.addCleanup(target.stop)
@@ -195,6 +203,9 @@ class WorklistRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat_end.payload["tool_calls"][0]["arguments"], {"decisions": VALUES})
         [start] = self._events(events, RuntimeEventType.EXECUTE_TOOL_START)
         self.assertEqual(start.payload["arguments"], {"decisions": VALUES})
+        # The preview is the tool's own, from the filled-in values.
+        self.assertEqual(chat_end.payload["tool_calls"][0]["preview"], "2 decisions: a, b")
+        self.assertEqual(start.payload["preview"], "2 decisions: a, b")
         # The model's own message keeps the reference, not the values.
         [call_block] = [
             block
@@ -214,6 +225,69 @@ class WorklistRuntimeTests(unittest.IsolatedAsyncioTestCase):
         [end] = self._events(events, RuntimeEventType.EXECUTE_TOOL_END)
         self.assertTrue(end.payload["result"]["is_error"])
         self.assertIn("no worklist named 'nov-review'", end.payload["result"]["content"])
+
+
+class ApprovalPromptTests(unittest.TestCase):
+    """The approval names each call it asks about by its preview."""
+
+    def _runtime(self) -> Any:
+        tools = ToolRegistry()
+        for name, approve in (("deploy", True), ("search", False), ("drop", True)):
+            tools.register(
+                FunctionTool(
+                    name,
+                    "d",
+                    {"type": "object"},
+                    _noop,
+                    requires_approval=approve,
+                    preview=(lambda args: f"Deploy {args['env']}") if name == "deploy" else None,
+                )
+            )
+        return SimpleNamespace(agent=SimpleNamespace(tools=tools))
+
+    def test_one_call_is_named_in_the_question(self) -> None:
+        runtime = self._runtime()
+        action = _with_previews(
+            runtime,
+            {
+                "tool_calls": [
+                    {"id": "c1", "name": "deploy", "arguments": {"env": "prod"}},
+                    {"id": "c2", "name": "search", "arguments": {"q": "x"}},
+                ]
+            },
+        )
+
+        interaction = with_approval(runtime, action)["interaction"]
+
+        self.assertEqual(interaction["prompt"], "Approve Deploy prod?")
+        self.assertEqual(
+            interaction["tool_calls"], [{"id": "c1", "name": "deploy", "preview": "Deploy prod"}]
+        )
+
+    def test_several_calls_are_listed(self) -> None:
+        runtime = self._runtime()
+        action = _with_previews(
+            runtime,
+            {
+                "tool_calls": [
+                    {"id": "c1", "name": "deploy", "arguments": {"env": "prod"}},
+                    {"id": "c2", "name": "drop", "arguments": {"rows": [1, 2, 3]}},
+                ]
+            },
+        )
+
+        prompt = with_approval(runtime, action)["interaction"]["prompt"]
+
+        self.assertEqual(prompt, "Approve these calls?\n- Deploy prod\n- drop(rows=[3 items])")
+
+    def test_no_call_needing_approval_asks_nothing(self) -> None:
+        runtime = self._runtime()
+        action = {"tool_calls": [{"id": "c2", "name": "search", "arguments": {}}]}
+        self.assertNotIn("interaction", with_approval(runtime, action))
+
+
+async def _noop(args: dict[str, Any]) -> ToolResult:
+    return ToolResult.success("ok")
 
 
 if __name__ == "__main__":

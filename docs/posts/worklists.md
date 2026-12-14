@@ -165,6 +165,13 @@ list of lists.
 The model writes a few dozen tokens no matter how many values the reference
 fills in, and the values come from the log exactly as they were written.
 
+The same step takes a file. If the analyst builds the 40 tags with code, it
+writes them to `tags.jsonl`, one tag per line, and calls
+`save_tags(tags={"$file": "tags.jsonl"})`. A `.json` file becomes its value
+and a `.jsonl` file the list of its lines. A `$file` reference also works for
+`worklist_put`: `entries={"$file": "entries.jsonl"}` writes entries built
+by code without the model typing them.
+
 ## What happens underneath
 
 The worklist tools run one fixed Python script in the sandbox. Each call goes
@@ -201,7 +208,8 @@ sequenceDiagram
 ```
 
 Recording the filled-in arguments on `chat.end` means three things. An
-approval for `save_tags` shows Alice the 40 tags. `execute_tool.start` holds
+approval for `save_tags` is about the 40 tags: the call's preview is made
+from them, and the full call shows each one. `execute_tool.start` holds
 the values the tool ran with. A request recovered after a crash runs the tool
 with the same values, read from the event log, even if the worklist changed
 since. The model's own message in the transcript keeps the short reference,

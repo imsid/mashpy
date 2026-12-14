@@ -23,12 +23,8 @@ from ...logging.trace_context import (
 )
 from ...otel import semconv
 from ...tools.sandbox import write_sandbox_file
-from ...tools.worklist import (
-    WORKLIST_PROMPT,
-    WorklistError,
-    fill_worklist_refs,
-    has_worklist_refs,
-)
+from ...tools.refs import RefError, fill_refs, has_refs
+from ...tools.worklist import WORKLIST_PROMPT
 from ...tools.tool_results import SAVED_TO, result_file_path
 from .. import context as context_helpers
 from .. import factory as factory_helpers
@@ -114,9 +110,10 @@ def _tool_attributes(tool_call: ToolCall) -> dict[str, Any]:
     }
 
 
-def _tool_start_payload(tool_call: ToolCall) -> dict[str, Any]:
+def _tool_start_payload(tool_call: ToolCall, *, preview: str) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "arguments": dict(tool_call.arguments or {}),
+        "preview": preview,
         "attributes": _tool_attributes(tool_call),
     }
     return payload
@@ -602,9 +599,10 @@ async def plan_request_step(
     # Filled in before chat.end, so the approval, execute_tool.start and a
     # recovered request all see the values. The assistant blocks keep the
     # reference: the model's context never holds the values twice.
-    action_payload = await _fill_action_worklist_refs(
+    action_payload = await _fill_action_refs(
         runtime, action_payload, policy=workflow_state.get("policy")
     )
+    action_payload = _with_previews(runtime, action_payload)
     await append_runtime_event(
         runtime,
         RuntimeEvent(
@@ -627,19 +625,19 @@ async def plan_request_step(
     )
 
 
-async def _fill_action_worklist_refs(
+async def _fill_action_refs(
     runtime: "AgentRuntime",
     action_payload: dict[str, Any],
     *,
     policy: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """The action with each tool call's ``$worklist`` references filled in.
+    """The action with each tool call's references (``refs.py``) filled in.
 
     A reference that cannot be filled stays as it is; running the call tries
     again and returns the error to the model (``_execute_and_record_tool_call``).
     """
     calls = list(action_payload.get("tool_calls") or [])
-    if not any(has_worklist_refs((call or {}).get("arguments")) for call in calls):
+    if not any(has_refs((call or {}).get("arguments")) for call in calls):
         return action_payload
     sandbox = factory_helpers.request_sandbox(runtime, policy)
     if sandbox is None:
@@ -648,16 +646,16 @@ async def _fill_action_worklist_refs(
     filled = []
     for call in calls:
         arguments = (call or {}).get("arguments")
-        if has_worklist_refs(arguments):
+        if has_refs(arguments):
             try:
                 call = {
                     **call,
-                    "arguments": await fill_worklist_refs(
+                    "arguments": await fill_refs(
                         host_api_url=host_api_url, token=token, arguments=arguments
                     ),
                 }
-            except WorklistError as exc:
-                log.info("could not fill the worklist reference of %s: %s", call.get("id"), exc)
+            except RefError as exc:
+                log.info("could not fill a reference of %s: %s", call.get("id"), exc)
         filled.append(call)
     return {**action_payload, "tool_calls": filled}
 
@@ -669,21 +667,60 @@ def _is_empty_final(plan_payload: dict[str, Any]) -> bool:
     ).strip()
 
 
-def with_approval(runtime: "AgentRuntime", action_payload: dict[str, Any]) -> dict[str, Any]:
-    """The action with its approval interaction, when a call needs one."""
-    tool_call_names = [
-        str(tc.get("name") or "")
-        for tc in list(action_payload.get("tool_calls") or [])
-        if isinstance(tc, dict)
-    ]
-    needs_approval = runtime.agent.tools.tools_requiring_approval(tool_call_names)
-    if not needs_approval:
+def _with_previews(runtime: "AgentRuntime", action_payload: dict[str, Any]) -> dict[str, Any]:
+    """The action with each tool call's one line (``tools/preview.py``) as
+    ``preview``, from its filled-in arguments."""
+    calls = action_payload.get("tool_calls")
+    if not calls:
         return action_payload
+    return {
+        **action_payload,
+        "tool_calls": [
+            {
+                **call,
+                "preview": runtime.agent.tools.preview(
+                    str(call.get("name") or ""), dict(call.get("arguments") or {})
+                ),
+            }
+            if isinstance(call, dict)
+            else call
+            for call in calls
+        ],
+    }
+
+
+def with_approval(runtime: "AgentRuntime", action_payload: dict[str, Any]) -> dict[str, Any]:
+    """The action with its approval interaction, when a call needs one.
+
+    The prompt names each call by its preview, and ``tool_calls`` lists the
+    calls asked about, so a client can show them or their full arguments.
+    """
+    calls = [tc for tc in list(action_payload.get("tool_calls") or []) if isinstance(tc, dict)]
+    needs_approval = set(
+        runtime.agent.tools.tools_requiring_approval([str(tc.get("name") or "") for tc in calls])
+    )
+    asked = [tc for tc in calls if str(tc.get("name") or "") in needs_approval]
+    if not asked:
+        return action_payload
+    lines = [
+        str(tc.get("preview") or "")
+        or runtime.agent.tools.preview(str(tc.get("name") or ""), tc.get("arguments") or {})
+        for tc in asked
+    ]
+    prompt = (
+        f"Approve {lines[0]}?"
+        if len(lines) == 1
+        else "Approve these calls?\n" + "\n".join(f"- {line}" for line in lines)
+    )
     return {
         **action_payload,
         "interaction": {
             "type": "approval",
-            "prompt": f"Approve execution of: {', '.join(needs_approval)}?",
+            "prompt": prompt,
+            "tool_calls": [
+                {"id": str(tc.get("id") or ""), "name": str(tc.get("name") or ""), "preview": line}
+                for tc, line in zip(asked, lines)
+            ],
             "timeout_seconds": 300,
         },
     }
@@ -789,7 +826,10 @@ async def record_tool_start(
             step_key=f"execute_tool.start.{loop_index}.{tool_call.id}",
             event_type=RuntimeEventType.EXECUTE_TOOL_START.value,
             dedupe_key=f"tool.call.started.{loop_index}.{tool_call.id}",
-            payload=_tool_start_payload(tool_call),
+            payload=_tool_start_payload(
+                tool_call,
+                preview=runtime.agent.tools.preview(tool_call.name, tool_call.arguments),
+            ),
         ),
     )
 
@@ -848,7 +888,7 @@ async def _execute_and_record_tool_call(
         "loop_index": loop_index,
         "tool_call": tool_call,
     }
-    unfilled = await _fill_call_worklist_refs(runtime, tool_call, policy=policy)
+    unfilled = await _fill_call_refs(runtime, tool_call, policy=policy)
     if isinstance(unfilled, ToolCall):
         tool_call = ids["tool_call"] = unfilled
         unfilled = None
@@ -883,26 +923,26 @@ async def _execute_and_record_tool_call(
     return result_payload
 
 
-async def _fill_call_worklist_refs(
+async def _fill_call_refs(
     runtime: "AgentRuntime", tool_call: ToolCall, *, policy: dict[str, Any] | None
 ) -> ToolCall | ContextToolResult | None:
-    """A call still holding ``$worklist`` references, filled in; or the error
+    """A call still holding references (``refs.py``), filled in; or the error
     the model gets when they cannot be; None when the call holds none."""
-    if not has_worklist_refs(tool_call.arguments):
+    if not has_refs(tool_call.arguments):
         return None
     sandbox = factory_helpers.request_sandbox(runtime, policy)
     if sandbox is None:
         return ContextToolResult(
             tool_call_id=tool_call.id,
-            content="$worklist references need a sandbox, and this request has none",
+            content="$worklist and $file references need a sandbox, and this request has none",
             is_error=True,
         )
     host_api_url, token = sandbox
     try:
-        arguments = await fill_worklist_refs(
+        arguments = await fill_refs(
             host_api_url=host_api_url, token=token, arguments=tool_call.arguments
         )
-    except WorklistError as exc:
+    except RefError as exc:
         return ContextToolResult(tool_call_id=tool_call.id, content=str(exc), is_error=True)
     return ToolCall(id=tool_call.id, name=tool_call.name, arguments=arguments)
 
@@ -1376,7 +1416,8 @@ async def emit_interaction_create(
             event_type=RuntimeEventType.INTERACTION_START.value,
             dedupe_key=f"interaction.create.{interaction_id}",
             payload={
-                # Type-specific fields: a browser handoff's url and expires_at.
+                # Type-specific fields: a browser handoff's url and expires_at, an
+                # approval's tool_calls (id, name, preview).
                 **dict(extra or {}),
                 "interaction_id": interaction_id,
                 "type": interaction_type,

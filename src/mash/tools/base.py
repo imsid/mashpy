@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Protocol
+from typing import Any, Callable, Dict, List, Optional, Protocol
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,10 @@ class Tool(Protocol):
     # must not interleave should set this False. Tools that omit the attribute
     # are treated as parallel-safe.
     parallel_safe: bool
+    # Optional: ``preview(args) -> str``, the tool's own one line for a call,
+    # shown in the CLI, the approval and traces (``preview.py``). Write what the
+    # call will do, e.g. "348 rows: Travel → Commute". A tool without one gets
+    # its name and first two arguments.
 
     async def execute(self, args: Dict[str, Any]) -> ToolResult:
         """Execute the tool with the given arguments.
@@ -87,6 +91,8 @@ class FunctionTool:
     _executor: Callable[[Dict[str, Any]], Awaitable[ToolResult]]
     requires_approval: bool = False
     parallel_safe: bool = True
+    # (arguments) -> the call's one line; None shows the default.
+    preview: Optional[Callable[[Dict[str, Any]], str]] = None
 
     async def execute(self, args: Dict[str, Any]) -> ToolResult:
         """Execute the tool with the given arguments."""
