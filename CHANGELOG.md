@@ -9,6 +9,23 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.49.0](https://github.com/imsid/mashpy/compare/mashpy-v0.48.0...mashpy-v0.49.0) (2026-12-14)
+
+
+### Features
+
+* **tools:** $file references and tool-owned call previews ([#337](https://github.com/imsid/mashpy/issues/337)) ([745ffae](https://github.com/imsid/mashpy/commit/745ffae79ba043b9dde419502421af287ec6e6e0))
+
+
+### Bug Fixes
+
+* **tools:** short previews for list arguments; page worklist_get ([#335](https://github.com/imsid/mashpy/issues/335)) ([f3c58e9](https://github.com/imsid/mashpy/commit/f3c58e9c907235f9644a64ba1f487534719861e2))
+
+
+### Documentation
+
+* **posts:** add a Worklists post under Architecture ([#333](https://github.com/imsid/mashpy/issues/333)) ([5c3a2fb](https://github.com/imsid/mashpy/commit/5c3a2fb3f4ca5655df8346ddb1576d85a35d1a61))
+
 ## [0.48.0](https://github.com/imsid/mashpy/compare/mashpy-v0.47.0...mashpy-v0.48.0) (2026-12-13)
 
 
