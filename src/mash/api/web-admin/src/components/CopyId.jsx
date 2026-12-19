@@ -1,5 +1,7 @@
 import { useState } from 'react';
 
+import { shortId } from '../lib/format.js';
+
 const CopyIcon = () => (
   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
     <rect x="9" y="9" width="13" height="13" rx="2" />
@@ -32,13 +34,20 @@ export function CopyButton({ getValue, value, className = '' }) {
   );
 }
 
-// Full, untruncated identifier with a copy-to-clipboard affordance. Ids
-// (session_id, trace_id) are never truncated so they can be copied verbatim.
-export function CopyId({ value, className = '' }) {
+// Identifier with a copy-to-clipboard affordance. By default the full id is
+// shown untruncated (detail views). With `short`, only the last segment of a
+// composite id is shown on one line (tables); hovering shows the full id and
+// the copy button still copies the whole thing.
+export function CopyId({ value, className = '', short = false }) {
   if (!value) return <span className="text-slate-300">—</span>;
   return (
     <span className={`inline-flex items-center gap-1.5 ${className}`}>
-      <code className="break-all font-mono text-xs text-slate-600">{value}</code>
+      <code
+        className={`${short ? 'whitespace-nowrap' : 'break-all'} font-mono text-xs text-slate-600`}
+        title={short ? String(value) : undefined}
+      >
+        {short ? shortId(value) : value}
+      </code>
       <CopyButton value={value} />
     </span>
   );
