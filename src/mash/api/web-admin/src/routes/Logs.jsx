@@ -30,9 +30,9 @@ const COMMAND_EVENT = {
 // TRACE_STATUS lives in lib/trace.js — the drawer renders the same chips.
 
 // Refresh control that spins its glyph while the request is in flight.
-function RefreshButton({ state }) {
+function RefreshButton({ state, onClick = state.reload }) {
   return (
-    <Button variant="ghost" onClick={state.reload} disabled={state.loading}>
+    <Button variant="ghost" onClick={onClick} disabled={state.loading}>
       <span className={state.loading ? 'inline-block animate-spin' : 'inline-block'}>↻</span>
       Refresh
     </Button>
@@ -115,6 +115,7 @@ function SessionEntry({
   onSelectTrace,
   activeTraceId,
   statusFilter,
+  refreshKey,
   wide,
 }) {
   const tracesState = useApi(
@@ -126,7 +127,7 @@ function SessionEntry({
             limit: 100,
           })
         : Promise.resolve(null),
-    [expanded, session.session_id, statusFilter],
+    [expanded, session.session_id, statusFilter, refreshKey],
   );
 
   const traces = useMemo(() => {
@@ -178,7 +179,7 @@ function SessionEntry({
           </button>
         ))}
       </div>
-      {view === 'board' ? <BoardView sessionId={session.session_id} /> : traceList}
+      {view === 'board' ? <BoardView sessionId={session.session_id} refreshKey={refreshKey} /> : traceList}
     </div>
   );
 
@@ -292,6 +293,13 @@ function SessionsTab({ agentId, workflowId, initialSession, initialTrace }) {
   const [statusFilter, setStatusFilter] = useState('');
   const [jumpError, setJumpError] = useState('');
   const openedTrace = useRef('');
+  // Bumped on Refresh so an open session refetches its traces and board too;
+  // those fetches live in SessionEntry and stay mounted across a reload.
+  const [refreshKey, setRefreshKey] = useState(0);
+  const refresh = () => {
+    state.reload();
+    setRefreshKey((k) => k + 1);
+  };
 
   // Deep links (from Feedback / Overview) carry a session to focus on.
   useEffect(() => {
@@ -380,7 +388,7 @@ function SessionsTab({ agentId, workflowId, initialSession, initialTrace }) {
           </Select>
         </FilterField>
         <FilterActions>
-          <RefreshButton state={state} />
+          <RefreshButton state={state} onClick={refresh} />
           {jumpError ? <span className="text-xs text-rose-600">{jumpError}</span> : null}
         </FilterActions>
       </FilterBar>
@@ -415,6 +423,7 @@ function SessionsTab({ agentId, workflowId, initialSession, initialTrace }) {
                   onSelectTrace={setSelected}
                   activeTraceId={selected?.trace_id}
                   statusFilter={statusFilter}
+                  refreshKey={refreshKey}
                 />
               ));
               if (!wide) return <div className="space-y-2">{entries}</div>;
