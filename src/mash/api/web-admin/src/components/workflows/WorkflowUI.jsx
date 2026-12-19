@@ -223,15 +223,16 @@ export function RunTable({ runs, onSelect, showWorkflow = false, showSchedule = 
         ...(showWorkflow ? [{
           key: 'workflow_id', header: 'Workflow', primary: true, render: (run) => <Mono>{run.workflow_id}</Mono>,
         }] : []),
-        { key: 'started', header: 'Started', render: (run) => formatTime(run.started_at || run.created_at) },
+        { key: 'started', header: 'Started', render: (run) => (
+          <span className="whitespace-nowrap">{formatTime(run.started_at || run.created_at)}</span>
+        ) },
         { key: 'duration', header: 'Duration', render: (run) => formatStepDuration(run) },
         ...(showSchedule ? [{
           key: 'schedule',
           header: 'Schedule',
-          render: (run) => (run.schedule_id ? <CopyId value={run.schedule_id} /> : 'once'),
+          render: (run) => (run.schedule_id ? <CopyId value={run.schedule_id} short /> : 'once'),
         }] : []),
-        { key: 'run_id', header: 'Run ID', primary: true, render: (run) => <CopyId value={run.run_id} /> },
-        { key: 'dedup_key', header: 'Dedup key', render: (run) => run.dedup_key || muted },
+        { key: 'run_id', header: 'Run ID', primary: true, render: (run) => <CopyId value={run.run_id} short /> },
         {
           key: 'error',
           header: 'Error',

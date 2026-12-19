@@ -44,3 +44,11 @@ export function formatDuration(ms) {
 export function tokensInOut(input, output) {
   return `${compactNumber(input)}→${compactNumber(output)}`;
 }
+
+// Last segment of a composite id (workflow-run:default:<wf>:<token>-<n> is
+// shown as <token>-<n> in tables). Ids without a separator pass through.
+export function shortId(value) {
+  const text = String(value ?? '');
+  const cut = text.lastIndexOf(':');
+  return cut >= 0 && cut < text.length - 1 ? text.slice(cut + 1) : text;
+}
