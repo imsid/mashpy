@@ -32,13 +32,20 @@ export function CopyButton({ getValue, value, className = '' }) {
   );
 }
 
-// Full, untruncated identifier with a copy-to-clipboard affordance. Ids
-// (session_id, trace_id) are never truncated so they can be copied verbatim.
-export function CopyId({ value, className = '' }) {
+// Identifier with a copy-to-clipboard affordance. The copy is always the full
+// id. `short` shows only its last `:` segment on one line, with the full id on
+// hover, for tables whose ids repeat a long prefix (workflow runs, schedules).
+export function CopyId({ value, short = false, className = '' }) {
   if (!value) return <span className="text-slate-300">—</span>;
+  const text = short ? String(value).split(':').pop() : value;
   return (
     <span className={`inline-flex items-center gap-1.5 ${className}`}>
-      <code className="break-all font-mono text-xs text-slate-600">{value}</code>
+      <code
+        className={`font-mono text-xs text-slate-600 ${short ? 'whitespace-nowrap' : 'break-all'}`}
+        title={short ? value : undefined}
+      >
+        {text}
+      </code>
       <CopyButton value={value} />
     </span>
   );
