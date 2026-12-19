@@ -9,6 +9,15 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.49.2](https://github.com/imsid/mashpy/compare/mashpy-v0.49.1...mashpy-v0.49.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **admin:** keep workflow run rows on one line ([#349](https://github.com/imsid/mashpy/issues/349)) ([0854ccf](https://github.com/imsid/mashpy/commit/0854ccfb4091757a20ac9a1c7de8ea5d2ea94cb1))
+* **admin:** refresh an expanded session's traces and board on Logs ([#347](https://github.com/imsid/mashpy/issues/347)) ([6e9eaed](https://github.com/imsid/mashpy/commit/6e9eaed9b29e27e85840ebd00c70f60fc6596808))
+* **browser:** keep each request's tab visible so its clicks don't time out ([#343](https://github.com/imsid/mashpy/issues/343)) ([6d6c961](https://github.com/imsid/mashpy/commit/6d6c961c0e148b8cafafb75990378ed645764237))
+
 ## [0.49.1](https://github.com/imsid/mashpy/compare/mashpy-v0.49.0...mashpy-v0.49.1) (2026-12-14)
 
 
