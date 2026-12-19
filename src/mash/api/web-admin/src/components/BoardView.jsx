@@ -293,9 +293,9 @@ function headroomValue(board) {
   return { value: `over ${compactNumber(-board.headroom)}`, hint: 'the summary runs after this turn' };
 }
 
-export function BoardView({ sessionId }) {
-  const boardState = useApi(() => api.getBoard(sessionId), [sessionId]);
-  const entriesState = useApi(() => readAllEntries(sessionId), [sessionId]);
+export function BoardView({ sessionId, refreshKey = 0 }) {
+  const boardState = useApi(() => api.getBoard(sessionId), [sessionId, refreshKey]);
+  const entriesState = useApi(() => readAllEntries(sessionId), [sessionId, refreshKey]);
   const [open, setOpen] = useState(null);
 
   return (
