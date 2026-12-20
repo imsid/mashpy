@@ -33,7 +33,7 @@ from mash.core.llm import LLMProvider, OSSCompatibleProvider
 from mash.core.llm.types import LLMRequest, LLMResponse
 from mash.runtime import AgentMetadata, AgentSpec, HostBuilder
 from mash.runtime.structured_output import serialize_structured_output
-from mash.testing.runtime_fixtures import build_spec, metadata
+from mash.testing.runtime_fixtures import build_spec
 from mash.workflows import AgentStep, CodeStep, StepContext, WorkflowSpec
 
 
@@ -55,13 +55,13 @@ class MasherSpecTests(unittest.TestCase):
         return build_spec(agent_id="primary", response_text="primary-ok")
 
     def test_builder_registers_masher_only_with_enable_evals(self) -> None:
-        plain = HostBuilder().agent(self._primary_spec(), metadata=metadata()).build()
+        plain = HostBuilder().agent(self._primary_spec()).build()
         self.assertEqual(plain.list_agents(), ["primary", "workflow-manager", "companion"])
         self.assertEqual(plain.get_workflow_registry().list(), [])
 
         host = (
             HostBuilder()
-            .agent(self._primary_spec(), metadata=metadata())
+            .agent(self._primary_spec())
             .enable_evals()
             .build()
         )
@@ -384,7 +384,7 @@ class MasherBuilderTests(unittest.TestCase):
                 host = (
                     HostBuilder()
                     .enable_evals()
-                    .agent(self._primary_spec(), metadata=metadata())
+                    .agent(self._primary_spec())
                     .build()
                 )
                 try:
@@ -421,7 +421,7 @@ class MasherBuilderTests(unittest.TestCase):
                 host = (
                     HostBuilder()
                     .enable_evals()
-                    .agent(self._primary_spec(), metadata=metadata())
+                    .agent(self._primary_spec())
                     .build()
                 )
                 try:
@@ -463,7 +463,7 @@ class MasherBuilderTests(unittest.TestCase):
                 host = (
                     HostBuilder()
                     .enable_evals()
-                    .agent(self._primary_spec(), metadata=metadata())
+                    .agent(self._primary_spec())
                     .workflow(explicit)
                     .build()
                 )
@@ -487,7 +487,7 @@ class MasherBuilderTests(unittest.TestCase):
                 host = (
                     HostBuilder()
                     .enable_evals()
-                    .agent(self._primary_spec(), metadata=metadata())
+                    .agent(self._primary_spec())
                     .build()
                 )
                 try:

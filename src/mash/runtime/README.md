@@ -25,7 +25,7 @@ Import the public API from `mash.runtime`:
 - `Host`: the deployed agents and workflows, and the unit of deploy; every event starts on the built-in `companion`, which routes it to one of the host's member agents (the built-in `workflow-manager` among them) or answers it
 - `HostBuilder`: host construction API
 - `AgentClient`: client for one addressable runtime
-- `AgentMetadata`: agent self-description supplied at registration
+- `AgentMetadata`: an agent's self-description, returned by its spec's `build_metadata()`; `examples` go under the agent in the companion's prompt, and `companion_visible=False` keeps a member off the companion's list
 
 Everything else under `src/mash/runtime` is internal implementation detail unless a test is explicitly targeting internals.
 
@@ -614,13 +614,14 @@ loop and has no tools (`engine/route.py`):
    workflow manager the same way, with `picked_by` `workflow`. The manager
    reports on it.
 3. Any other message: the companion records the board position it read on
-   `mash.context_load.end` and makes one structured output call. Its system
-   prompt is built from the host's members: the instructions, then each member
-   agent's metadata, with the host's workflows listed under the workflow
-   manager. It is the same for every request on the host, and the board,
+   `mash.context_load.end` and calls its spec's `decide`, by default one
+   structured output call. Its system prompt is built from the spec's
+   `instructions()` and the host's members: the instructions, the output
+   paragraph, then each visible member agent's metadata with its examples,
+   with the host's workflows listed under the workflow manager. It is the same for every request on the host, and the board,
    given as messages after it, only grows between summaries, so the call's
-   prefix stays cached. The output is `{"route", "answer"}`: `route` is a
-   member agent id or `answer`.
+   prefix stays cached. The decision is recorded as `{"route", "answer"}`:
+   `route` is a visible member agent id or `answer`.
 4. An agent id: it submits that agent's request through `/h2a` in its own
    session, with the message unchanged, an id from
    `routed_request_id(request_id)` and a parent of kind `conversation` whose
@@ -630,12 +631,12 @@ loop and has no tools (`engine/route.py`):
 5. `answer`: the companion writes its own board entry (the message and the
    answer) and ends with the answer as its text.
 
-The call's output is an event with the dedupe key `route.completed`, and the
+The decision is an event with the dedupe key `route.completed`, and the
 routed request's id comes from the companion's, so a recovered request makes
 no second call and starts no second request. The board is compacted after a
 turn ends (`EventService`): once the last entry's `board_tokens` reaches the
 companion's `compaction_token_threshold` (100k), the companion's model writes
-a summary entry.
+a summary entry with the spec's `compaction_prompt()`.
 
 The workflow manager (`mash.agents.workflow_manager`) is a member agent on
 every host. It runs the normal request loop with `manage_workflow` (run a

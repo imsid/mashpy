@@ -43,18 +43,6 @@ Always answer with the structured output the request demands.
 """
 
 
-def build_cortex_agent_metadata() -> AgentMetadata:
-    return AgentMetadata(
-        display_name="Cortex Agent",
-        description="Built-in curator of per-app Cortex memory.",
-        capabilities=["app memory curation"],
-        usage_guidance=(
-            "This agent powers the cortex-build workflow, which builds one app's "
-            "Cortex from its conversations."
-        ),
-    )
-
-
 class CortexAgentSpec(AgentSpec):
     """Tool-less curator; the workflow's code steps read and write Cortex."""
 
@@ -63,6 +51,17 @@ class CortexAgentSpec(AgentSpec):
 
     def get_agent_id(self) -> str:
         return CORTEX_AGENT_ID
+
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Cortex Agent",
+            description="Built-in curator of per-app Cortex memory.",
+            capabilities=["app memory curation"],
+            usage_guidance=(
+                "This agent powers the cortex-build workflow, which builds one app's "
+                "Cortex from its conversations."
+            ),
+        )
 
     def build_tools(self) -> ToolRegistry:
         return ToolRegistry()
@@ -88,4 +87,4 @@ class CortexAgentSpec(AgentSpec):
         return False
 
 
-__all__ = ["CORTEX_AGENT_ID", "CortexAgentSpec", "build_cortex_agent_metadata"]
+__all__ = ["CORTEX_AGENT_ID", "CortexAgentSpec"]

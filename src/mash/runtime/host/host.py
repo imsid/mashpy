@@ -136,18 +136,22 @@ class Host:
         self,
         definition: AgentSpec,
         *,
-        metadata: AgentMetadata | None,
         agent_id: str | None = None,
         member: bool = False,
     ) -> str:
-        """Register an agent; a ``member`` is one the companion routes to."""
+        """Register an agent with its spec's metadata; a ``member`` is one the
+        companion routes to."""
         resolved_agent_id = (agent_id or definition.get_agent_id()).strip()
         if not resolved_agent_id:
             raise ValueError("agent_id is required")
         if resolved_agent_id in self._registered:
             raise ValueError(f"agent '{resolved_agent_id}' is already registered")
+        metadata = definition.build_metadata()
         if metadata is None:
-            raise ValueError(f"agent '{resolved_agent_id}' metadata is required")
+            raise ValueError(
+                f"agent '{resolved_agent_id}' has no metadata: its spec's "
+                "build_metadata() must return AgentMetadata"
+            )
 
         self._registered[resolved_agent_id] = AgentRegistration(
             agent_id=resolved_agent_id,

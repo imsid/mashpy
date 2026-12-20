@@ -84,8 +84,8 @@ It is off until the host asks for it:
 ```python
 host = (
     HostBuilder()
-    .agent(AnalystAgent(), metadata=analyst_metadata)
-    .agent(ResearchAgent(), metadata=research_metadata)
+    .agent(AnalystAgent())
+    .agent(ResearchAgent())
     .workflow(WEEKLY_METRICS)
     .enable_cortex(profile_max_chars=4000)
     .build()

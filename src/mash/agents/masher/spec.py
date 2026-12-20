@@ -65,30 +65,6 @@ Always answer with the structured output the request demands.
 """
 
 
-def build_eval_agent_metadata() -> AgentMetadata:
-    return AgentMetadata(
-        display_name="Eval Agent",
-        description="Built-in synthetic eval dataset and rubric generator.",
-        capabilities=["synthetic eval dataset and rubric generation"],
-        usage_guidance=(
-            "This agent powers the gen-synthetic-evals workflow. Inspect its spec "
-            "to understand the generation step."
-        ),
-    )
-
-
-def build_eval_judge_agent_metadata() -> AgentMetadata:
-    return AgentMetadata(
-        display_name="Eval Judge",
-        description="Built-in rubric-based evaluator for experiment outputs.",
-        capabilities=["rubric-based eval output judging"],
-        usage_guidance=(
-            "This agent is invoked by the run-experiment workflow to score one "
-            "host output against an eval rubric."
-        ),
-    )
-
-
 def _model_override(prefix: str, provider: str, fallback: str) -> str:
     return os.getenv(
         f"{prefix}_{provider}_MODEL",
@@ -151,6 +127,17 @@ class EvalAgentSpec(AgentSpec):
     def get_agent_id(self) -> str:
         return EVAL_AGENT_ID
 
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Eval Agent",
+            description="Built-in synthetic eval dataset and rubric generator.",
+            capabilities=["synthetic eval dataset and rubric generation"],
+            usage_guidance=(
+                "This agent powers the gen-synthetic-evals workflow. Inspect its spec "
+                "to understand the generation step."
+            ),
+        )
+
     def build_tools(self) -> ToolRegistry:
         # Generation and judging are pure structured-output tasks; the
         # deterministic work (trace analysis, artifact writes, eval
@@ -188,6 +175,17 @@ class EvalJudgeAgentSpec(AgentSpec):
     def get_agent_id(self) -> str:
         return EVAL_JUDGE_AGENT_ID
 
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Eval Judge",
+            description="Built-in rubric-based evaluator for experiment outputs.",
+            capabilities=["rubric-based eval output judging"],
+            usage_guidance=(
+                "This agent is invoked by the run-experiment workflow to score one "
+                "host output against an eval rubric."
+            ),
+        )
+
     def build_tools(self) -> ToolRegistry:
         return ToolRegistry()
 
@@ -217,6 +215,4 @@ __all__ = [
     "EVAL_JUDGE_AGENT_ID",
     "EvalAgentSpec",
     "EvalJudgeAgentSpec",
-    "build_eval_agent_metadata",
-    "build_eval_judge_agent_metadata",
 ]

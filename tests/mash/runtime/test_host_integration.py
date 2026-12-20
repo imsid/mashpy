@@ -226,6 +226,9 @@ class _MetadataReadingAgentSpec(AgentSpec):
     def get_agent_id(self) -> str:
         return self.agent_id
 
+    def build_metadata(self):
+        return metadata()
+
     def build_tools(self) -> ToolRegistry:
         tools = ToolRegistry()
         tools.register(self.tool)
@@ -302,11 +305,9 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="primary", response_text="primary-ok"),
-                        metadata=metadata(),
                     )
                     .agent(
                         build_spec(agent_id="research", response_text="research-ok"),
-                        metadata=metadata(),
                     )
                     .build()
                 )
@@ -340,7 +341,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 primary_spec = build_spec(agent_id="primary", response_text="primary-ok")
                 host = (
                     HostBuilder()
-                    .agent(primary_spec, metadata=metadata())
+                    .agent(primary_spec)
                     .workflow(
                         WorkflowSpec(
                             workflow_id="changelog",
@@ -395,7 +396,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="worker", response_text="ok"),
-                        metadata=metadata(),
                     )
                     .workflow(
                         WorkflowSpec(
@@ -427,7 +427,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="primary", response_text="primary-ok"),
-                        metadata=metadata(),
                     )
                     .workflow(
                         WorkflowSpec(
@@ -467,7 +466,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 host = HostBuilder().agent(
                     build_spec(agent_id="primary", response_text="primary-ok"),
-                    metadata=metadata(),
                 ).build()
                 host.configure_runtime_database_url("postgresql://test/runtime")
                 await host.start()
@@ -500,7 +498,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 host = HostBuilder().agent(
                     build_spec(agent_id="primary", response_text="primary-ok"),
-                    metadata=metadata(),
                 ).build()
                 with patch(
                     "mash.runtime.client.AgentClient.health",
@@ -525,7 +522,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 )
                 host = (
                     HostBuilder()
-                    .agent(primary_spec, metadata=metadata())
+                    .agent(primary_spec)
                     .workflow(
                         WorkflowSpec(
                             workflow_id="changelog",
@@ -566,7 +563,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="primary", response_text="primary-ok"),
-                        metadata=metadata(),
                     )
                     .workflow(
                         WorkflowSpec(
@@ -665,7 +661,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     host = HostBuilder().agent(
                         build_spec(agent_id="primary", response_text="unused"),
-                        metadata=metadata(),
                     ).build()
                     host.configure_runtime_database_url("postgresql://test/runtime")
                     await host.start()
@@ -702,7 +697,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="research", response_text="research-ok"),
-                        metadata=metadata(),
                     )
                     .build()
                 )
@@ -746,7 +740,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 spec = build_spec(agent_id="primary-app", response_text="answered")
                 host = (
                     HostBuilder()
-                    .agent(spec, metadata=metadata())
+                    .agent(spec)
                     .build()
                 )
                 host.configure_runtime_database_url("postgresql://test/runtime")
@@ -776,7 +770,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                 primary_spec = _MetadataReadingAgentSpec(agent_id="primary-app")
-                host = HostBuilder().agent(primary_spec, metadata=metadata()).build()
+                host = HostBuilder().agent(primary_spec).build()
                 host.configure_runtime_database_url("postgresql://test/runtime")
                 await host.start()
                 try:
@@ -807,7 +801,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     HostBuilder()
                     .agent(
                         build_spec(agent_id="research", response_text="research-ok"),
-                        metadata=metadata(),
                     )
                     .build()
                 )
@@ -834,7 +827,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 research = _MetadataReadingAgentSpec(agent_id="research")
                 host = (
                     HostBuilder()
-                    .agent(research, metadata=metadata())
+                    .agent(research)
                     .build()
                 )
                 host.configure_runtime_database_url("postgresql://test/runtime")
@@ -876,7 +869,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     HostBuilder()
                     .agent(
                         _AskingSpec(agent_id="research", response_text="r"),
-                        metadata=metadata(),
                     )
                     .build()
                 )
@@ -908,7 +900,7 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self._route("research")
         host = (
             HostBuilder()
-            .agent(spec, metadata=metadata())
+            .agent(spec)
             .build()
         )
         host.configure_runtime_database_url("postgresql://test/runtime")
@@ -980,12 +972,11 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
             HostBuilder()
             .agent(
                 build_spec(agent_id="research", response_text="research-ok"),
-                metadata=metadata(),
             )
             .build()
         )
         # Registered on the host but not a member: nothing routes to it.
-        host.register_agent(build_spec(agent_id="other", response_text="other-ok"), metadata=metadata())
+        host.register_agent(build_spec(agent_id="other", response_text="other-ok"))
         host.configure_runtime_database_url("postgresql://test/runtime")
         await host.start()
         accepted = await host.submit_request(
@@ -1057,7 +1048,6 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         response_text="ok",
                         fail_on_message="boom",
                     ),
-                    metadata=metadata(),
                 ).build()
                 host.configure_runtime_database_url("postgresql://test/runtime")
                 await host.start()

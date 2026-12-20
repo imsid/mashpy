@@ -15,12 +15,12 @@ from mash.agents.cortex.routes import cortex_context
 from mash.api import create_app
 from mash.api.config import MashHostConfig
 from mash.runtime import HostBuilder
-from mash.testing.runtime_fixtures import build_spec, metadata
+from mash.testing.runtime_fixtures import build_spec
 
 
 @contextmanager
 def _client(*, cortex: bool = True) -> Iterator[tuple[TestClient, object]]:
-    builder = HostBuilder().agent(build_spec(agent_id="assistant"), metadata=metadata())
+    builder = HostBuilder().agent(build_spec(agent_id="assistant"))
     host = (builder.enable_cortex() if cortex else builder).build()
     config = MashHostConfig(
         runtime_database_url="postgresql://test/runtime"

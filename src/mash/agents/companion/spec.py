@@ -1,18 +1,31 @@
-"""The built-in companion agent, which routes every host request."""
+"""The companion, which routes every host request: the default, and the base
+class of an app's own.
+
+An app replaces the default with a ``CompanionSpec`` subclass registered by
+``HostBuilder.companion()``. It can override ``instructions()``,
+``compaction_prompt()``, ``decide()``, and ``build_llm()`` and
+``build_agent_config()`` as on any spec. It has no tools.
+"""
 
 from __future__ import annotations
 
+import json
 import os
+from dataclasses import dataclass
 
 from mash.agents.masher.spec import _build_eval_llm, _select_eval_agent_provider_kind
 from mash.core.config import AgentConfig
+from mash.core.context import Message
 from mash.core.llm import LLMProvider
+from mash.core.llm.types import LLMRequest, LLMTokenUsage
+from mash.memory.board import BOARD_COMPACTION_PROMPT
+from mash.runtime.errors import retry_transient
 from mash.runtime.host.directory import AgentMetadata
 from mash.runtime.spec import AgentSpec
 from mash.skills.registry import SkillRegistry
 from mash.tools.registry import ToolRegistry
 
-from .routing import INSTRUCTIONS
+from .routing import ANSWER, INSTRUCTIONS, output_schema
 
 COMPANION_AGENT_ID = "companion"
 BOARD_COMPACTION_TOKENS = 100_000
@@ -53,21 +66,6 @@ class _UnconfiguredLLM(LLMProvider):
         del logger, agent_id
 
 
-def build_companion_metadata() -> AgentMetadata:
-    return AgentMetadata(
-        display_name="Companion",
-        description=(
-            "Built-in router: hands each user message to the agent that "
-            "handles it, or answers it itself."
-        ),
-        capabilities=["routing", "answers from the conversation", "board summaries"],
-        usage_guidance=(
-            "Every request to a host goes to it. Hosts do not list it among "
-            "their agents."
-        ),
-    )
-
-
 def _routing_provider_options() -> dict:
     """Low thinking on Gemini: routing needs little, and each call is faster.
 
@@ -80,17 +78,110 @@ def _routing_provider_options() -> dict:
     return {"thinking_level": level} if level else {}
 
 
-class CompanionSpec(AgentSpec):
-    """Routes or answers each host request with one structured output call;
-    it runs no agent loop and has no tools.
+@dataclass(frozen=True)
+class DecideContext:
+    """What ``CompanionSpec.decide`` decides from.
 
-    Its model makes that call and writes a conversation's board summary. The
-    call's system prompt is built per host from its members
-    (``routing.system_prompt``); ``INSTRUCTIONS`` is its first part.
+    ``board`` is the conversation's board as messages, ending with the new
+    message as a user message; ``message`` is the new message's text. ``system_prompt`` is ``instructions()``, the output
+    paragraph, and the host's visible agents with the workflows under the
+    manager. ``routes`` is the visible member agent ids, then ``answer``.
+    """
+
+    message: str
+    board: list[Message]
+    system_prompt: str
+    routes: list[str]
+    llm: LLMProvider
+    config: AgentConfig
+
+
+@dataclass(frozen=True)
+class Route:
+    """Hand the message to ``agent_id``, one of ``DecideContext.routes``.
+
+    ``usage`` is what the decision's model calls spent, summed; ``None``
+    records nothing.
+    """
+
+    agent_id: str
+    usage: LLMTokenUsage | None = None
+
+
+@dataclass(frozen=True)
+class Answer:
+    """Answer the message with ``text``; ``usage`` as on ``Route``."""
+
+    text: str
+    usage: LLMTokenUsage | None = None
+
+
+class CompanionSpec(AgentSpec):
+    """Routes or answers each host request; it runs no agent loop and has no
+    tools.
+
+    ``decide`` makes the choice: by default one structured output call. The
+    runtime builds the call's system prompt per host from
+    ``instructions()`` and the members' metadata, records the decision, and
+    hands off or writes the answer. The same model writes a conversation's
+    board summary with ``compaction_prompt()``.
     """
 
     def get_agent_id(self) -> str:
         return COMPANION_AGENT_ID
+
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Companion",
+            description=(
+                "Built-in router: hands each user message to the agent that "
+                "handles it, or answers it itself."
+            ),
+            capabilities=["routing", "answers from the conversation", "board summaries"],
+            usage_guidance=(
+                "Every request to a host goes to it. Hosts do not list it among "
+                "their agents."
+            ),
+        )
+
+    def instructions(self) -> str:
+        """How the companion decides: the first part of its system prompt.
+
+        The runtime adds the output paragraph and the host's agents after it.
+        """
+        return INSTRUCTIONS
+
+    def compaction_prompt(self) -> str:
+        """The system prompt of a conversation's board summary."""
+        return BOARD_COMPACTION_PROMPT
+
+    async def decide(self, ctx: DecideContext) -> Route | Answer:
+        """Route the message or answer it: one structured output call."""
+        request = LLMRequest(
+            model=ctx.llm.model,
+            system=ctx.system_prompt,
+            messages=[message.to_llm_message() for message in ctx.board],
+            tools=[],
+            max_tokens=ctx.config.max_tokens,
+            temperature=0.0,
+            provider_options={
+                **ctx.config.provider_options,
+                "structured_output": output_schema(ctx.routes),
+            },
+        )
+        response = await retry_transient(lambda: ctx.llm.send(request))
+        if response.stop_reason in {"max_tokens", "refusal", "error"}:
+            raise RuntimeError(f"the companion's call stopped: {response.stop_reason}")
+        try:
+            output = json.loads(response.text)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"the companion's call returned invalid JSON: {exc.msg}") from exc
+        if not isinstance(output, dict):
+            raise RuntimeError("the companion's call must return a JSON object")
+        route = str(output.get("route") or "")
+        if route == ANSWER:
+            return Answer(str(output.get("answer") or ""), usage=response.usage)
+        return Route(route, usage=response.usage)
 
     def build_tools(self) -> ToolRegistry:
         return ToolRegistry()
@@ -110,7 +201,7 @@ class CompanionSpec(AgentSpec):
     def build_agent_config(self) -> AgentConfig:
         return AgentConfig(
             agent_id=COMPANION_AGENT_ID,
-            system_prompt=INSTRUCTIONS,
+            system_prompt=self.instructions(),
             # The board's threshold: the companion summarizes a conversation's
             # board once its entries since the last summary reach this many
             # tokens. The board is in every model call of every request in the
@@ -126,4 +217,4 @@ class CompanionSpec(AgentSpec):
         return False
 
 
-__all__ = ["COMPANION_AGENT_ID", "CompanionSpec", "build_companion_metadata"]
+__all__ = ["COMPANION_AGENT_ID", "Answer", "CompanionSpec", "DecideContext", "Route"]

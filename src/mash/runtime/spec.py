@@ -19,6 +19,7 @@ from ..tools.sandbox import SandboxVariable
 from ..tools.web_search import WebSearchProvider
 
 if TYPE_CHECKING:
+    from .host.directory import AgentMetadata
     from .service import AgentRuntime
 
 
@@ -42,6 +43,14 @@ class AgentSpec(ABC):
     @abstractmethod
     def get_agent_id(self) -> str:
         """Return the stable agent id used for storage, routing, and logs."""
+
+    def build_metadata(self) -> "AgentMetadata | None":
+        """The agent's self-description, which the companion routes by.
+
+        ``HostBuilder.agent()`` requires it. ``None``, the default, suits only
+        an agent a workflow runs, which no message reaches.
+        """
+        return None
 
     def build_memory_store(self) -> MemoryStore:
         """Construct the agent memory store.

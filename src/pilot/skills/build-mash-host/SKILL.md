@@ -12,7 +12,7 @@ The model to keep in mind:
 |---|---|
 | `Host` | The agents and workflows deployed together: the unit of deploy |
 | `companion` | The built-in agent every host has; every event starts on it and it routes the message |
-| `AgentMetadata` | Required self-description registered with every agent; the companion routes by it |
+| `AgentMetadata` | Required self-description each agent's spec returns from `build_metadata()`; the companion routes by it |
 | `HostBuilder` | Fluent builder that registers agents and workflows and builds the `Host` |
 
 Every agent and workflow added on the builder is a member: the companion
@@ -26,30 +26,38 @@ This skill covers the host and routing. For scaffolding each individual agent
 ## Step 1: Register the agents and workflows
 
 ```python
-from mash import AgentMetadata, HostBuilder
+from mash import HostBuilder
 
 
 def build_host():
     return (
         HostBuilder()
-        .agent(BillingAgent(), metadata=AgentMetadata(...))
-        .agent(
-            ResearchAgent(),
-            metadata=AgentMetadata(
-                display_name="Research Agent",
-                description="Handles deep research queries.",
-                capabilities=["web search", "document analysis"],
-                usage_guidance="Research-heavy questions.",
-            ),
-        )
+        .agent(BillingAgent())
+        .agent(ResearchAgent())
         .workflow(MY_PIPELINE)   # optional; the companion can route to it too
         .build()
     )
 ```
 
-`AgentMetadata` is required for every agent; registration rejects an agent
-without it. Write it like routing documentation, not marketing copy: the
-companion's model reads it to decide which agent gets a message. Give each
+Each agent's spec describes it in `build_metadata()`:
+
+```python
+class ResearchAgent(AgentSpec):
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Research Agent",
+            description="Handles deep research queries.",
+            capabilities=["web search", "document analysis"],
+            usage_guidance="Research-heavy questions.",
+            examples=["compare our pricing with the top three competitors"],
+        )
+```
+
+Registration rejects an agent whose spec returns no metadata. Write it like
+routing documentation, not marketing copy: the companion's model reads it to
+decide which agent gets a message. `examples` are listed under the agent in
+the companion's prompt. `companion_visible=False` keeps an agent off that
+list; it is still reached when a message names it. Give each
 workflow `metadata={"display_name": ..., "description": ...}` so the
 companion can choose it. See `build-mash-workflow` for defining them.
 

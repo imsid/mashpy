@@ -9,7 +9,7 @@ from .models import (
     CortexSnapshot,
     EntryChange,
 )
-from .spec import CORTEX_AGENT_ID, CortexAgentSpec, build_cortex_agent_metadata
+from .spec import CORTEX_AGENT_ID, CortexAgentSpec
 from .store import CortexStore
 from .tools import SEARCH_CORTEX_TOOL_NAME, CortexReader, profile_block
 from .workflows import (
@@ -37,7 +37,6 @@ __all__ = [
     "CortexStore",
     "CuratorOutput",
     "EntryChange",
-    "build_cortex_agent_metadata",
     "build_cortex_build_workflow",
     "profile_block",
 ]

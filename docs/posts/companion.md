@@ -30,19 +30,31 @@ builder.
 ```python
 host = (
     HostBuilder()
-    .agent(AnalystAgent(), metadata=AgentMetadata(
-        display_name="Analyst",
-        description="Answers product metrics questions from the analytics replica.",
-        capabilities=["signups", "churn", "revenue", "SQL"],
-        usage_guidance="Questions about the product's own numbers.",
-    ))
-    .agent(ResearchAgent(), metadata=AgentMetadata(...))
+    .agent(AnalystAgent())
+    .agent(ResearchAgent())
     .workflow(WEEKLY_METRICS)
     .build()
 )
 ```
 
+Each agent describes itself in its spec:
+
+```python
+class AnalystAgent(AgentSpec):
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Analyst",
+            description="Answers product metrics questions from the analytics replica.",
+            capabilities=["signups", "churn", "revenue", "SQL"],
+            usage_guidance="Questions about the product's own numbers.",
+            examples=["pull last week's churn", "signups by plan for Q3"],
+        )
+```
+
 Every agent added this way is a member: an agent the companion can route to.
+An agent whose metadata sets `companion_visible=False` is still a member, but
+the companion leaves it off its list and never picks it. A message reaches it
+only by naming it.
 The builder adds two agents the app never writes. `workflow-manager` is a
 member too; it runs the host's workflows. `companion` routes and is never a
 route itself. `enable_evals()` adds its two workflows as members. Its agents,
@@ -80,10 +92,11 @@ and `answer` holds the reply.
 
 The call has three parts, in this order:
 
-1. The system prompt: the instructions, then one entry per member agent with
-   its display name, description, capabilities and usage guidance. The
-   workflow manager's entry lists the host's workflows under it, each with
-   its `display_name` and `description`.
+1. The system prompt: the instructions, the output paragraph, then one entry
+   per visible member agent with its display name, description,
+   capabilities, usage guidance and examples. The workflow manager's entry
+   lists the host's workflows under it, each with its `display_name` and
+   `description`.
 2. The conversation's board, as messages: each entry's message headed with
    `[entry N · author]`, then its reply.
 3. The new message.
@@ -253,6 +266,45 @@ twice. The manager's runs and schedules start under a dedup key made from its
 request id, the model step and the call's arguments, so a recovered manager
 request that makes the same call gets back the run it started. Cancelling the
 event cancels the companion's request and the request it routed to.
+
+## Your own companion
+
+Every host gets the companion above unless the app gives it another. An app's
+companion is a `CompanionSpec` subclass:
+
+```python
+class FrontDesk(CompanionSpec):
+    def instructions(self) -> str:
+        return "You are the team bot's front desk. ..."
+
+    def compaction_prompt(self) -> str:
+        return "Summarize the thread for the analyst and the researcher. ..."
+
+    async def decide(self, ctx: DecideContext) -> Route | Answer:
+        if ctx.message.lower().startswith("sql:"):
+            return Route("analyst")
+        return await super().decide(ctx)
+
+
+host = HostBuilder().agent(AnalystAgent()).agent(ResearchAgent()).companion(FrontDesk()).build()
+```
+
+`instructions()` replaces the first part of the system prompt. The output
+paragraph and the agent list after it are the runtime's: the list comes from
+each agent's metadata, and the output paragraph matches the `{route, answer}`
+schema. `decide` gets the message, the board as messages, the system prompt,
+the routes and the companion's model, and returns a `Route` to one of
+`ctx.routes` or an `Answer`. The default is the one structured output call.
+`build_llm()` and `build_agent_config()` pick the model and the board's
+compaction threshold, as on any spec. `compaction_prompt()` is the board
+summary's system prompt.
+
+The rest stays the runtime's. The companion has no tools, and the build
+refuses one with tools, runtime tools, a sandbox or MCP servers. A message
+that names an agent and a run's exit event skip `decide`. The workflow
+manager is always listed. The decision is recorded on `route.completed` as
+before, so a recovered request doesn't call `decide` again, and a route
+outside `ctx.routes` fails the request.
 
 ## Where agents meet
 

@@ -118,13 +118,15 @@ uv tool install mashpy
 
 **Define your agents:**
 
-Each agent is an `AgentSpec` subclass. It names itself, picks an LLM, and
-declares a system prompt, tools, skills and agent config.
+Each agent is an `AgentSpec` subclass. It names itself, picks an LLM,
+declares a system prompt, tools, skills and agent config, and describes
+itself in `build_metadata()`. The companion reads that description to route
+messages to it.
 
 ```python
 ## my_app/agents.py
 
-from mash import AgentSpec
+from mash import AgentMetadata, AgentSpec
 from mash.core.config import AgentConfig
 from mash.core.llm import AnthropicProvider
 from mash.skills import SkillRegistry
@@ -134,6 +136,15 @@ from mash.tools.registry import ToolRegistry
 class SupportAgent(AgentSpec):
     def get_agent_id(self):
         return "support"
+
+    def build_metadata(self):
+        return AgentMetadata(
+            display_name="Support",
+            description="Answers product and account questions.",
+            capabilities=["product questions", "account help"],
+            usage_guidance="Questions about the product or a user's account.",
+            examples=["how do I reset my password?"],
+        )
 
     def build_tools(self):
         return ToolRegistry()
@@ -154,6 +165,14 @@ class SupportAgent(AgentSpec):
 class ResearchAgent(AgentSpec):
     def get_agent_id(self):
         return "research"
+
+    def build_metadata(self):
+        return AgentMetadata(
+            display_name="Research",
+            description="Handles research-heavy questions in depth.",
+            capabilities=["research", "analysis"],
+            usage_guidance="Use for questions that need digging.",
+        )
 
     def build_tools(self):
         return ToolRegistry()
@@ -243,7 +262,7 @@ built-in companion routes every message to one of them.
 ```python
 ## my_app/host.py
 
-from mash import AgentMetadata, HostBuilder
+from mash import HostBuilder
 
 from .agents import ResearchAgent, SupportAgent
 from .workflows import RESEARCH_BRIEF
@@ -252,24 +271,8 @@ from .workflows import RESEARCH_BRIEF
 def build_host():
     return (
         HostBuilder()
-        .agent(
-            SupportAgent(),
-            metadata=AgentMetadata(
-                display_name="Support",
-                description="Answers product and account questions.",
-                capabilities=["product questions", "account help"],
-                usage_guidance="Questions about the product or a user's account.",
-            ),
-        )
-        .agent(
-            ResearchAgent(),
-            metadata=AgentMetadata(
-                display_name="Research",
-                description="Handles research-heavy questions in depth.",
-                capabilities=["research", "analysis"],
-                usage_guidance="Use for questions that need digging.",
-            ),
-        )
+        .agent(SupportAgent())
+        .agent(ResearchAgent())
         .workflow(RESEARCH_BRIEF)
         .build()
     )

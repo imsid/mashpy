@@ -12,7 +12,7 @@ from mash.agents.workflow_manager.tools import ComposeWorkflowTool, ManageWorkfl
 from mash.logging.trace_context import bound_loop_index, bound_request_id
 from mash.runtime import HostBuilder
 from mash.runtime.client import WorkflowInputError
-from mash.testing.runtime_fixtures import RoutingLLMProvider, build_spec, metadata
+from mash.testing.runtime_fixtures import RoutingLLMProvider, build_spec
 from tests.mash.agents.test_companion_route import (
     RouteTestCase,
     ScriptedManagerLLM,
@@ -192,7 +192,7 @@ class PromptTests(unittest.TestCase):
     def test_the_prompt_lists_the_workflows_with_inputs_and_the_other_agents(self) -> None:
         host = (
             HostBuilder()
-            .agent(build_spec(agent_id="builder"), metadata=metadata())
+            .agent(build_spec(agent_id="builder"))
             .workflow(_workflow())
             .build()
         )

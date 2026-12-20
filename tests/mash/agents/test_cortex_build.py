@@ -27,7 +27,7 @@ from mash.agents.cortex import workflows as cortex_workflows
 from mash.runtime import HostBuilder
 from mash.runtime.events import RuntimeEvent, RuntimeEventType
 from mash.runtime.structured_output import serialize_structured_output
-from mash.testing.runtime_fixtures import DEFAULT_POLICY, build_spec, metadata
+from mash.testing.runtime_fixtures import DEFAULT_POLICY, build_spec
 from mash.workflows import StepContext
 
 TEST_URL = "postgresql://test/runtime"
@@ -348,7 +348,7 @@ class CortexBuildSpecTests(unittest.TestCase):
 
     def test_builder_registers_cortex_agent_and_workflow_only_when_enabled(self) -> None:
         def build(enabled: bool):
-            builder = HostBuilder().agent(build_spec(agent_id="assistant"), metadata=metadata())
+            builder = HostBuilder().agent(build_spec(agent_id="assistant"))
             return (builder.enable_cortex() if enabled else builder).build()
 
         enabled, disabled = build(True), build(False)

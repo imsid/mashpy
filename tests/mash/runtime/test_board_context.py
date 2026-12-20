@@ -185,6 +185,11 @@ class _CompanionSpec(_Spec):
     def get_agent_id(self) -> str:
         return "companion"
 
+    def compaction_prompt(self) -> str:
+        from mash.memory.board import BOARD_COMPACTION_PROMPT
+
+        return BOARD_COMPACTION_PROMPT
+
     def build_agent_config(self):  # type: ignore[override]
         from mash.core.config import AgentConfig
 

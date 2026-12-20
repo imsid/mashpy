@@ -20,7 +20,7 @@ from mash.agents.cortex import (
 from mash.runtime import HostBuilder
 from mash.runtime.agent_process import build_agent_server
 from mash.runtime.factory import build_turn_agent
-from mash.testing.runtime_fixtures import DEFAULT_POLICY, build_spec, metadata
+from mash.testing.runtime_fixtures import DEFAULT_POLICY, build_spec
 
 TEST_URL = "postgresql://test/runtime"
 
@@ -52,7 +52,7 @@ def _reader() -> CortexReader:
 
 
 def _pool(*, cortex: bool):
-    builder = HostBuilder().agent(build_spec(agent_id="assistant"), metadata=metadata())
+    builder = HostBuilder().agent(build_spec(agent_id="assistant"))
     if cortex:
         builder = builder.enable_cortex(profile_max_chars=200)
     return builder.build()

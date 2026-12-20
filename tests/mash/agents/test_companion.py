@@ -6,18 +6,20 @@ import os
 import unittest
 from unittest.mock import patch
 
-from mash.agents.companion import COMPANION_AGENT_ID, CompanionSpec, build_companion_metadata
+from mash.agents.companion import COMPANION_AGENT_ID, CompanionSpec
 from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 from mash.core.llm import AnthropicProvider
-from mash.runtime import HostBuilder
-from mash.testing.runtime_fixtures import build_spec, metadata
+from mash.runtime import AgentMetadata, HostBuilder
+from mash.testing.runtime_fixtures import build_spec
+from mash.tools.ask_user import AskUserTool
+from mash.tools.registry import ToolRegistry
 
 
 def _builder() -> HostBuilder:
     return (
         HostBuilder()
-        .agent(build_spec(agent_id="pilot"), metadata=metadata())
-        .agent(build_spec(agent_id="builder"), metadata=metadata())
+        .agent(build_spec(agent_id="pilot"))
+        .agent(build_spec(agent_id="builder"))
     )
 
 
@@ -57,7 +59,7 @@ class CompanionSpecTests(unittest.TestCase):
         self.assertEqual(spec.build_skills().list_skills(), [])
         self.assertIn("answer", config.system_prompt)
         self.assertIn("workflow-manager", config.system_prompt)
-        self.assertTrue(build_companion_metadata().description)
+        self.assertTrue(CompanionSpec().build_metadata().description)
 
     def test_low_thinking_on_gemini_only(self) -> None:
         base = {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "OPENAI_API_KEY": "", "ANTHROPIC_API_KEY": "", "OSS_BASE_URL": ""}
@@ -86,6 +88,73 @@ class CompanionSpecTests(unittest.TestCase):
             llm = CompanionSpec().build_llm()
         self.assertIsInstance(llm, AnthropicProvider)
         self.assertEqual(llm.model, "claude-test")
+
+
+class _Custom(CompanionSpec):
+    def get_agent_id(self) -> str:
+        return "front-desk"
+
+
+class _WithTools(CompanionSpec):
+    def build_tools(self) -> ToolRegistry:
+        tools = ToolRegistry()
+        tools.register(AskUserTool())
+        return tools
+
+
+class _WithRuntimeTools(CompanionSpec):
+    def enable_runtime_tools(self) -> bool:
+        return True
+
+
+class CustomCompanionBuildTests(unittest.TestCase):
+    def test_a_custom_companion_is_registered_as_the_companion(self) -> None:
+        custom = _Custom()
+        host = _builder().companion(custom).build()
+
+        self.assertIs(host.get_registered_agent_spec(COMPANION_AGENT_ID), custom)
+        self.assertNotIn("front-desk", host.list_registered_agents())
+        self.assertIsInstance(
+            HostBuilder().build().get_registered_agent_spec(COMPANION_AGENT_ID), CompanionSpec
+        )
+
+    def test_the_companion_is_set_once_and_must_be_a_companion_spec(self) -> None:
+        with self.assertRaisesRegex(ValueError, "already set"):
+            HostBuilder().companion(_Custom()).companion(_Custom())
+        with self.assertRaises(TypeError):
+            HostBuilder().companion(build_spec(agent_id="pilot"))  # type: ignore[arg-type]
+
+    def test_a_companion_with_tools_is_refused(self) -> None:
+        for spec in (_WithTools(), _WithRuntimeTools()):
+            with self.subTest(spec=type(spec).__name__), self.assertRaisesRegex(ValueError, "no tools"):
+                HostBuilder().companion(spec).build()
+
+
+class AgentMetadataTests(unittest.TestCase):
+    def test_an_agent_takes_its_metadata_from_its_spec(self) -> None:
+        spec = build_spec(agent_id="pilot")
+        host = HostBuilder().agent(spec).build()
+        self.assertIs(host.get_agent_metadata("pilot"), spec.build_metadata())
+
+    def test_an_agent_without_metadata_is_refused(self) -> None:
+        spec = build_spec(agent_id="pilot")
+        spec.build_metadata = lambda: None  # type: ignore[method-assign]
+        with self.assertRaisesRegex(ValueError, "has no metadata"):
+            HostBuilder().agent(spec).build()
+
+    def test_examples_must_be_non_empty(self) -> None:
+        with self.assertRaisesRegex(ValueError, "examples"):
+            AgentMetadata(
+                display_name="Pilot",
+                description="Flies.",
+                capabilities=["flying"],
+                usage_guidance="Flying.",
+                examples=["fly", " "],
+            )
+
+    def test_the_workflow_manager_is_always_visible(self) -> None:
+        host = _builder().build()
+        self.assertTrue(host.get_agent_metadata(WORKFLOW_MANAGER_AGENT_ID).companion_visible)
 
 
 # --- workflows ---------------------------------------------------------------

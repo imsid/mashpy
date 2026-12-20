@@ -88,8 +88,10 @@ class DeterministicAgentSpec(AgentSpec):
         response_text: str = "ok",
         fail_on_message: str | None = None,
         delay_seconds: float = 0.0,
+        agent_metadata: AgentMetadata | None = None,
     ) -> None:
         self.agent_id = agent_id
+        self.agent_metadata = agent_metadata or metadata()
         self.response_text = response_text
         self.fail_on_message = fail_on_message
         self.delay_seconds = delay_seconds
@@ -101,6 +103,9 @@ class DeterministicAgentSpec(AgentSpec):
 
     def get_agent_id(self) -> str:
         return self.agent_id
+
+    def build_metadata(self) -> AgentMetadata:
+        return self.agent_metadata
 
     def build_tools(self) -> ToolRegistry:
         return ToolRegistry()
@@ -240,12 +245,15 @@ def build_spec(
     response_text: str = "ok",
     fail_on_message: str | None = None,
     delay_seconds: float = 0.0,
-    ) -> DeterministicAgentSpec:
+    agent_metadata: AgentMetadata | None = None,
+) -> DeterministicAgentSpec:
+    """A scripted agent; ``agent_metadata`` defaults to ``metadata()``."""
     return DeterministicAgentSpec(
         agent_id=agent_id,
         response_text=response_text,
         fail_on_message=fail_on_message,
         delay_seconds=delay_seconds,
+        agent_metadata=agent_metadata,
     )
 
 

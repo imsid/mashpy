@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import importlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mash.core.database import resolve_database_url
 from mash.workflows import WorkflowSpec
 
 from ..spec import AgentSpec
 from .host import Host
-from .directory import AgentMetadata
 from .types import AgentRegistration
+
+if TYPE_CHECKING:
+    from mash.agents.companion import CompanionSpec
 
 
 def load_masher_components():
@@ -19,10 +21,8 @@ def load_masher_components():
     return (
         masher.EVAL_AGENT_ID,
         masher.EvalAgentSpec,
-        masher.build_eval_agent_metadata,
         masher.EVAL_JUDGE_AGENT_ID,
         masher.EvalJudgeAgentSpec,
-        masher.build_eval_judge_agent_metadata,
         masher.build_masher_workflows,
     )
 
@@ -35,22 +35,38 @@ class HostBuilder:
         self._workflows: list[WorkflowSpec] = []
         self._cortex: Any = None
         self._evals = False
+        self._companion: Any = None
 
-    def agent(
-        self,
-        definition: AgentSpec,
-        *,
-        metadata: AgentMetadata,
-        agent_id: str | None = None,
-    ) -> "HostBuilder":
+    def agent(self, definition: AgentSpec, *, agent_id: str | None = None) -> "HostBuilder":
+        """Add a member agent: one the companion routes to.
+
+        Its spec's ``build_metadata()`` describes it to the companion and is
+        required.
+        """
         resolved_agent_id = (agent_id or definition.get_agent_id()).strip()
         self._agents.append(
             AgentRegistration(
                 agent_id=resolved_agent_id,
                 definition=definition,
-                metadata=metadata,
+                metadata=definition.build_metadata(),
             )
         )
+        return self
+
+    def companion(self, definition: "CompanionSpec") -> "HostBuilder":
+        """Use ``definition`` as the host's companion instead of the default.
+
+        It is registered as ``companion`` whatever its ``get_agent_id()``
+        returns. It has no tools: the build refuses one with tools, runtime
+        tools, a sandbox or MCP servers.
+        """
+        from mash.agents.companion import CompanionSpec
+
+        if not isinstance(definition, CompanionSpec):
+            raise TypeError("the companion must be a CompanionSpec")
+        if self._companion is not None:
+            raise ValueError("the host's companion is already set")
+        self._companion = definition
         return self
 
     def workflow(self, workflow: WorkflowSpec) -> "HostBuilder":
@@ -84,10 +100,7 @@ class HostBuilder:
         host = Host(runtime_database_url=resolve_database_url())
         for registered in self._agents:
             host.register_agent(
-                registered.definition,
-                metadata=registered.metadata,
-                agent_id=registered.agent_id,
-                member=True,
+                registered.definition, agent_id=registered.agent_id, member=True
             )
         if self._evals:
             _register_evals(host)
@@ -97,11 +110,7 @@ class HostBuilder:
             cortex = importlib.import_module("mash.agents.cortex")
             cortex_agent_spec = cortex.CortexAgentSpec(self._cortex)
             cortex_agent_spec.runtime_context.bind_host(host)
-            host.register_agent(
-                cortex_agent_spec,
-                metadata=cortex.build_cortex_agent_metadata(),
-                agent_id=cortex.CORTEX_AGENT_ID,
-            )
+            host.register_agent(cortex_agent_spec, agent_id=cortex.CORTEX_AGENT_ID)
             host.register_workflow(
                 cortex.build_cortex_build_workflow(cortex_agent_spec.runtime_context)
             )
@@ -112,17 +121,15 @@ class HostBuilder:
         manager = importlib.import_module("mash.agents.workflow_manager")
         host.register_agent(
             manager.WorkflowManagerSpec(host),
-            metadata=manager.build_workflow_manager_metadata(),
             agent_id=manager.WORKFLOW_MANAGER_AGENT_ID,
             member=True,
         )
-        # The companion routes every event, so every host has it.
+        # The companion routes every event, so every host has it: the app's,
+        # or the default.
         companion = importlib.import_module("mash.agents.companion")
-        host.register_agent(
-            companion.CompanionSpec(),
-            metadata=companion.build_companion_metadata(),
-            agent_id=companion.COMPANION_AGENT_ID,
-        )
+        companion_spec = self._companion or companion.CompanionSpec()
+        _check_companion(companion_spec)
+        host.register_agent(companion_spec, agent_id=companion.COMPANION_AGENT_ID)
         host.cortex = self._cortex
         return host
 
@@ -131,23 +138,23 @@ def _register_evals(host: Host) -> None:
     (
         eval_agent_id,
         eval_agent_spec_type,
-        build_eval_agent_metadata,
         eval_judge_agent_id,
         eval_judge_agent_spec_type,
-        build_eval_judge_agent_metadata,
         build_masher_workflows,
     ) = load_masher_components()
     eval_agent_spec = eval_agent_spec_type()
     eval_agent_spec.runtime_context.bind_host(host)
-    host.register_agent(
-        eval_agent_spec,
-        metadata=build_eval_agent_metadata(),
-        agent_id=eval_agent_id,
-    )
-    host.register_agent(
-        eval_judge_agent_spec_type(),
-        metadata=build_eval_judge_agent_metadata(),
-        agent_id=eval_judge_agent_id,
-    )
+    host.register_agent(eval_agent_spec, agent_id=eval_agent_id)
+    host.register_agent(eval_judge_agent_spec_type(), agent_id=eval_judge_agent_id)
     for workflow in build_masher_workflows(eval_agent_spec):
         host.register_workflow(workflow, member=True)
+
+
+def _check_companion(spec: AgentSpec) -> None:
+    """The companion makes one call with no tools; refuse a spec that has any."""
+    if spec.enable_runtime_tools() or spec.enable_sandbox():
+        raise ValueError("the companion has no tools: runtime tools and sandbox must be off")
+    if spec.build_mcp_servers():
+        raise ValueError("the companion has no tools: it takes no MCP servers")
+    if spec.build_tools().list_tools():
+        raise ValueError("the companion has no tools: build_tools() must be empty")

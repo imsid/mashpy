@@ -36,7 +36,6 @@ from mash.testing.runtime_fixtures import (
     DEFAULT_POLICY,
     RoutingLLMProvider,
     build_spec,
-    metadata,
     patch_companion_llm,
 )
 
@@ -46,7 +45,7 @@ SECRET = "host-secret"
 def _build_host():
     return (
         HostBuilder()
-        .agent(build_spec(agent_id="research", response_text="research-ok"), metadata=metadata())
+        .agent(build_spec(agent_id="research", response_text="research-ok"))
         .build()
     )
 
@@ -132,7 +131,7 @@ class BuildAgentServerTests(unittest.TestCase):
     def test_agent_with_file_roots_gets_the_file_tools(self) -> None:
         spec = build_spec(agent_id="research", response_text="ok")
         spec.sandbox_file_roots = lambda: [Path("/srv/exports")]
-        host = HostBuilder().agent(spec, metadata=metadata()).build()
+        host = HostBuilder().agent(spec).build()
         server = build_agent_server(
             host, "research", token="tok", host_api_url="http://host", sandbox_tools=True
         )
@@ -154,7 +153,7 @@ class BuildAgentServerTests(unittest.TestCase):
     def test_agent_that_does_not_use_the_sandbox_gets_no_sandbox_tools(self) -> None:
         spec = build_spec(agent_id="research", response_text="ok")
         spec.enable_sandbox = lambda: False
-        host = HostBuilder().agent(spec, metadata=metadata()).build()
+        host = HostBuilder().agent(spec).build()
         server = build_agent_server(
             host, "research", token="tok", host_api_url="http://host", sandbox_tools=True
         )
@@ -176,7 +175,7 @@ class BuildAgentServerTests(unittest.TestCase):
             return tools
 
         spec.build_tools = tools_with_run_code
-        host = HostBuilder().agent(spec, metadata=metadata()).build()
+        host = HostBuilder().agent(spec).build()
         with self.assertRaisesRegex(ValueError, "registers its own 'run_code' tool"):
             build_agent_server(
                 host, "research", token="tok", host_api_url="http://host", sandbox_tools=True

@@ -102,6 +102,7 @@ async def compact_session(
         threshold=self.agent.config.compaction_token_threshold,
         max_tokens=self.agent.config.max_tokens,
         temperature=self.agent.config.compaction_temperature,
+        prompt=self.definition.compaction_prompt(),
         reason=reason,
     )
     if entry is None:

@@ -15,7 +15,7 @@ from mash.api import create_app
 from mash.api.config import MashHostConfig
 from mash.runtime import HostBuilder
 from mash.runtime.events import RuntimeEvent, RuntimeEventType
-from mash.testing.runtime_fixtures import build_spec, metadata
+from mash.testing.runtime_fixtures import build_spec
 
 
 @contextmanager
@@ -25,8 +25,8 @@ def _client():
     ):
         host = (
             HostBuilder()
-            .agent(build_spec(agent_id="primary"), metadata=metadata())
-            .agent(build_spec(agent_id="research"), metadata=metadata())
+            .agent(build_spec(agent_id="primary"))
+            .agent(build_spec(agent_id="research"))
             .build()
         )
         app = create_app(

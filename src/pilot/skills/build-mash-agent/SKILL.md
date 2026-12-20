@@ -66,6 +66,15 @@ class AssistantAgent(AgentSpec):
     def get_agent_id(self) -> str:
         return "assistant"
 
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Assistant",
+            description="General-purpose assistant.",
+            capabilities=["conversation"],
+            usage_guidance="Default agent for user requests.",
+            examples=["help me draft a reply to this email"],
+        )
+
     def build_tools(self) -> ToolRegistry:
         tools = ToolRegistry()
         # Register tools here
@@ -85,23 +94,16 @@ class AssistantAgent(AgentSpec):
 
 
 def build_host():
-    return (
-        HostBuilder()
-        .agent(
-            AssistantAgent(),
-            metadata=AgentMetadata(
-                display_name="Assistant",
-                description="General-purpose assistant.",
-                capabilities=["conversation"],
-                usage_guidance="Default agent for user requests.",
-            ),
-        )
-        .build()
-    )
+    return HostBuilder().agent(AssistantAgent()).build()
 ```
 
-`AgentMetadata` is required for every agent; registration rejects an agent
-without it. It is the self-description the companion routes messages by, so write it like routing documentation, not marketing copy.
+`build_metadata()` is required for every agent the host routes to;
+registration rejects an agent whose spec returns `None`. It is the
+self-description the companion routes messages by, so write it like routing
+documentation, not marketing copy. `examples` are messages that should reach
+the agent, as a user would write them. `companion_visible=False` keeps the
+agent off the companion's list: it is reached only when a message names it
+(`@assistant`).
 
 ### tools.py — Custom Tools
 

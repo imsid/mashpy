@@ -4,8 +4,12 @@
 - This package contains built-in agent specs, not core runtime primitives.
 - Built-in agents should compose existing Mash runtime, tool, and memory APIs rather than reimplement them.
 - Public exports from `src/mash/agents/__init__.py` stay stable for `HostBuilder`.
-- The companion has no tools and makes at most one model call per message.
-  An event that names an agent and a run's exit event are routed with none.
+- The companion has no tools. The default makes at most one model call per
+  message; an app's `decide` may make more, and the runtime records only its
+  decision. An event that names an agent and a run's exit event are routed
+  with none, whatever the companion.
+- The companion's list of agents comes from each agent's `build_metadata()`
+  only; the workflow manager is always on it.
 - A run's exit event always goes to the workflow manager, never through the
   companion's call, so a run's result can't reach an app agent as a user
   request.
