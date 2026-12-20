@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 
 from mash import HostBuilder
-from mash.testing.runtime_fixtures import build_spec, metadata
+from mash.testing.runtime_fixtures import build_spec
 
 
 def build_host():
@@ -21,6 +21,5 @@ def build_host():
                 response_text="process-ok",
                 delay_seconds=float(os.environ.get("TEST_PROCESS_DELAY", "0")),
             ),
-            metadata=metadata(),
         )
     return builder.build()

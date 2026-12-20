@@ -6,8 +6,6 @@ from .spec import (
     EVAL_JUDGE_AGENT_ID,
     EvalAgentSpec,
     EvalJudgeAgentSpec,
-    build_eval_agent_metadata,
-    build_eval_judge_agent_metadata,
 )
 from .workflows import (
     GEN_SYNTHETIC_EVALS_SKILL_NAME,
@@ -34,6 +32,4 @@ __all__ = [
     "RunExperimentInput",
     "RunExperimentResult",
     "build_masher_workflows",
-    "build_eval_agent_metadata",
-    "build_eval_judge_agent_metadata",
 ]

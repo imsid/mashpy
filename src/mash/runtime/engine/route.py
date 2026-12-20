@@ -10,12 +10,13 @@ request does one of:
   to the workflow manager, which reports on it, with no board read and no
   model call (``picked_by`` ``workflow``)
 - anything else: read the board and record the position read
-  (``mash.context_load.end``), then make one structured output call
-  (``chat.end`` 0). Its input is the system prompt built from the host's
-  members, the board as messages and the new message; its output is
-  ``{"route", "answer"}``. A member agent id hands the message to that agent
-  (``picked_by`` ``companion``); ``answer`` writes the companion's board entry
-  and ends with the answer as its text.
+  (``mash.context_load.end``), then have the companion spec's ``decide``
+  choose (``chat.end`` 0; by default one structured output call). Its input
+  is the system prompt built from the spec's instructions and the host's
+  visible members, the board as messages and the new message; its decision
+  is recorded as ``{"route", "answer"}``. A visible member agent id hands the
+  message to that agent (``picked_by`` ``companion``); ``answer`` writes the
+  companion's board entry and ends with the answer as its text.
 
 A handoff starts the agent's request in this session with the message
 unchanged, an id derived from this request's and a parent of kind
@@ -24,7 +25,7 @@ with ``routed`` (agent and request) in its response metadata. The host
 follows the routed request for the event; the routed request writes the
 entry. The board is compacted after a turn ends, not here (``EventService``).
 
-The call records its output on ``chat.end`` with a dedupe key, and the routed
+The decision is recorded on ``chat.end`` with a dedupe key, and the routed
 request's id is derived from the companion's, so a recovered request reads
 its choice back and gets back the request it started instead of repeating
 either.
@@ -32,12 +33,10 @@ either.
 
 from __future__ import annotations
 
-import json
 import uuid
 from typing import TYPE_CHECKING, Any
 
 from ...core.context import Message, MessageRole
-from ...core.llm.types import LLMRequest
 from ...logging import bound_trace_id
 from ...memory.board import entry_tokens
 from ...otel import semconv
@@ -67,8 +66,7 @@ def _recorded(events: list[RuntimeEvent], dedupe_key: str) -> RuntimeEvent | Non
     return next((e for e in events if e.dedupe_key == dedupe_key), None)
 
 
-def _usage(response: Any) -> dict[str, int]:
-    usage = getattr(response, "usage", None)
+def _usage(usage: Any) -> dict[str, int]:
     input_tokens = int(getattr(usage, "input_tokens", None) or 0)
     output_tokens = int(getattr(usage, "output_tokens", None) or 0)
     context = getattr(usage, "context_tokens", None)
@@ -159,8 +157,6 @@ class Router:
             await self._write_answer(answer)
             await self._complete(answer)
             return
-        if choice not in self.agent_ids:
-            raise RuntimeError(f"the companion answered '{choice}', which is not a route")
         await self._hand_off(choice, "companion")
 
     async def _load_board(self) -> list[dict[str, Any]]:
@@ -180,24 +176,26 @@ class Router:
         )
         return entries
 
-    def _system_prompt(self) -> str:
+    def _system_prompt(self, instructions: str, agents: list[tuple[str, Any]]) -> str:
         from mash.agents.companion.routing import system_prompt
 
-        agents = [(a, self.access.get_agent_metadata(a)) for a in self.agent_ids]
         workflows = []
         for workflow_id in self.workflow_ids:
             workflow = self.access.get_workflow(workflow_id)
             if workflow is None:
                 raise RuntimeError(f"workflow '{workflow_id}' is not registered in this process")
             workflows.append(workflow)
-        return system_prompt(agents, workflows, manager_id=self.manager_id)
+        return system_prompt(instructions, agents, workflows, manager_id=self.manager_id)
 
     async def _decide(self) -> dict[str, Any]:
-        """The one structured output call, recorded on ``chat.end``; its decoded object.
+        """The companion's decision, recorded on ``chat.end``: ``{"route", "answer"}``.
 
-        A recovered request reads the recorded output instead of calling again.
+        The spec's ``decide`` makes it from the system prompt, the board and
+        the new message. A recovered request reads the recorded output and
+        doesn't call ``decide`` again.
         """
-        from mash.agents.companion.routing import output_schema, route_choices
+        from mash.agents.companion import Answer, DecideContext, Route
+        from mash.agents.companion.routing import ANSWER, route_choices, visible
 
         done = _recorded(self.events, f"{ROUTE_KEY}.completed")
         if done is not None:
@@ -205,8 +203,8 @@ class Router:
         entries = await self._load_board()
         messages, pending = board_messages(entries)
         messages.append(Message(role=MessageRole.USER, content=_blocks(pending, self.run.message)))
+        spec = self.runtime.definition
         llm = self.runtime.agent.llm
-        config = self.runtime.agent.config
         attributes = {
             semconv.GEN_AI_OPERATION_NAME: semconv.OP_CHAT,
             semconv.GEN_AI_PROVIDER_NAME: str(getattr(llm, "provider_name", "unknown")),
@@ -219,28 +217,27 @@ class Router:
             loop_index=0,
             step_key="chat.start.0",
         )
-        request = LLMRequest(
-            model=llm.model,
-            system=self._system_prompt(),
-            messages=[message.to_llm_message() for message in messages],
-            tools=[],
-            max_tokens=config.max_tokens,
-            temperature=0.0,
-            provider_options={
-                **config.provider_options,
-                "structured_output": output_schema(route_choices(self.agent_ids)),
-            },
+        agents = [(a, self.access.get_agent_metadata(a)) for a in self.agent_ids]
+        routes = route_choices(a for a, _ in visible(agents))
+        decision = await spec.decide(
+            DecideContext(
+                message=self.run.message,
+                board=messages,
+                system_prompt=self._system_prompt(spec.instructions(), agents),
+                routes=routes,
+                llm=llm,
+                config=self.runtime.agent.config,
+            )
         )
-        response = await retry_transient(lambda: llm.send(request))
-        if response.stop_reason in {"max_tokens", "refusal", "error"}:
-            raise RuntimeError(f"the companion's call stopped: {response.stop_reason}")
-        try:
-            output = json.loads(response.text)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"the companion's call returned invalid JSON: {exc.msg}") from exc
-        if not isinstance(output, dict):
-            raise RuntimeError("the companion's call must return a JSON object")
-        usage = _usage(response)
+        if isinstance(decision, Answer):
+            output = {"route": ANSWER, "answer": decision.text}
+        elif isinstance(decision, Route):
+            output = {"route": decision.agent_id, "answer": ""}
+        else:
+            raise RuntimeError("the companion's decide must return a Route or an Answer")
+        if output["route"] not in routes:
+            raise RuntimeError(f"the companion answered '{output['route']}', which is not a route")
+        usage = _usage(decision.usage)
         recorded = await self._append(
             RuntimeEventType.CHAT_END.value,
             f"{ROUTE_KEY}.completed",

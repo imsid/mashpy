@@ -12,14 +12,18 @@
   eval workflows, registered by `HostBuilder.enable_evals()`. See
   [`masher/README.md`](masher/README.md).
 
-- `companion`: the built-in router `CompanionSpec`, registered on every
-  host. Every event posted to a host starts on it. It runs no agent loop and
-  has no tools. An event that names an agent goes to that agent, and a
-  workflow run's exit event goes to the workflow manager, with no model call.
-  Any other message gets one structured output call (`routing.py` holds the
-  prompt and schema): the system prompt lists the host's member agents, with
-  the host's workflows under the workflow manager, and the board follows as
-  messages. The output is a member agent id, and the companion starts that
+- `companion`: the router `CompanionSpec`, registered on every host as
+  `companion`; an app replaces it with a subclass through
+  `HostBuilder.companion()`. Every event posted to a host starts on it. It
+  runs no agent loop and has no tools. An event that names an agent goes to
+  that agent, and a workflow run's exit event goes to the workflow manager,
+  with no model call. Any other message goes to the spec's `decide`, by
+  default one structured output call (`routing.py` holds the prompt and
+  schema): the system prompt is `instructions()`, the output paragraph, then
+  the host's visible member agents with their examples and the host's
+  workflows under the workflow manager, and the board follows as messages.
+  A subclass can override `instructions()`, `decide()`,
+  `compaction_prompt()`, `build_llm()` and `build_agent_config()`. The output is a member agent id, and the companion starts that
   agent's request in the conversation's session with the message unchanged,
   or `answer`, and the companion answers from its prompt and the board and
   writes the answer on the board. The flow itself is

@@ -71,7 +71,7 @@ touches the database.
 ```python
 ## team_bot/agents.py
 
-from mash import AgentSpec
+from mash import AgentMetadata, AgentSpec
 from mash.core.config import AgentConfig
 from mash.core.llm import AnthropicProvider
 from mash.skills import SkillRegistry
@@ -89,6 +89,15 @@ async def run_query(args):
 class AnalystAgent(AgentSpec):
     def get_agent_id(self):
         return "analyst"
+
+    def build_metadata(self):
+        return AgentMetadata(
+            display_name="Analyst",
+            description="Answers product metrics questions from the analytics replica.",
+            capabilities=["signups", "churn", "revenue", "SQL"],
+            usage_guidance="Questions about the product's own numbers.",
+            examples=["how many signups did we get last week?"],
+        )
 
     def build_tools(self):
         tools = ToolRegistry()
@@ -121,6 +130,14 @@ class AnalystAgent(AgentSpec):
 class ResearchAgent(AgentSpec):
     def get_agent_id(self):
         return "researcher"
+
+    def build_metadata(self):
+        return AgentMetadata(
+            display_name="Researcher",
+            description="Researches competitors, pricing and the market.",
+            capabilities=["web research", "competitor pricing"],
+            usage_guidance="Questions about anything outside the product's data.",
+        )
 
     def build_tools(self):
         return ToolRegistry()
@@ -208,13 +225,13 @@ runs each step durably, and uses the last step's output as the workflow result.
 **Build the host:**
 
 The host is the unit of deploy: agents and workflows registered together. The
-companion routes every message to one of them, and the metadata is what it
-reads to choose.
+companion routes every message to one of them, and each agent's
+`build_metadata()` is what it reads to choose.
 
 ```python
 ## team_bot/host.py
 
-from mash import AgentMetadata, HostBuilder
+from mash import HostBuilder
 
 from .agents import AnalystAgent, ResearchAgent
 from .workflows import WEEKLY_METRICS
@@ -223,24 +240,8 @@ from .workflows import WEEKLY_METRICS
 def build_host():
     return (
         HostBuilder()
-        .agent(
-            AnalystAgent(),
-            metadata=AgentMetadata(
-                display_name="Analyst",
-                description="Answers product metrics questions from the analytics replica.",
-                capabilities=["signups", "churn", "revenue", "SQL"],
-                usage_guidance="Questions about the product's own numbers.",
-            ),
-        )
-        .agent(
-            ResearchAgent(),
-            metadata=AgentMetadata(
-                display_name="Researcher",
-                description="Researches competitors, pricing and the market.",
-                capabilities=["web research", "competitor pricing"],
-                usage_guidance="Questions about anything outside the product's data.",
-            ),
-        )
+        .agent(AnalystAgent())
+        .agent(ResearchAgent())
         .workflow(WEEKLY_METRICS)
         .build()
     )

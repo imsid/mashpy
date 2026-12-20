@@ -22,7 +22,7 @@ from mash.policies import Policy
 from mash.policies.store import PolicyStore
 from mash.runtime import HostBuilder
 from mash.sandbox.manager import SandboxManager
-from mash.testing.runtime_fixtures import build_tool_calling_spec, metadata
+from mash.testing.runtime_fixtures import build_tool_calling_spec
 from mash.testing.sandboxes import LocalSandboxProvider
 
 KEY = "operator-key"
@@ -154,7 +154,7 @@ class SandboxAdminTests(unittest.IsolatedAsyncioTestCase):
 class ShellSettingTests(unittest.TestCase):
     def _paths(self, config: MashHostConfig) -> set[str]:
         spec = build_tool_calling_spec(agent_id="primary", tool_name="noop", arguments={})
-        host = HostBuilder().agent(spec, metadata=metadata()).build()
+        host = HostBuilder().agent(spec).build()
         return {getattr(route, "path", "") for route in create_app(host, config=config).routes}
 
     def test_the_shell_route_exists_only_when_set(self) -> None:

@@ -29,7 +29,6 @@ from mash.testing.runtime_fixtures import (
     DEFAULT_POLICY,
     RoutingLLMProvider,
     build_spec,
-    metadata,
     patch_companion_llm,
 )
 from mash.workflows.runs import run_session_id
@@ -137,14 +136,12 @@ def _build_test_client(
             HostBuilder()
             .agent(
                 build_spec(agent_id="primary", response_text="primary-ok"),
-                metadata=metadata(),
             )
             .agent(
                 build_spec(
                     agent_id="research",
                     response_text="research-ok",
                 ),
-                metadata=metadata(),
             )
         )
         if workflow_enabled:
@@ -391,7 +388,7 @@ def test_an_events_structured_output_reaches_its_response() -> None:
         ), patch_companion_llm(RoutingLLMProvider("primary")):
             host = (
                 HostBuilder()
-                .agent(build_spec(agent_id="primary", response_text='{"ok":true}'), metadata=metadata())
+                .agent(build_spec(agent_id="primary", response_text='{"ok":true}'))
                 .build()
             )
             app = create_app(
@@ -1741,7 +1738,6 @@ def test_missing_admin_assets_degrade_gracefully() -> None:
             ):
                 host = HostBuilder().agent(
                     build_spec(agent_id="primary", response_text="primary-ok"),
-                    metadata=metadata(),
                 ).build()
                 app = create_app(
                     host,

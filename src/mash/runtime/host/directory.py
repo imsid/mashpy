@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from ...core.config import SystemPrompt
@@ -10,16 +10,21 @@ from ...core.config import SystemPrompt
 
 @dataclass(frozen=True)
 class AgentMetadata:
-    """Self-description an agent supplies at registration.
+    """An agent's self-description, from its spec's ``build_metadata()``.
 
     The companion routes by it: its system prompt lists each of the host's
-    agents with their metadata.
+    agents with their metadata. ``examples`` are messages that should go to
+    the agent, as a user would write them. An agent with ``companion_visible``
+    False is still a member, reached when a message names it, but the
+    companion doesn't list it and never picks it.
     """
 
     display_name: str
     description: str
     capabilities: list[str]
     usage_guidance: str
+    examples: list[str] = field(default_factory=list)
+    companion_visible: bool = True
 
     def __post_init__(self) -> None:
         if not self.display_name.strip():
@@ -33,6 +38,9 @@ class AgentMetadata:
         for capability in self.capabilities:
             if not str(capability).strip():
                 raise ValueError("agent metadata capabilities must be non-empty")
+        for example in self.examples:
+            if not str(example).strip():
+                raise ValueError("agent metadata examples must be non-empty")
 
 
 class HostAccess(Protocol):

@@ -15,14 +15,20 @@ from unittest.mock import patch
 import httpx
 from pydantic import BaseModel, Field
 
-from mash.agents.companion import COMPANION_AGENT_ID
-from mash.agents.companion.routing import INSTRUCTIONS
+from mash.agents.companion import (
+    COMPANION_AGENT_ID,
+    Answer,
+    CompanionSpec,
+    DecideContext,
+    Route,
+)
+from mash.agents.companion.routing import INSTRUCTIONS, OUTPUT_INSTRUCTIONS
 from mash.agents.companion.spec import _UnconfiguredLLM
 from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 from mash.core.context import ToolCall
 from mash.core.llm import LLMProvider
 from mash.core.llm.types import LLMContentBlock, LLMRequest, LLMResponse, LLMTokenUsage
-from mash.runtime import HostBuilder
+from mash.runtime import AgentMetadata, HostBuilder
 from mash.runtime.engine import route as route_module
 from mash.runtime.engine.loop import RequestRun
 from mash.runtime.events import RuntimeEventType
@@ -31,7 +37,6 @@ from mash.testing.agents import DEFAULT_LOCAL_SECRET
 from mash.testing.runtime_fixtures import (
     RoutingLLMProvider,
     build_spec,
-    metadata,
     patch_companion_llm,
     patch_workflow_manager_llm,
 )
@@ -159,6 +164,9 @@ class RouteTestCase(unittest.IsolatedAsyncioTestCase):
         *,
         workflows: bool = False,
         manager: LLMProvider | None = None,
+        companion: CompanionSpec | None = None,
+        builder_metadata: AgentMetadata | None = None,
+        pilot_metadata: AgentMetadata | None = None,
     ) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -173,9 +181,17 @@ class RouteTestCase(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(target.stop)
         builder = (
             HostBuilder()
-            .agent(build_spec(agent_id="builder", response_text="built it"), metadata=metadata())
-            .agent(build_spec(agent_id="pilot", response_text="flew it"), metadata=metadata())
+            .agent(
+                build_spec(
+                    agent_id="builder", response_text="built it", agent_metadata=builder_metadata
+                )
+            )
+            .agent(
+                build_spec(agent_id="pilot", response_text="flew it", agent_metadata=pilot_metadata)
+            )
         )
+        if companion is not None:
+            builder = builder.companion(companion)
         if workflows:
             builder = builder.workflow(_workflow()).workflow(_digest_workflow())
         self.host = builder.build()
@@ -401,6 +417,171 @@ class AnswerTests(RouteTestCase):
                 ("user", "build it"),
             ],
         )
+
+
+def _hidden(display_name: str = "Pilot") -> AgentMetadata:
+    return AgentMetadata(
+        display_name=display_name,
+        description="Flies things.",
+        capabilities=["flying"],
+        usage_guidance="Only when named.",
+        companion_visible=False,
+    )
+
+
+class _RuleCompanion(CompanionSpec):
+    """Routes by a rule with no model call; answers greetings itself."""
+
+    def __init__(self, route: str = "builder") -> None:
+        self.route = route
+        self.contexts: list[DecideContext] = []
+
+    def instructions(self) -> str:
+        return "You route for the rule host."
+
+    def compaction_prompt(self) -> str:
+        return "Summarize the rule host's board."
+
+    async def decide(self, ctx: DecideContext) -> Route | Answer:
+        self.contexts.append(ctx)
+        if ctx.message.startswith("hi"):
+            return Answer("Hello from the rules.")
+        return Route(self.route, usage=LLMTokenUsage(input_tokens=5, output_tokens=2, context_tokens=7))
+
+
+class MetadataTests(RouteTestCase):
+    async def test_examples_are_listed_under_their_agent(self) -> None:
+        examples = AgentMetadata(
+            display_name="Builder",
+            description="Builds apps.",
+            capabilities=["apps"],
+            usage_guidance="App work.",
+            examples=["build me a todo app", "scaffold a workflow"],
+        )
+        await self._host(RoutingLLMProvider("builder"), builder_metadata=examples)
+        await self._route("build it")
+
+        [request] = self.provider.requests
+        self.assertIn(
+            "- builder | Builder: Builds apps.\n"
+            "  Capabilities: apps\n"
+            "  Guidance: App work.\n"
+            "  Examples:\n"
+            "    - build me a todo app\n"
+            "    - scaffold a workflow\n",
+            request.system,
+        )
+
+    async def test_a_hidden_agent_is_not_listed_or_picked_but_can_be_named(self) -> None:
+        await self._host(RoutingLLMProvider("builder"), pilot_metadata=_hidden())
+        await self._route("build it")
+
+        [request] = self.provider.requests
+        self.assertNotIn("- pilot", request.system)
+        self.assertEqual(
+            request.provider_options["structured_output"]["properties"]["route"]["enum"],
+            ["builder", WORKFLOW_MANAGER_AGENT_ID, "answer"],
+        )
+        _, route, routed = await self._route("fly it", route_to="pilot")
+        self.assertEqual((route["agent_id"], route["picked_by"]), ("pilot", "caller"))
+        self.assertEqual(routed["response"]["text"], "flew it")
+
+    async def test_the_model_cannot_route_to_a_hidden_agent(self) -> None:
+        await self._host(RoutingLLMProvider("pilot"), pilot_metadata=_hidden())
+        request_id = await self._submit("fly it")
+
+        async for event in self.host.get_client(COMPANION_AGENT_ID).stream_response(request_id, timeout=15):
+            if event.get("event") in {"request.completed", "request.error", "request.cancelled"}:
+                self.assertEqual(event["event"], "request.error", event)
+                break
+        [entry] = await self.memory.read_entries("s-1")
+        self.assertEqual(entry["metadata"]["type"], "failed_request")
+        self.assertIn("'pilot', which is not a route", entry["metadata"]["error"]["error"])
+
+
+class CustomCompanionTests(RouteTestCase):
+    async def test_custom_instructions_come_before_the_output_paragraph_and_agents(self) -> None:
+        class _Voice(CompanionSpec):
+            def instructions(self) -> str:
+                return "You are the front desk."
+
+        await self._host(RoutingLLMProvider("builder"), companion=_Voice())
+        await self._route("build it")
+
+        [request] = self.provider.requests
+        self.assertTrue(
+            request.system.startswith(
+                f"You are the front desk.\n\n{OUTPUT_INSTRUCTIONS.rstrip()}\n\nAGENTS\n"
+            )
+        )
+        self.assertNotIn(INSTRUCTIONS.rstrip(), request.system)
+
+    async def test_a_custom_decide_routes_with_no_model_call(self) -> None:
+        companion = _RuleCompanion()
+        await self._host(RoutingLLMProvider("pilot"), companion=companion)
+
+        request_id, route, routed = await self._route("build it")
+
+        self.assertEqual(self.provider.requests, [])
+        self.assertEqual((route["agent_id"], route["picked_by"]), ("builder", "companion"))
+        self.assertEqual(routed["response"]["text"], "built it")
+        [ctx] = companion.contexts
+        self.assertEqual(ctx.message, "build it")
+        self.assertEqual(ctx.routes, ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "answer"])
+        self.assertTrue(ctx.system_prompt.startswith("You route for the rule host.\n\n"))
+        events = await self.store.list_request_events(request_id)
+        end = next(e for e in events if e.dedupe_key == "route.completed")
+        self.assertEqual(end.payload["output"], {"route": "builder", "answer": ""})
+        self.assertEqual(end.payload["context_tokens"], 7)
+
+    async def test_a_custom_answer_is_the_companions_entry(self) -> None:
+        await self._host(RoutingLLMProvider("pilot"), companion=_RuleCompanion())
+        request_id = await self._submit("hi there")
+
+        data = await self._end(COMPANION_AGENT_ID, request_id)
+
+        self.assertEqual(data["response"]["text"], "Hello from the rules.")
+        [entry] = await self.memory.read_entries("s-1")
+        self.assertEqual(
+            (entry["agent_id"], entry["agent_response"]), (COMPANION_AGENT_ID, "Hello from the rules.")
+        )
+
+    async def test_a_recovered_request_does_not_decide_again(self) -> None:
+        companion = _RuleCompanion()
+        await self._host(RoutingLLMProvider("pilot"), companion=companion)
+        request_id, _, _ = await self._route("build it")
+
+        events = await self.store.list_request_events(request_id)
+        start = next(e for e in events if e.event_type == RuntimeEventType.INVOKE_AGENT_START.value)
+        await RequestRun(
+            self.companion,
+            request_id=request_id,
+            message="build it",
+            session_id="s-1",
+            request_metadata=dict(start.payload["request_metadata"]),
+        ).run()
+
+        self.assertEqual(len(companion.contexts), 1)
+
+    async def test_a_route_outside_the_routes_fails_the_request(self) -> None:
+        await self._host(
+            RoutingLLMProvider("pilot"), companion=_RuleCompanion("pilot"), pilot_metadata=_hidden()
+        )
+        request_id = await self._submit("fly it")
+
+        async for event in self.host.get_client(COMPANION_AGENT_ID).stream_response(request_id, timeout=15):
+            if event.get("event") in {"request.completed", "request.error", "request.cancelled"}:
+                self.assertEqual(event["event"], "request.error", event)
+                break
+
+    async def test_the_board_summary_uses_the_companions_compaction_prompt(self) -> None:
+        await self._host(RoutingLLMProvider("pilot"), companion=_RuleCompanion())
+        await self._route("build it")
+
+        summary, _ = await self.companion.compact_session("s-1", reason="manual")
+
+        self.assertTrue(summary)
+        self.assertEqual(self.provider.requests[-1].system, "Summarize the rule host's board.")
 
 
 class _CountingUnconfiguredLLM(_UnconfiguredLLM):

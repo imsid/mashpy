@@ -709,6 +709,11 @@ class _CompactionLoggingDefinition(_BaseDefinition):
         self.built_llms.append(llm)
         return llm
 
+    def compaction_prompt(self) -> str:
+        from mash.memory.board import BOARD_COMPACTION_PROMPT
+
+        return BOARD_COMPACTION_PROMPT
+
 
 class _SessionBindingLLMProvider(LLMProvider):
     def __init__(self, runtime_provider, *, expected_session_id: str) -> None:

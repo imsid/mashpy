@@ -82,6 +82,21 @@ class PilotSpec(AgentSpec):
     def get_agent_id(self) -> str:
         return PILOT_AGENT_ID
 
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Pilot Guide",
+            description="Guide to the Mash codebase; answers from the source.",
+            capabilities=[
+                "Mash codebase questions",
+                "reading source, docs and git history",
+                "searching the docs site and the GitHub repository",
+            ],
+            usage_guidance=(
+                "Questions about how Mash works, answered from the source, docs "
+                "and git history. Not for building apps: that is the builder's job."
+            ),
+        )
+
     def build_tools(self) -> ToolRegistry:
         # run_code, sandbox_put and sandbox_get come from the policy's sandbox.
         tools = ToolRegistry()
@@ -109,19 +124,3 @@ class PilotSpec(AgentSpec):
             ],
             temperature=0.2,
         )
-
-
-def build_metadata() -> AgentMetadata:
-    return AgentMetadata(
-        display_name="Pilot Guide",
-        description="Guide to the Mash codebase; answers from the source.",
-        capabilities=[
-            "Mash codebase questions",
-            "reading source, docs and git history",
-            "searching the docs site and the GitHub repository",
-        ],
-        usage_guidance=(
-            "Questions about how Mash works, answered from the source, docs "
-            "and git history. Not for building apps: that is the builder's job."
-        ),
-    )

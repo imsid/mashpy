@@ -22,7 +22,6 @@ from mash.testing.runtime_fixtures import (
     DeterministicLLMProvider,
     RoutingLLMProvider,
     ToolCallingLLMProvider,
-    metadata,
     patch_companion_llm,
 )
 from mash.tools.ask_user import AskUserTool
@@ -66,7 +65,7 @@ def _client(provider: Any = None, *, ask: bool = False, slow_seconds: float = 0.
         stack.enter_context(patch_companion_llm(RoutingLLMProvider("fast")))
         host = (
             HostBuilder()
-            .agent(_FastSpec(provider, ask=ask, slow_seconds=slow_seconds), metadata=metadata())
+            .agent(_FastSpec(provider, ask=ask, slow_seconds=slow_seconds))
             .build()
         )
         app = create_app(
@@ -422,7 +421,7 @@ def test_a_browser_handoff_mints_a_link_each_time_someone_asks() -> None:
         stack.enter_context(patch_companion_llm(RoutingLLMProvider("fast")))
         host = (
             HostBuilder()
-            .agent(_FastSpec(provider, sites=["https://*.pge.com"]), metadata=metadata())
+            .agent(_FastSpec(provider, sites=["https://*.pge.com"]))
             .build()
         )
         host.configure_browsers(BrowserManager(browsers, host_secret="local-agents"))

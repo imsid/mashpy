@@ -1,15 +1,17 @@
 """What the companion asks its model: the system prompt and the output schema.
 
 The companion makes one structured output call per message. Its input is the
-system prompt (the instructions and the host's agents, the workflow manager
-with the workflows it runs), then the conversation's board as messages, then
-the new message. The system prompt is built from the host's members, which
-don't change while the host runs, so every request on the host shares it as
-a cached prefix; the board only grows between summaries.
+system prompt (the companion's instructions, the output paragraph, then the
+host's agents, the workflow manager with the workflows it runs), then the
+conversation's board as messages, then the new message. The system prompt is
+built from the host's members, which don't change while the host runs, so
+every request on the host shares it as a cached prefix; the board only grows
+between summaries.
 
-The output is ``{"route", "answer"}``: ``route`` is one of the host's member
-agent ids or ``answer``, and ``answer`` is the companion's reply when it
-answers the message itself.
+The output is ``{"route", "answer"}``: ``route`` is one of the host's visible
+member agent ids or ``answer``, and ``answer`` is the companion's reply when
+it answers the message itself. The output paragraph belongs to the runtime,
+so instructions an app writes can't contradict the schema.
 """
 
 from __future__ import annotations
@@ -49,8 +51,9 @@ only from what they say. When they don't say it and no agent or workflow
 fits, say you don't know and what the agents and workflows can help with.
 Don't make an answer up, and don't send a message to an agent that doesn't
 fit it.
+"""
 
-Output: route is the agent's id, or "answer" to answer yourself. answer is
+OUTPUT_INSTRUCTIONS = """Output: route is the agent's id, or "answer" to answer yourself. answer is
 your reply to the user when route is "answer", and "" otherwise. Write the
 reply as you would say it to the user; don't mention routes or entries.
 """
@@ -67,15 +70,22 @@ def _workflow_lines(workflows: list[Any]) -> list[str]:
     return lines
 
 
+def visible(agents: list[tuple[str, Optional[AgentMetadata]]]) -> list[tuple[str, Optional[AgentMetadata]]]:
+    """The agents the companion lists and can pick: those not marked hidden."""
+    return [(a, meta) for a, meta in agents if meta is None or meta.companion_visible]
+
+
 def system_prompt(
+    instructions: str,
     agents: list[tuple[str, Optional[AgentMetadata]]],
     workflows: list[Any],
     *,
     manager_id: str,
 ) -> str:
-    """The instructions, then each member agent; the workflows go under the manager."""
-    lines = [INSTRUCTIONS.rstrip(), "", "AGENTS"]
-    for agent_id, meta in agents:
+    """The instructions, the output paragraph, then each visible member agent
+    with its examples; the workflows go under the manager."""
+    lines = [instructions.rstrip(), "", OUTPUT_INSTRUCTIONS.rstrip(), "", "AGENTS"]
+    for agent_id, meta in visible(agents):
         if meta is None:
             lines.append(f"- {agent_id}")
         else:
@@ -84,6 +94,9 @@ def system_prompt(
                 lines.append(f"  Capabilities: {', '.join(meta.capabilities)}")
             if meta.usage_guidance:
                 lines.append(f"  Guidance: {meta.usage_guidance}")
+            if meta.examples:
+                lines.append("  Examples:")
+                lines += [f"    - {example}" for example in meta.examples]
         if agent_id == manager_id:
             lines.append("  Workflows it runs:")
             lines += _workflow_lines(workflows) or ["  (none registered)"]
@@ -91,7 +104,7 @@ def system_prompt(
 
 
 def route_choices(agent_ids: Iterable[str]) -> list[str]:
-    """The route enum: the host's member agent ids and ``answer``."""
+    """The route enum: the host's visible member agent ids and ``answer``."""
     return list(dict.fromkeys([*agent_ids, ANSWER]))
 
 
@@ -107,4 +120,12 @@ def output_schema(choices: list[str]) -> dict[str, Any]:
     }
 
 
-__all__ = ["ANSWER", "INSTRUCTIONS", "output_schema", "route_choices", "system_prompt"]
+__all__ = [
+    "ANSWER",
+    "INSTRUCTIONS",
+    "OUTPUT_INSTRUCTIONS",
+    "output_schema",
+    "route_choices",
+    "system_prompt",
+    "visible",
+]

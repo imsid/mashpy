@@ -17,27 +17,6 @@ from .prompt import manager_prompt
 WORKFLOW_MANAGER_AGENT_ID = "workflow-manager"
 
 
-def build_workflow_manager_metadata() -> AgentMetadata:
-    return AgentMetadata(
-        display_name="Workflow manager",
-        description=(
-            "Runs the host's workflows, sets up schedules and watches, writes new "
-            "workflows from the host's agents, and reports on runs when they end."
-        ),
-        capabilities=[
-            "run a workflow",
-            "schedules and watches",
-            "compose a multi-step workflow",
-            "workflow run status and results",
-        ],
-        usage_guidance=(
-            "Route here a request to run one of the workflows, to set up work that "
-            "repeats or watches for something, for a multi-step job no single agent "
-            "does, or about this conversation's workflow runs and schedules."
-        ),
-    )
-
-
 class WorkflowManagerSpec(AgentSpec):
     """A normal agent over the host's workflows.
 
@@ -52,6 +31,26 @@ class WorkflowManagerSpec(AgentSpec):
 
     def get_agent_id(self) -> str:
         return WORKFLOW_MANAGER_AGENT_ID
+
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Workflow manager",
+            description=(
+                "Runs the host's workflows, sets up schedules and watches, writes new "
+                "workflows from the host's agents, and reports on runs when they end."
+            ),
+            capabilities=[
+                "run a workflow",
+                "schedules and watches",
+                "compose a multi-step workflow",
+                "workflow run status and results",
+            ],
+            usage_guidance=(
+                "Route here a request to run one of the workflows, to set up work that "
+                "repeats or watches for something, for a multi-step job no single agent "
+                "does, or about this conversation's workflow runs and schedules."
+            ),
+        )
 
     def build_tools(self) -> ToolRegistry:
         tools = ToolRegistry()
@@ -93,4 +92,4 @@ class WorkflowManagerSpec(AgentSpec):
         return False
 
 
-__all__ = ["WORKFLOW_MANAGER_AGENT_ID", "WorkflowManagerSpec", "build_workflow_manager_metadata"]
+__all__ = ["WORKFLOW_MANAGER_AGENT_ID", "WorkflowManagerSpec"]

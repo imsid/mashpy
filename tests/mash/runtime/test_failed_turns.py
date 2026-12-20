@@ -18,7 +18,6 @@ from mash.runtime.engine.loop import RequestRun
 from mash.testing.runtime_fixtures import (
     DeterministicAgentSpec,
     RoutingLLMProvider,
-    metadata,
     patch_companion_llm,
 )
 
@@ -105,7 +104,7 @@ class FailedTurnReplayTests(unittest.IsolatedAsyncioTestCase):
             ), patch_companion_llm(RoutingLLMProvider("research")):
                 host = (
                     HostBuilder()
-                    .agent(spec, metadata=metadata())
+                    .agent(spec)
                     .build()
                 )
                 host.configure_runtime_database_url("postgresql://test/runtime")

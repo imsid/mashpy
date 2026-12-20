@@ -102,7 +102,7 @@ resumable.
 ```python
 host = (
     HostBuilder()
-    .agent(WriterAgent(), metadata=AgentMetadata(...))
+    .agent(WriterAgent())
     .workflow(workflow)
     .build()
 )

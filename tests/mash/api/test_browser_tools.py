@@ -16,7 +16,7 @@ from mash.runtime import AgentRuntime, HostBuilder
 from mash.runtime.engine.steps import start_browser_handoff
 from mash.sandbox.manager import SandboxManager
 from mash.testing.browsers import FakePage, LocalBrowserProvider
-from mash.testing.runtime_fixtures import DEFAULT_POLICY, TEST_IDENTITY, build_spec, build_tool_calling_spec, metadata
+from mash.testing.runtime_fixtures import DEFAULT_POLICY, TEST_IDENTITY, build_spec, build_tool_calling_spec
 from mash.testing.sandboxes import LocalSandboxProvider
 from mash.tools.browser import browser_tool_names
 
@@ -39,7 +39,7 @@ class BrowserToolsEndToEndTests(unittest.IsolatedAsyncioTestCase):
                 agent_id="billing", tool_name=tool_name, arguments=arguments
             )
             spec.browser_sites = lambda: list(sites)
-            host = HostBuilder().agent(spec, metadata=metadata()).build()
+            host = HostBuilder().agent(spec).build()
             provider = LocalBrowserProvider(pages=PAGES)
             host.configure_runtime_database_url("postgresql://test/runtime")
             host.configure_sandboxes(SandboxManager(LocalSandboxProvider()))

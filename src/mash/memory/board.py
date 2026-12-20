@@ -178,6 +178,7 @@ async def compact_board(
     threshold: int,
     max_tokens: int,
     temperature: float,
+    prompt: str = BOARD_COMPACTION_PROMPT,
     reason: str = "auto",
 ) -> Optional[Dict[str, Any]]:
     """Write a summary entry when the board has reached ``threshold`` tokens.
@@ -186,7 +187,9 @@ async def compact_board(
     board at the next ``seq`` with ``agent_id`` as its author. ``reason``
     ``manual`` writes it whatever the size, when the board has entries since
     its last summary. ``trace_id`` is the entry's, so a step that runs again
-    stores it once. Returns the summary entry, or None when nothing was written.
+    stores it once. ``prompt`` is the summary call's system prompt, the
+    companion's ``compaction_prompt()``. Returns the summary entry, or None
+    when nothing was written.
     """
     last = await store.last_entry(session_id)
     if last is None or (last.get("metadata") or {}).get("type") == BOARD_SUMMARY:
@@ -201,7 +204,7 @@ async def compact_board(
         response = await llm.send(
             LLMRequest(
                 model=llm.model,
-                system=BOARD_COMPACTION_PROMPT,
+                system=prompt,
                 messages=[
                     LLMMessage(
                         role="user",

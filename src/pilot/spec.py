@@ -20,6 +20,6 @@ def build_host() -> Host:
     """
     builder = HostBuilder().enable_evals()
     for entry in CATALOG:
-        builder.agent(entry.create_spec(), metadata=entry.build_metadata())
+        builder.agent(entry.create_spec())
     builder.workflow(build_changelog_workflow_spec())
     return builder.build()

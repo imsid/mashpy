@@ -63,6 +63,20 @@ class BuilderSpec(AgentSpec):
     def get_agent_id(self) -> str:
         return BUILDER_AGENT_ID
 
+    def build_metadata(self) -> AgentMetadata:
+        return AgentMetadata(
+            display_name="Builder",
+            description="Builds Mash apps in its workspace and checks them.",
+            capabilities=[
+                "scaffolding Mash agents, hosts and workflows",
+                "installing mashpy and running the app's tests",
+            ],
+            usage_guidance=(
+                "Delegate when the user wants a Mash app built. Say what the app "
+                "should do; the builder replies with its directory and check output."
+            ),
+        )
+
     def build_tools(self) -> ToolRegistry:
         # run_code comes from the policy's sandbox; it is all the builder needs.
         return ToolRegistry()
@@ -90,18 +104,3 @@ class BuilderSpec(AgentSpec):
             max_tokens=8192,
             temperature=0.2,
         )
-
-
-def build_metadata() -> AgentMetadata:
-    return AgentMetadata(
-        display_name="Builder",
-        description="Builds Mash apps in its workspace and checks them.",
-        capabilities=[
-            "scaffolding Mash agents, hosts and workflows",
-            "installing mashpy and running the app's tests",
-        ],
-        usage_guidance=(
-            "Delegate when the user wants a Mash app built. Say what the app "
-            "should do; the builder replies with its directory and check output."
-        ),
-    )

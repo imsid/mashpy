@@ -30,7 +30,6 @@ from mash.testing.runtime_fixtures import (
     DEFAULT_POLICY,
     TEST_IDENTITY,
     build_tool_calling_spec,
-    metadata,
 )
 from mash.testing.sandboxes import LocalSandboxProvider
 from mash.tools.sandbox import SandboxVariable
@@ -455,7 +454,7 @@ class SandboxToolsEndToEndTests(unittest.IsolatedAsyncioTestCase):
             )
             spec.sandbox_file_roots = lambda: list(file_roots)
             spec.sandbox_env = lambda: dict(env or {})
-            host = HostBuilder().agent(spec, metadata=metadata()).build()
+            host = HostBuilder().agent(spec).build()
             provider = LocalSandboxProvider()
             host.configure_runtime_database_url("postgresql://test/runtime")
             host.configure_sandboxes(SandboxManager(provider))

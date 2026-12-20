@@ -17,7 +17,6 @@ from mash.runtime import HostBuilder
 from mash.testing.runtime_fixtures import (
     RoutingLLMProvider,
     build_spec,
-    metadata,
     patch_companion_llm,
 )
 
@@ -31,7 +30,7 @@ def _client():
     ), patch_companion_llm(slow):
         host = (
             HostBuilder()
-            .agent(build_spec(agent_id="fast", response_text="done"), metadata=metadata())
+            .agent(build_spec(agent_id="fast", response_text="done"))
             .build()
         )
         app = create_app(
