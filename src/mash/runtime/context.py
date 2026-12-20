@@ -161,6 +161,26 @@ def _blocks(*parts: str) -> str:
     return "\n\n".join(part for part in parts if part)
 
 
+def last_entries(entries: list[dict[str, Any]], count: int | None) -> list[dict[str, Any]]:
+    """The board's latest summary, when it has one, and its last ``count``
+    other entries; every entry when ``count`` is ``None``."""
+    if count is None:
+        return list(entries)
+    summaries = [e for e in entries if (e.get("metadata") or {}).get("type") == BOARD_SUMMARY]
+    others = [e for e in entries if (e.get("metadata") or {}).get("type") != BOARD_SUMMARY]
+    return [*summaries[-1:], *(others[-count:] if count > 0 else [])]
+
+
+def decision_board(entries: list[dict[str, Any]], count: int | None) -> list[Message]:
+    """The board a decision request reads, as messages: the latest summary and
+    the last ``count`` entries. A failed entry's note that would go before the
+    next user message ends the list as a user message of its own."""
+    messages, pending = board_messages(last_entries(entries, count))
+    if pending:
+        messages.append(Message(role=MessageRole.USER, content=pending))
+    return messages
+
+
 def board_messages(entries: list[dict[str, Any]]) -> tuple[list[Message], str]:
     """The board as messages, and the text that goes before the next user message.
 

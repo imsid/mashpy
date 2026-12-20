@@ -40,6 +40,7 @@ from ..requests import (
 )
 from ..factory import is_companion
 from .rebuild import rebuild_request_state
+from .decision import run_decision
 from .route import run_route
 from .steps import (
     commit_request_step,
@@ -646,6 +647,10 @@ class RequestRun:
         if is_companion(runtime):
             # The companion runs no agent loop: it routes the message and stops.
             await run_route(self)
+            return
+        if runtime.decider is not None:
+            # A decision agent runs no agent loop: one decision call, then the reply.
+            await run_decision(self)
             return
         request_id = self.request_id
         session_id = self.session_id

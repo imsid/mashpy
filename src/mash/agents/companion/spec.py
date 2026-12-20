@@ -3,8 +3,12 @@ class of an app's own.
 
 An app replaces the default with a ``CompanionSpec`` subclass registered by
 ``HostBuilder.companion()``. It can override ``instructions()``,
-``compaction_prompt()``, ``decide()``, and ``build_llm()`` and
-``build_agent_config()`` as on any spec. It has no tools.
+``compaction_prompt()``, ``decide()``, and ``build_llm()``,
+``build_agent_config()``, ``build_decider()`` and
+``decision_board_messages()`` as on any spec. It has no tools.
+
+With ``build_decider()``, the companion routes with a decision model and no
+LLM call; its LLM still writes the board's summaries.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from mash.agents.masher.spec import _build_eval_llm, _select_eval_agent_provider
 from mash.core.config import AgentConfig
 from mash.core.context import Message
 from mash.core.llm import LLMProvider
+from mash.core.llm.decisions import ChoiceAnswer, DecisionProvider, DecisionRequest
 from mash.core.llm.types import LLMRequest, LLMTokenUsage
 from mash.memory.board import BOARD_COMPACTION_PROMPT
 from mash.runtime.errors import retry_transient
@@ -25,7 +30,7 @@ from mash.runtime.spec import AgentSpec
 from mash.skills.registry import SkillRegistry
 from mash.tools.registry import ToolRegistry
 
-from .routing import ANSWER, INSTRUCTIONS, output_schema
+from .routing import COMPANION, INSTRUCTIONS, ROUTE_QUESTION, output_schema
 
 COMPANION_AGENT_ID = "companion"
 BOARD_COMPACTION_TOKENS = 100_000
@@ -83,9 +88,15 @@ class DecideContext:
     """What ``CompanionSpec.decide`` decides from.
 
     ``board`` is the conversation's board as messages, ending with the new
-    message as a user message; ``message`` is the new message's text. ``system_prompt`` is ``instructions()``, the output
-    paragraph, and the host's visible agents with the workflows under the
-    manager. ``routes`` is the visible member agent ids, then ``answer``.
+    message as a user message; ``message`` is the new message's text.
+    ``system_prompt`` is ``instructions()``, the output paragraph, and the
+    host's visible agents with the workflows under the manager. ``routes`` is
+    the visible member agent ids, then ``companion``.
+
+    With a decider, ``route_request`` is its request: the board's latest
+    summary and last ``decision_board_messages()`` entries, then the new
+    message, and the ``route`` question over ``routes``. ``companion_reply``
+    is the reply when the decider picks ``companion``.
     """
 
     message: str
@@ -94,6 +105,9 @@ class DecideContext:
     routes: list[str]
     llm: LLMProvider
     config: AgentConfig
+    decider: DecisionProvider | None = None
+    route_request: DecisionRequest | None = None
+    companion_reply: str = ""
 
 
 @dataclass(frozen=True)
@@ -101,19 +115,22 @@ class Route:
     """Hand the message to ``agent_id``, one of ``DecideContext.routes``.
 
     ``usage`` is what the decision's model calls spent, summed; ``None``
-    records nothing.
+    records nothing. ``probabilities`` is each route's, when a decision model
+    chose; it is recorded with the decision.
     """
 
     agent_id: str
     usage: LLMTokenUsage | None = None
+    probabilities: dict[str, float] | None = None
 
 
 @dataclass(frozen=True)
 class Answer:
-    """Answer the message with ``text``; ``usage`` as on ``Route``."""
+    """Answer the message with ``text``; ``usage`` and ``probabilities`` as on ``Route``."""
 
     text: str
     usage: LLMTokenUsage | None = None
+    probabilities: dict[str, float] | None = None
 
 
 class CompanionSpec(AgentSpec):
@@ -156,7 +173,22 @@ class CompanionSpec(AgentSpec):
         return BOARD_COMPACTION_PROMPT
 
     async def decide(self, ctx: DecideContext) -> Route | Answer:
-        """Route the message or answer it: one structured output call."""
+        """Route the message or answer it.
+
+        With a decider, one decision call: the most probable route wins, and
+        ``companion`` answers with ``ctx.companion_reply``. Otherwise one
+        structured output call to the LLM.
+        """
+        if ctx.decider is not None and ctx.route_request is not None:
+            response = await retry_transient(lambda: ctx.decider.decide(ctx.route_request))
+            answer = response.answers.get(ROUTE_QUESTION)
+            if not isinstance(answer, ChoiceAnswer):
+                raise RuntimeError("the companion's decision has no route")
+            if answer.choice == COMPANION:
+                return Answer(
+                    ctx.companion_reply, usage=response.usage, probabilities=answer.probabilities
+                )
+            return Route(answer.choice, usage=response.usage, probabilities=answer.probabilities)
         request = LLMRequest(
             model=ctx.llm.model,
             system=ctx.system_prompt,
@@ -179,7 +211,7 @@ class CompanionSpec(AgentSpec):
         if not isinstance(output, dict):
             raise RuntimeError("the companion's call must return a JSON object")
         route = str(output.get("route") or "")
-        if route == ANSWER:
+        if route == COMPANION:
             return Answer(str(output.get("answer") or ""), usage=response.usage)
         return Route(route, usage=response.usage)
 

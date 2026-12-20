@@ -20,6 +20,8 @@ Those are related concerns, but they are not the same concern. The package is or
 Import the public API from `mash.runtime`:
 
 - `AgentSpec`: build contract for one agent
+- `DecisionAgentSpec`: base class of an agent that answers with a decision
+  model instead of an LLM (see Decision agents)
 - `AgentRuntime`: per-agent execution core
 - `AgentServer`: per-agent HTTP/SSE adapter; `token=` requires a bearer token on every route but `/health`
 - `Host`: the deployed agents and workflows, and the unit of deploy; every event starts on the built-in `companion`, which routes it to one of the host's member agents (the built-in `workflow-manager` among them) or answers it
@@ -359,7 +361,12 @@ lifecycle.
   - `RequestEngine`: starts, recovers, cancels and continues requests, stores interaction answers; works on at most `MASH_AGENT_MAX_RUNNING` requests at once (default 32), and a request gives its slot back while it waits on an interaction
 
 - [`engine/loop.py`](./engine/loop.py)
-  - `RequestRun`: the request loop; on the companion it runs the route instead
+  - `RequestRun`: the request loop; on the companion it runs the route
+    instead, and on a decision agent the decision request
+
+- [`engine/decision.py`](./engine/decision.py)
+  - a decision agent's request: the board, the spec's decision request, the
+    one decision call, and the reply
 
 - [`engine/route.py`](./engine/route.py)
   - the companion's request: the named-agent and exit-event handoffs, the
@@ -621,22 +628,29 @@ loop and has no tools (`engine/route.py`):
    with the host's workflows listed under the workflow manager. It is the same for every request on the host, and the board,
    given as messages after it, only grows between summaries, so the call's
    prefix stays cached. The decision is recorded as `{"route", "answer"}`:
-   `route` is a visible member agent id or `answer`.
+   `route` is a visible member agent id or `companion`. A companion whose
+   spec has a decider (`build_decider()`) makes a decision call instead: one
+   `Choice` named `route` over the same routes, each option described by the
+   agent's block from the system prompt, read over the board's latest summary
+   and last `decision_board_messages()` entries and the new message. The
+   decision then also records each route's `probabilities`.
 4. An agent id: it submits that agent's request through `/h2a` in its own
    session, with the message unchanged, an id from
    `routed_request_id(request_id)` and a parent of kind `conversation` whose
    `route` (`choice`, `picked_by` `companion`) lands in the entry's metadata.
    It ends with `routed` (`agent_id`, `request_id`, `picked_by`) in its
    response metadata.
-5. `answer`: the companion writes its own board entry (the message and the
-   answer) and ends with the answer as its text.
+5. `companion`: the companion writes its own board entry (the message and
+   the answer) and ends with the answer as its text. With a decider, the
+   answer is a fixed reply that lists the visible agents and how to name one.
 
 The decision is an event with the dedupe key `route.completed`, and the
 routed request's id comes from the companion's, so a recovered request makes
 no second call and starts no second request. The board is compacted after a
 turn ends (`EventService`): once the last entry's `board_tokens` reaches the
 companion's `compaction_token_threshold` (100k), the companion's model writes
-a summary entry with the spec's `compaction_prompt()`.
+a summary entry with the spec's `compaction_prompt()`. It does so with a
+decider too: the host still needs an LLM key for summaries.
 
 The workflow manager (`mash.agents.workflow_manager`) is a member agent on
 every host. It runs the normal request loop with `manage_workflow` (run a
@@ -652,6 +666,38 @@ to its context size; a failed one appends the failure marker. Its reply,
 approvals and questions reach the user through the event: `EventService`
 follows the routed request after the companion's, numbering its frames on
 from the companion's end seq.
+
+## Decision agents
+
+A spec whose `build_decider()` returns a `DecisionProvider`
+(`mash.core.llm.decisions`) answers with a decision model and calls no LLM.
+`DecisionAgentSpec` is its base class: it has no tools, skills, sandbox or
+MCP servers, and a `build_llm()` that is never called. A subclass writes
+`get_agent_id()`, `build_metadata()`, `build_decider()` and
+`build_decision_request(message, board)`, and may set
+`decision_board_messages()`.
+
+It is a member like any other: the companion routes to it from its metadata,
+and `@agent` reaches it. Each request (`engine/decision.py`):
+
+1. reads the board, for a request the companion routed, and records the
+   position read on `mash.context_load.end`; keeps the latest summary and the
+   last `decision_board_messages()` entries (`None`, the default, keeps all).
+2. calls `build_decision_request(message, board)`: plain code that returns
+   the `DecisionRequest`.
+3. sends it to the decider and records the response on `chat.end` with dedupe
+   key `decision.completed`: its `to_dict()` and the text `render_answers`
+   makes from it.
+4. saves the turn and completes with that text, and the response's
+   `to_dict()` as `structured_output`.
+
+A recovered request reads `decision.completed` back. A request that asks for
+its own structured output fails: a decision agent's structured output is
+always its decision. `HostBuilder.agent()` refuses a spec that implements
+`build_decider()` and has tools, runtime tools, a sandbox or MCP servers.
+
+The decider is built once with the runtime (`AgentRuntime.decider`) and closed
+with it.
 
 ## Error Classification and Resumability
 

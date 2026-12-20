@@ -19,6 +19,8 @@ from ..tools.sandbox import SandboxVariable
 from ..tools.web_search import WebSearchProvider
 
 if TYPE_CHECKING:
+    from ..core.context import Message
+    from ..core.llm.decisions import DecisionProvider, DecisionRequest
     from .host.directory import AgentMetadata
     from .service import AgentRuntime
 
@@ -51,6 +53,38 @@ class AgentSpec(ABC):
         an agent a workflow runs, which no message reaches.
         """
         return None
+
+    def build_decider(self) -> "DecisionProvider | None":
+        """The decision model the agent answers with, instead of its LLM.
+
+        ``None``, the default, runs the agent loop on ``build_llm()``. With a
+        provider, each request is one decision call: the runtime reads the
+        board, calls ``build_decision_request()``, sends the request to the
+        provider, and replies with the response as structured output. Such an
+        agent has no tools, sandbox or MCP servers. Called once, when the
+        agent's process builds its runtime.
+        """
+        return None
+
+    def decision_board_messages(self) -> int | None:
+        """How many board entries a decision request reads.
+
+        The last N entries before the new message, plus the board's latest
+        summary when there is one. ``None``, the default, is the whole board.
+        Each decision call pays for the board it reads, so set N to bound it.
+        """
+        return None
+
+    def build_decision_request(self, message: str, board: list["Message"]) -> "DecisionRequest":
+        """The decision request for ``message``: its input and the questions.
+
+        ``board`` is the board the request reads, as messages, before the new
+        message. A decision agent must implement it; it runs as plain code,
+        with no model call.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} has a decider but no build_decision_request()"
+        )
 
     def build_memory_store(self) -> MemoryStore:
         """Construct the agent memory store.
@@ -172,4 +206,59 @@ class AgentSpec(ABC):
         del runtime
 
 
-__all__ = ["AgentSpec"]
+class _DecisionAgentLLM(LLMProvider):
+    """A decision agent's LLM: it never makes a call."""
+
+    @property
+    def model(self) -> str:
+        return "none"
+
+    async def send(self, request):
+        raise RuntimeError("a decision agent makes no LLM call")
+
+    def set_event_logger(self, logger, agent_id: str) -> None:
+        del logger, agent_id
+
+
+class DecisionAgentSpec(AgentSpec):
+    """The base class of an agent that answers with a decision model.
+
+    A subclass writes ``get_agent_id()``, ``build_metadata()``,
+    ``build_decider()`` and ``build_decision_request()``, and may set
+    ``decision_board_messages()``. The agent has no tools, skills, sandbox or
+    MCP servers, and no LLM: ``build_llm()`` returns a provider that is never
+    called.
+    """
+
+    @abstractmethod
+    def build_decider(self) -> "DecisionProvider":
+        """The decision model the agent answers with."""
+
+    @abstractmethod
+    def build_decision_request(self, message: str, board: list["Message"]) -> "DecisionRequest":
+        """The decision request for ``message``; see ``AgentSpec``."""
+
+    def build_tools(self) -> ToolRegistry:
+        return ToolRegistry()
+
+    def build_skills(self) -> SkillRegistry:
+        return SkillRegistry()
+
+    def build_llm(self) -> LLMProvider:
+        return _DecisionAgentLLM()
+
+    def build_agent_config(self) -> AgentConfig:
+        # No model reads it: the agent makes no LLM call.
+        return AgentConfig(
+            agent_id=self.get_agent_id(),
+            system_prompt="This agent answers with a decision model.",
+        )
+
+    def enable_runtime_tools(self) -> bool:
+        return False
+
+    def enable_sandbox(self) -> bool:
+        return False
+
+
+__all__ = ["AgentSpec", "DecisionAgentSpec"]

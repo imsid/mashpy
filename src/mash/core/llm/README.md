@@ -13,6 +13,8 @@
 - `AnthropicProvider`
 - `GeminiProvider`
 - `OpenAIProvider`
+- `decisions` (`mash.core.llm.decisions`): decision models, which take typed
+  questions and return probabilities with no text. See Decision Models below.
 
 ## Providers Available
 
@@ -462,6 +464,41 @@ Responses API `text` field:
 For the developer-facing entry point (Pydantic models, request submission,
 response shape, HTTP API), see
 [`src/mash/runtime/README.md`](../../runtime/README.md) (Structured Output).
+
+## Decision Models
+
+`mash.core.llm.decisions` is a second provider family, next to `LLMProvider`.
+A decision model takes an input and typed questions, and returns a
+probability for each possible answer. It writes no text and has no output
+tokens.
+
+- Questions: `Choice(instructions, options)` (option key to description),
+  `YesNo(instructions, yes="", no="")`, `Score(instructions, levels)` (lowest
+  first).
+- `DecisionRequest(input, questions)`: `input` is a list of `Message`,
+  `questions` maps a name to a question.
+- `DecisionResponse(model, answers, usage)`: `answers` is keyed like the
+  questions, each a `ChoiceAnswer` (`choice`, `probabilities`, `confidence`),
+  `YesNoAnswer` (`probability` of yes, `confidence`) or `ScoreAnswer`
+  (`score`, the probability-weighted mean of the 0-based levels,
+  `probabilities` per level, `confidence`). `usage` counts input tokens only.
+- Both serialize with `to_dict()` and `from_dict()`.
+- `DecisionProvider.decide(request) -> DecisionResponse`, with `model`,
+  `provider_name` and `close()`.
+- `render_answers(request, response)`: one text line per question, such as
+  `team: billing (0.92)`, `urgent: yes (0.97)`, `frustration: 1.48 of 2`.
+
+`GeminiDecisionProvider(model="gemini-decision-2", api_key=None)` calls
+Gemini's Decisions API (`POST /v1beta/decisions`) over HTTP with httpx. The
+key is `api_key`, then `GEMINI_API_KEY`, then `GOOGLE_API_KEY`. The API takes
+no message array, so the input goes in as one text (`input_text`): each
+message's text in order, a reply prefixed with `Reply:`. `YesNo` maps to
+Gemini's `noul` question. A failed call raises `DecisionError` with the HTTP
+status in its message, so the runtime retries 429 and 5xx and fails on other
+4xx. Gemini's Decisions API has no prompt caching: every call pays for its
+whole input.
+
+An agent spec uses one through `build_decider()`; see the runtime README.
 
 ## Logging Behavior
 
