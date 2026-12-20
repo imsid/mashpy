@@ -327,9 +327,10 @@ the `run_code` tool. `organizer` needs only the two tools above, so
 
 A host is what you deploy. It holds one or more agents, and every message
 sent to it goes first to the built-in companion, which picks the agent that
-handles it. The companion picks by the `AgentMetadata` each agent registers
-with. A host with one agent still has a companion, and every message reaches
-`organizer` through it.
+handles it. The companion picks by the `AgentMetadata` each agent's spec
+returns from `build_metadata()`, which `OrganizerSpec` defines above. A host
+with one agent still has a companion, and every message reaches `organizer`
+through it.
 
 Add `build_host` at the bottom of `spec.py`:
 
