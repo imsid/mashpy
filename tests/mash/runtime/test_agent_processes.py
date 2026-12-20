@@ -12,6 +12,7 @@ import signal
 import unittest
 import uuid
 
+from mash.agents.companion import COMPANION_AGENT_ID
 from mash.runtime.client import AgentClient
 from mash.runtime.host.processes import STATUS_RUNNING, AgentProcessProvider, _Child
 from mash.testing.runtime_fixtures import TEST_IDENTITY
@@ -127,10 +128,6 @@ class AgentProcessProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.provider.status(self.agent_id))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class RecoveryOwnershipTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_recovered_request_waits_for_its_own_agent(self) -> None:
         owner = f"proc-{uuid.uuid4().hex[:8]}"
@@ -183,3 +180,39 @@ class RecoveryOwnershipTests(unittest.IsolatedAsyncioTestCase):
         events = [event async for event in client.stream_response(request_id, timeout=60)]
         self.assertEqual(events[-1]["event"], "request.completed")
         self.assertEqual(events[-1]["data"]["response"]["text"], "process-ok")
+
+
+class AppCompanionProcessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_the_companion_process_runs_the_apps_companion(self) -> None:
+        # The child builds the host from the app's code, so it must get the
+        # companion the app registered, not the default.
+        provider = AgentProcessProvider(
+            host_app=HOST_APP,
+            host_id="boot-1",
+            host_secret="secret",
+            host_api_url="http://127.0.0.1:1",
+            environ={
+                **os.environ,
+                "MASH_DATABASE_URL": _database_url(),
+                "TEST_PROCESS_AGENT_ID": f"proc-{uuid.uuid4().hex[:8]}",
+                "TEST_PROCESS_COMPANION": "1",
+            },
+            health_timeout=90,
+        )
+        self.addAsyncCleanup(provider.close)
+        endpoint = await provider.ensure(COMPANION_AGENT_ID)
+        client = AgentClient(endpoint.base_url, COMPANION_AGENT_ID, token=endpoint.token)
+
+        request_id = await client.post_request(
+            "hello", session_id=f"s-{uuid.uuid4().hex[:8]}", **TEST_IDENTITY
+        )
+
+        events = [event async for event in client.stream_response(request_id, timeout=60)]
+        self.assertEqual(events[-1]["event"], "request.completed", events[-1])
+        self.assertEqual(
+            events[-1]["data"]["response"]["text"], "answered by the app's companion"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

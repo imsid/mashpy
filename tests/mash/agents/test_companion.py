@@ -9,6 +9,7 @@ from unittest.mock import patch
 from mash.agents.companion import COMPANION_AGENT_ID, CompanionSpec
 from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 from mash.core.llm import AnthropicProvider
+from mash.mcp.types import MCPServerConfig
 from mash.runtime import AgentMetadata, HostBuilder
 from mash.testing.runtime_fixtures import build_spec
 from mash.tools.ask_user import AskUserTool
@@ -107,6 +108,16 @@ class _WithRuntimeTools(CompanionSpec):
         return True
 
 
+class _WithSandbox(CompanionSpec):
+    def enable_sandbox(self) -> bool:
+        return True
+
+
+class _WithMCP(CompanionSpec):
+    def build_mcp_servers(self) -> list[MCPServerConfig]:
+        return [MCPServerConfig(name="docs", url="http://127.0.0.1:1/mcp")]
+
+
 class CustomCompanionBuildTests(unittest.TestCase):
     def test_a_custom_companion_is_registered_as_the_companion(self) -> None:
         custom = _Custom()
@@ -125,7 +136,7 @@ class CustomCompanionBuildTests(unittest.TestCase):
             HostBuilder().companion(build_spec(agent_id="pilot"))  # type: ignore[arg-type]
 
     def test_a_companion_with_tools_is_refused(self) -> None:
-        for spec in (_WithTools(), _WithRuntimeTools()):
+        for spec in (_WithTools(), _WithRuntimeTools(), _WithSandbox(), _WithMCP()):
             with self.subTest(spec=type(spec).__name__), self.assertRaisesRegex(ValueError, "no tools"):
                 HostBuilder().companion(spec).build()
 
