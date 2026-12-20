@@ -2,6 +2,8 @@
 
 The agent ids (comma-separated) and the model's delay come from the
 environment, so each test gets agents of its own in the shared database.
+``TEST_PROCESS_COMPANION`` set registers ``AppCompanion`` as the host's
+companion.
 """
 
 from __future__ import annotations
@@ -9,7 +11,17 @@ from __future__ import annotations
 import os
 
 from mash import HostBuilder
+from mash.agents.companion import Answer, CompanionSpec, DecideContext, Route
 from mash.testing.runtime_fixtures import build_spec
+
+APP_COMPANION_ANSWER = "answered by the app's companion"
+
+
+class AppCompanion(CompanionSpec):
+    """Answers every message with a fixed reply and no model call."""
+
+    async def decide(self, ctx: DecideContext) -> Route | Answer:
+        return Answer(APP_COMPANION_ANSWER)
 
 
 def build_host():
@@ -22,4 +34,6 @@ def build_host():
                 delay_seconds=float(os.environ.get("TEST_PROCESS_DELAY", "0")),
             ),
         )
+    if os.environ.get("TEST_PROCESS_COMPANION"):
+        builder.companion(AppCompanion())
     return builder.build()

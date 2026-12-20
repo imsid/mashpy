@@ -6,6 +6,7 @@ All with a scripted model: no real model is called.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import tempfile
 import unittest
@@ -25,6 +26,7 @@ from mash.agents.companion import (
 from mash.agents.companion.routing import INSTRUCTIONS, OUTPUT_INSTRUCTIONS
 from mash.agents.companion.spec import _UnconfiguredLLM
 from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
+from mash.core.config import AgentConfig
 from mash.core.context import ToolCall
 from mash.core.llm import LLMProvider
 from mash.core.llm.types import LLMContentBlock, LLMRequest, LLMResponse, LLMTokenUsage
@@ -582,6 +584,104 @@ class CustomCompanionTests(RouteTestCase):
 
         self.assertTrue(summary)
         self.assertEqual(self.provider.requests[-1].system, "Summarize the rule host's board.")
+
+
+class _OwnModel(CompanionSpec):
+    """A companion with its own model and config."""
+
+    def __init__(self, provider: LLMProvider) -> None:
+        self.provider = provider
+
+    def build_llm(self) -> LLMProvider:
+        return self.provider
+
+    def build_agent_config(self) -> AgentConfig:
+        return AgentConfig(
+            agent_id=COMPANION_AGENT_ID,
+            system_prompt=self.instructions(),
+            max_tokens=777,
+            compaction_token_threshold=1,
+        )
+
+
+class _SqlFirst(CompanionSpec):
+    """Routes "sql:" messages by rule; leaves the rest to the default call."""
+
+    async def decide(self, ctx: DecideContext) -> Route | Answer:
+        if ctx.message.startswith("sql:"):
+            return Route("builder")
+        return await super().decide(ctx)
+
+
+class _Returns(CompanionSpec):
+    def __init__(self, decision: Any) -> None:
+        self.decision = decision
+
+    async def decide(self, ctx: DecideContext) -> Any:
+        return self.decision
+
+
+class CompanionOverrideTests(RouteTestCase):
+    async def _error(self, request_id: str) -> str:
+        """The companion request's error frame, as text."""
+        async for event in self.host.get_client(COMPANION_AGENT_ID).stream_response(request_id, timeout=15):
+            if event.get("event") in {"request.completed", "request.error", "request.cancelled"}:
+                self.assertEqual(event["event"], "request.error", event)
+                return json.dumps(event["data"])
+        self.fail("no end frame")
+
+    async def test_a_subclass_model_and_config_are_the_ones_used(self) -> None:
+        own = RoutingLLMProvider("pilot")
+        await self._host(RoutingLLMProvider("builder"), companion=_OwnModel(own))
+
+        _, route, _ = await self._route("fly it")
+
+        self.assertEqual(route["agent_id"], "pilot")
+        self.assertEqual(self.provider.requests, [])
+        [request] = own.requests
+        self.assertEqual(request.max_tokens, 777)
+        # The board's threshold is the subclass's: one entry is enough for an
+        # automatic summary, which the default 100k would never write.
+        summary, _ = await self.companion.compact_session("s-1", reason="auto")
+        self.assertTrue(summary)
+        self.assertEqual(len(own.requests), 2)
+
+    async def test_super_decide_is_the_default_call(self) -> None:
+        await self._host(RoutingLLMProvider("pilot"), companion=_SqlFirst())
+
+        _, by_rule, _ = await self._route("sql: count signups")
+        self.assertEqual(self.provider.requests, [])
+        _, by_model, _ = await self._route("fly it")
+
+        self.assertEqual((by_rule["agent_id"], by_model["agent_id"]), ("builder", "pilot"))
+        [request] = self.provider.requests
+        self.assertEqual(
+            request.provider_options["structured_output"]["properties"]["route"]["enum"],
+            ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "answer"],
+        )
+
+    async def test_a_decision_without_usage_records_zero_tokens(self) -> None:
+        await self._host(RoutingLLMProvider("pilot"), companion=_Returns(Route("builder")))
+
+        request_id, _, _ = await self._route("build it")
+
+        events = await self.store.list_request_events(request_id)
+        end = next(e for e in events if e.dedupe_key == "route.completed")
+        self.assertEqual(end.payload["context_tokens"], 0)
+
+    async def test_an_empty_answer_fails_the_request(self) -> None:
+        await self._host(RoutingLLMProvider("pilot"), companion=_Returns(Answer("  ")))
+
+        error = await self._error(await self._submit("hello"))
+
+        self.assertIn("chose to answer but wrote no answer", error)
+
+    async def test_a_decision_that_is_not_a_route_or_answer_fails_the_request(self) -> None:
+        await self._host(RoutingLLMProvider("pilot"), companion=_Returns({"route": "builder"}))
+
+        error = await self._error(await self._submit("hello"))
+
+        self.assertIn("must return a Route or an Answer", error)
 
 
 class _CountingUnconfiguredLLM(_UnconfiguredLLM):
