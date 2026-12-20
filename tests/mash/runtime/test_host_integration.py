@@ -1024,9 +1024,9 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     await host.close()
 
     async def test_a_route_outside_the_host_fails(self) -> None:
-        # The companion itself, and an agent registered on the host that is
-        # not a member, are not routes.
-        for agent_id in ("companion", "other"):
+        # An agent registered on the host that is not a member is not a
+        # route. ("companion" is: the companion answers the message itself.)
+        for agent_id in ("other",):
             with self.subTest(agent_id=agent_id), tempfile.TemporaryDirectory() as tmp:
                 with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
                     host, request_id, events = await self._run_route(agent_id)

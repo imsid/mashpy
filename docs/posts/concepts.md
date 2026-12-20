@@ -48,6 +48,8 @@ Models are stateless. To preserve continuity within a session, the back-and-fort
 
 An inference provider that hosts and serves a model. Each provider exposes its own API. Mash supports OpenAI, Anthropic, and Gemini out of the box. Open-source models including Gemma, Qwen, DeepSeek, and Llama can be served locally or through a hosted gateway like OpenRouter. Mash ships a general-purpose provider that works with any endpoint supporting the OpenAI Chat Completions API.
 
+Some providers also serve decision models. A decision model takes an input and a set of questions with fixed answers, such as which of these options, yes or no, or a level on a scale, and returns a probability for each answer. It writes no text, so it suits routing, classification and scoring, and it costs only input tokens. Gemini Decision, OpenAI's Decisions API and Jev work this way. In Mash, an agent can answer with a decision model instead of an LLM.
+
 ### Agent
 
 A specification that combines a prompt, tools, skills, memory, and a provider. Together they give the model what it needs to work through a large, multi-step task. Each step in the process is a turn; the full sequence is the agent loop. Individual turns can run autonomously or pause for human input. Because the loop can be long-running and run in the background, durability matters: retries, resumability, replays, and observability.

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Drawer } from './Drawer.jsx';
-import { Chip, Mono } from './Chip.jsx';
+import { Chip, ModelChip, Mono } from './Chip.jsx';
 import { Card } from './Page.jsx';
 import { StatGrid, StatTile } from './StatGrid.jsx';
 import { JsonBlock, Disclosure } from './Json.jsx';
@@ -17,7 +17,7 @@ import { reconstructMessages, previewText } from '../lib/conversation.js';
 import { compactNumber, formatDuration, tokensInOut } from '../lib/format.js';
 import { traceStatusFromRequest, traceStatusMeta } from '../lib/trace.js';
 
-const ROLE_TONE = { user: 'emerald', assistant: 'indigo', tool: 'amber', system: 'slate' };
+const ROLE_TONE = { user: 'emerald', assistant: 'indigo', tool: 'amber', system: 'slate', decision: 'violet' };
 
 // One OpenTelemetry span from the trace projection: its name, kind and
 // duration, with its attributes and log records behind a click.
@@ -149,9 +149,26 @@ function MessageDetail({ message }) {
       </div>
     );
   }
+  if (message.role === 'decision') {
+    return (
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <ModelChip kind="decision" name={message.model} />
+          {message.tokenUsage ? (
+            <span className="text-xs tabular-nums text-slate-500">
+              {compactNumber(message.tokenUsage.input || 0)} input tokens · no output
+            </span>
+          ) : null}
+        </div>
+        {message.text ? <Markdown>{message.text}</Markdown> : null}
+        <JsonBlock value={message.output} />
+      </div>
+    );
+  }
   if (message.role === 'assistant') {
     return (
       <div className="space-y-3">
+        {message.model ? <ModelChip kind="llm" name={message.model} /> : null}
         {message.text ? (
           <div className="group relative">
             <Markdown>{message.text}</Markdown>
@@ -276,10 +293,12 @@ function MessagesInspector({ messages }) {
                     <Chip tone={ROLE_TONE[m.role]}>{m.role}</Chip>
                     {m.tokenUsage ? (
                       <span className="text-[10px] tabular-nums text-slate-400">
-                        {tokensInOut(
-                          m.tokenUsage.input ?? m.tokenUsage.input_tokens,
-                          m.tokenUsage.output ?? m.tokenUsage.output_tokens,
-                        )}
+                        {m.role === 'decision'
+                          ? `${compactNumber(m.tokenUsage.input || 0)} in`
+                          : tokensInOut(
+                              m.tokenUsage.input ?? m.tokenUsage.input_tokens,
+                              m.tokenUsage.output ?? m.tokenUsage.output_tokens,
+                            )}
                       </span>
                     ) : null}
                   </div>
@@ -434,8 +453,15 @@ export function TraceDrawer({ open, trace, agentId, onClose }) {
             <StatTile
               label="Tokens"
               value={tokensInOut(tokens.input_tokens, tokens.output_tokens)}
-              hint="Input → output tokens across the trace"
+              hint="Input → output tokens across the trace, decision model calls included"
             />
+            {tokens.decision_tokens > 0 ? (
+              <StatTile
+                label="Decision tokens"
+                value={compactNumber(tokens.decision_tokens)}
+                hint="Input tokens of decision model calls (they have no output tokens); part of the Tokens total"
+              />
+            ) : null}
             <StatTile
               label="Output tok/s"
               value={`${throughput.toFixed(1)}/s`}

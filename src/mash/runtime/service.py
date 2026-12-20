@@ -76,6 +76,9 @@ class AgentRuntime:
         self._chain_renderer: Any = None
 
         # Built once: the spec's tools, skills and LLM serve every request.
+        # An agent with a decider answers every request with it instead of
+        # the agent loop (``engine/decision.py``).
+        self.decider: Any = definition.build_decider()
         self.agent = factory_helpers.build_base_agent(self)
         self.agent.set_event_logger(self.event_logger, self.session_id)
         self.agent.llm.set_event_logger(self.event_logger, self.agent_id)
@@ -356,6 +359,8 @@ class AgentRuntime:
                 await self.mcp_manager.disconnect_all()
             await self.agent.tools.shutdown()
             await self.agent.llm.close()
+            if self.decider is not None:
+                await self.decider.close()
             if self._cortex is not None:
                 await self._cortex.close()
             await self.engine.close()

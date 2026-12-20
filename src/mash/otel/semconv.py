@@ -61,6 +61,11 @@ MASH_WORKFLOW_STEP_ID = "mash.workflow.step_id"
 MASH_WORKFLOW_STEP_KIND = "mash.workflow.step.kind"
 MASH_WORKFLOW_STEP_ATTEMPT = "mash.workflow.step.attempt"
 MASH_WORKFLOW_SCHEDULE_ID = "mash.workflow_schedule_id"
+# The kind of model a chat span called: "decision" for a decision model
+# (typed questions in, probabilities out, input tokens only). An LLM call
+# carries no kind.
+MASH_MODEL_KIND = "mash.model.kind"
+MODEL_KIND_DECISION = "decision"
 
 
 def usage_attributes(token_usage: Mapping[str, Any] | None) -> dict[str, int]:
@@ -83,6 +88,17 @@ def usage_attributes(token_usage: Mapping[str, Any] | None) -> dict[str, int]:
         except (TypeError, ValueError):
             continue
     return attributes
+
+
+def decision_tokens(attributes: Mapping[str, Any] | None) -> int:
+    """The input tokens of a decision model call; 0 for an LLM call."""
+    attrs = dict(attributes or {})
+    if attrs.get(MASH_MODEL_KIND) != MODEL_KIND_DECISION:
+        return 0
+    try:
+        return int(attrs.get(GEN_AI_USAGE_INPUT_TOKENS) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def token_usage(attributes: Mapping[str, Any] | None) -> dict[str, int]:

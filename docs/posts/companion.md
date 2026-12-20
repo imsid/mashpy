@@ -86,9 +86,9 @@ def output_schema(choices: list[str]) -> dict[str, Any]:
 ```
 
 For the team bot the choices are `analyst`, `researcher`, `workflow-manager`
-and `answer`. The model can only name one of them, so a route always names an
-agent the host has. `answer` means the companion answers the message itself,
-and `answer` holds the reply.
+and `companion`. The model can only name one of them, so a route always names
+an agent the host has. `companion` means the companion answers the message
+itself, and `answer` holds the reply.
 
 The call has three parts, in this order:
 
@@ -182,7 +182,7 @@ sequenceDiagram
     An-->>Bot: frames on the event's stream
 ```
 
-When the route is `answer`, the companion writes its own board entry, the
+When the route is `companion`, the companion writes its own board entry, the
 message and its answer, and ends with the answer as the event's response.
 
 An event can skip the call. Post it with `agent_id` set to one of the host's
@@ -298,6 +298,27 @@ the routes and the companion's model, and returns a `Route` to one of
 `build_llm()` and `build_agent_config()` pick the model and the board's
 compaction threshold, as on any spec. `compaction_prompt()` is the board
 summary's system prompt.
+
+A companion can route with a decision model instead of its LLM. A decision
+model, such as Gemini Decision, takes typed questions and returns a
+probability for each answer, with no text:
+
+```python
+class FastDesk(CompanionSpec):
+    def build_decider(self) -> DecisionProvider:
+        return GeminiDecisionProvider(model="gemini-decision-2")
+
+    def decision_board_messages(self) -> int:
+        return 10
+```
+
+The default `decide` then asks one question, which route the message takes,
+over the board's last 10 entries and the new message. Each agent's option is
+described by its entry from the system prompt, and `companion` is one of the
+options. An agent route hands off with no LLM call. When `companion` wins,
+the reply is a fixed one that lists the agents and how to name one. The
+decision records each route's probability. The companion's LLM still writes
+the board's summaries.
 
 The rest stays the runtime's. The companion has no tools, and the build
 refuses one with tools, runtime tools, a sandbox or MCP servers. A message

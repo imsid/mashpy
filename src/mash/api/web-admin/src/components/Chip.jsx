@@ -4,6 +4,7 @@ const TONES = {
   emerald: 'bg-emerald-50 text-emerald-700',
   amber: 'bg-amber-50 text-amber-700',
   rose: 'bg-rose-50 text-rose-700',
+  violet: 'bg-violet-50 text-violet-700',
 };
 
 export function Chip({ children, tone = 'slate', className = '' }) {
@@ -13,6 +14,18 @@ export function Chip({ children, tone = 'slate', className = '' }) {
     >
       {children}
     </span>
+  );
+}
+
+// Which kind of model an agent or a model call uses: a decision model
+// (typed questions in, probabilities out, input tokens only) or an LLM.
+export function ModelChip({ kind, name, className = '' }) {
+  const decision = kind === 'decision';
+  return (
+    <Chip tone={decision ? 'violet' : 'slate'} className={className}>
+      {decision ? 'Decision model' : 'LLM'}
+      {name ? ` · ${name}` : ''}
+    </Chip>
   );
 }
 

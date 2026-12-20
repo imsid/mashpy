@@ -14,9 +14,15 @@ request does one of:
   choose (``chat.end`` 0; by default one structured output call). Its input
   is the system prompt built from the spec's instructions and the host's
   visible members, the board as messages and the new message; its decision
-  is recorded as ``{"route", "answer"}``. A visible member agent id hands the
-  message to that agent (``picked_by`` ``companion``); ``answer`` writes the
+  is recorded as ``{"route", "answer"}``, with each route's ``probabilities``
+  when a decision model chose. A visible member agent id hands the message to
+  that agent (``picked_by`` ``companion``); ``companion`` writes the
   companion's board entry and ends with the answer as its text.
+
+A companion with a decider (``build_decider()``) makes a decision call
+instead of an LLM call: its request is the board's latest summary and last
+``decision_board_messages()`` entries, the new message, and the route
+question.
 
 A handoff starts the agent's request in this session with the message
 unchanged, an id derived from this request's and a parent of kind
@@ -40,11 +46,12 @@ from ...core.context import Message, MessageRole
 from ...logging import bound_trace_id
 from ...memory.board import entry_tokens
 from ...otel import semconv
-from ..context import _blocks, board_messages
+from ..context import _blocks, board_messages, decision_board
 from ..errors import retry_transient
 from ..events import RuntimeEvent, RuntimeEventType
 from ..events.types import EndStatus
 from ..requests import SOURCE_WORKFLOW, app_id_from_request_metadata, append_runtime_event
+from .decision import decision_attributes
 from .steps import complete_request, start_request_trace
 
 if TYPE_CHECKING:
@@ -131,7 +138,7 @@ class Router:
     # --- the route ---------------------------------------------------------------
 
     async def route(self) -> None:
-        from mash.agents.companion.routing import ANSWER
+        from mash.agents.companion.routing import COMPANION
 
         if self.access is None or self.manager_id not in self.agent_ids:
             raise RuntimeError("the companion routes only on a host, to its member agents")
@@ -150,7 +157,7 @@ class Router:
         self.events = await self.runtime.runtime_store.list_request_events(self.run.request_id)
         output = await self._decide()
         choice = str(output.get("route") or "")
-        if choice == ANSWER:
+        if choice == COMPANION:
             answer = str(output.get("answer") or "").strip()
             if not answer:
                 raise RuntimeError("the companion chose to answer but wrote no answer")
@@ -176,16 +183,19 @@ class Router:
         )
         return entries
 
-    def _system_prompt(self, instructions: str, agents: list[tuple[str, Any]]) -> str:
-        from mash.agents.companion.routing import system_prompt
-
+    def _workflows(self) -> list[Any]:
         workflows = []
         for workflow_id in self.workflow_ids:
             workflow = self.access.get_workflow(workflow_id)
             if workflow is None:
                 raise RuntimeError(f"workflow '{workflow_id}' is not registered in this process")
             workflows.append(workflow)
-        return system_prompt(instructions, agents, workflows, manager_id=self.manager_id)
+        return workflows
+
+    def _system_prompt(self, instructions: str, agents: list[tuple[str, Any]]) -> str:
+        from mash.agents.companion.routing import system_prompt
+
+        return system_prompt(instructions, agents, self._workflows(), manager_id=self.manager_id)
 
     async def _decide(self) -> dict[str, Any]:
         """The companion's decision, recorded on ``chat.end``: ``{"route", "answer"}``.
@@ -195,7 +205,15 @@ class Router:
         doesn't call ``decide`` again.
         """
         from mash.agents.companion import Answer, DecideContext, Route
-        from mash.agents.companion.routing import ANSWER, route_choices, visible
+        from mash.agents.companion.routing import (
+            COMPANION,
+            ROUTE_QUESTION,
+            companion_reply,
+            route_choices,
+            route_question,
+            visible,
+        )
+        from mash.core.llm.decisions import DecisionRequest
 
         done = _recorded(self.events, f"{ROUTE_KEY}.completed")
         if done is not None:
@@ -205,11 +223,15 @@ class Router:
         messages.append(Message(role=MessageRole.USER, content=_blocks(pending, self.run.message)))
         spec = self.runtime.definition
         llm = self.runtime.agent.llm
-        attributes = {
-            semconv.GEN_AI_OPERATION_NAME: semconv.OP_CHAT,
-            semconv.GEN_AI_PROVIDER_NAME: str(getattr(llm, "provider_name", "unknown")),
-            semconv.GEN_AI_REQUEST_MODEL: str(llm.model),
-        }
+        decider = self.runtime.decider
+        if decider is not None:
+            attributes = decision_attributes(decider)
+        else:
+            attributes = {
+                semconv.GEN_AI_OPERATION_NAME: semconv.OP_CHAT,
+                semconv.GEN_AI_PROVIDER_NAME: str(getattr(llm, "provider_name", "unknown")),
+                semconv.GEN_AI_REQUEST_MODEL: str(llm.model),
+            }
         await self._append(
             RuntimeEventType.CHAT_START.value,
             f"{ROUTE_KEY}.started",
@@ -219,6 +241,21 @@ class Router:
         )
         agents = [(a, self.access.get_agent_metadata(a)) for a in self.agent_ids]
         routes = route_choices(a for a, _ in visible(agents))
+        route_request = None
+        if decider is not None:
+            board = decision_board(entries, spec.decision_board_messages())
+            board.append(Message(role=MessageRole.USER, content=self.run.message))
+            route_request = DecisionRequest(
+                input=board,
+                questions={
+                    ROUTE_QUESTION: route_question(
+                        spec.instructions(),
+                        agents,
+                        self._workflows(),
+                        manager_id=self.manager_id,
+                    )
+                },
+            )
         decision = await spec.decide(
             DecideContext(
                 message=self.run.message,
@@ -227,14 +264,19 @@ class Router:
                 routes=routes,
                 llm=llm,
                 config=self.runtime.agent.config,
+                decider=decider,
+                route_request=route_request,
+                companion_reply=companion_reply(agents),
             )
         )
         if isinstance(decision, Answer):
-            output = {"route": ANSWER, "answer": decision.text}
+            output = {"route": COMPANION, "answer": decision.text}
         elif isinstance(decision, Route):
             output = {"route": decision.agent_id, "answer": ""}
         else:
             raise RuntimeError("the companion's decide must return a Route or an Answer")
+        if decision.probabilities is not None:
+            output["probabilities"] = dict(decision.probabilities)
         if output["route"] not in routes:
             raise RuntimeError(f"the companion answered '{output['route']}', which is not a route")
         usage = _usage(decision.usage)

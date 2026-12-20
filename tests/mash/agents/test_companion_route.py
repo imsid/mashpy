@@ -298,7 +298,7 @@ class AgentRouteTests(RouteTestCase):
         schema = second.provider_options["structured_output"]
         self.assertEqual(
             schema["properties"]["route"]["enum"],
-            ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "answer"],
+            ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "companion"],
         )
         self.assertEqual(schema["required"], ["route", "answer"])
         # The board as messages, then the new message.
@@ -389,7 +389,7 @@ class NamedAgentTests(RouteTestCase):
 
 class AnswerTests(RouteTestCase):
     async def test_an_answer_is_the_companions_entry_and_its_reply(self) -> None:
-        await self._host(RoutingLLMProvider("answer", answer="Hi! What can I do for you?"))
+        await self._host(RoutingLLMProvider("companion", answer="Hi! What can I do for you?"))
 
         request_id = await self._submit("sup")
         data = await self._end(COMPANION_AGENT_ID, request_id)
@@ -405,7 +405,7 @@ class AnswerTests(RouteTestCase):
 
     async def test_the_next_turn_reads_the_answer_as_the_companions(self) -> None:
         await self._host(
-            RoutingLLMProvider(lambda m: "answer" if m == "sup" else "builder", answer="Hi!")
+            RoutingLLMProvider(lambda m: "companion" if m == "sup" else "builder", answer="Hi!")
         )
         await self._end(COMPANION_AGENT_ID, await self._submit("sup"))
 
@@ -482,7 +482,7 @@ class MetadataTests(RouteTestCase):
         self.assertNotIn("- pilot", request.system)
         self.assertEqual(
             request.provider_options["structured_output"]["properties"]["route"]["enum"],
-            ["builder", WORKFLOW_MANAGER_AGENT_ID, "answer"],
+            ["builder", WORKFLOW_MANAGER_AGENT_ID, "companion"],
         )
         _, route, routed = await self._route("fly it", route_to="pilot")
         self.assertEqual((route["agent_id"], route["picked_by"]), ("pilot", "caller"))
@@ -529,7 +529,7 @@ class CustomCompanionTests(RouteTestCase):
         self.assertEqual(routed["response"]["text"], "built it")
         [ctx] = companion.contexts
         self.assertEqual(ctx.message, "build it")
-        self.assertEqual(ctx.routes, ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "answer"])
+        self.assertEqual(ctx.routes, ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "companion"])
         self.assertTrue(ctx.system_prompt.startswith("You route for the rule host.\n\n"))
         events = await self.store.list_request_events(request_id)
         end = next(e for e in events if e.dedupe_key == "route.completed")
@@ -657,7 +657,7 @@ class CompanionOverrideTests(RouteTestCase):
         [request] = self.provider.requests
         self.assertEqual(
             request.provider_options["structured_output"]["properties"]["route"]["enum"],
-            ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "answer"],
+            ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "companion"],
         )
 
     async def test_a_decision_without_usage_records_zero_tokens(self) -> None:

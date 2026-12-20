@@ -4,7 +4,9 @@
 // turn-by-turn conversation from what the runtime does record:
 //   - invoke_agent.start  -> the user message
 //   - chat.end            -> an assistant turn (text + tool calls, with that
-//                            model call's token usage from its attributes)
+//                            model call's token usage from its attributes), or
+//                            a decision model's call (mash.model.kind
+//                            "decision"): its answers, input tokens only
 //   - execute_tool.end    -> a tool result
 //
 // The system prompt is intentionally absent: no endpoint exposes it, and we
@@ -15,6 +17,23 @@ const EV = {
   CHAT_END: 'chat.end',
   EXECUTE_TOOL_END: 'execute_tool.end',
 };
+
+// Whether a chat span or chat.end called a decision model.
+export function isDecisionCall(attributes) {
+  return attributes?.['mash.model.kind'] === 'decision';
+}
+
+// A decision call's answers as text: a decision agent records the rendered
+// line; the companion records its route and each route's probability.
+function decisionText(output) {
+  if (!output || typeof output !== 'object') return '';
+  if (typeof output.text === 'string' && output.text) return output.text;
+  if (output.route) {
+    const p = output.probabilities?.[output.route];
+    return `route: ${output.route}${p != null ? ` (${Number(p).toFixed(2)})` : ''}`;
+  }
+  return '';
+}
 
 // The model call's token usage, from its OpenTelemetry usage attributes.
 function tokenUsage(attributes) {
@@ -55,6 +74,17 @@ export function reconstructMessages(events) {
         break;
       }
       case EV.CHAT_END: {
+        const attributes = payload.attributes || {};
+        if (isDecisionCall(attributes)) {
+          messages.push({
+            role: 'decision',
+            text: decisionText(payload.output),
+            output: payload.output,
+            model: attributes['gen_ai.request.model'],
+            tokenUsage: tokenUsage(attributes),
+          });
+          break;
+        }
         const text = assistantText(payload);
         const toolCalls = (payload.tool_calls || [])
           .filter((tc) => tc && typeof tc === 'object')
@@ -68,7 +98,8 @@ export function reconstructMessages(events) {
             role: 'assistant',
             text,
             toolCalls,
-            tokenUsage: tokenUsage(payload.attributes),
+            model: attributes['gen_ai.request.model'],
+            tokenUsage: tokenUsage(attributes),
           });
         }
         break;

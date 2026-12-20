@@ -9,18 +9,25 @@ every request on the host shares it as a cached prefix; the board only grows
 between summaries.
 
 The output is ``{"route", "answer"}``: ``route`` is one of the host's visible
-member agent ids or ``answer``, and ``answer`` is the companion's reply when
+member agent ids or ``companion``, and ``answer`` is the companion's reply when
 it answers the message itself. The output paragraph belongs to the runtime,
 so instructions an app writes can't contradict the schema.
+
+A companion with a decider asks its decision model one question instead
+(``route_question``): a choice over the same routes, each described by the
+agent's block from the system prompt. When ``companion`` wins, the reply is
+``companion_reply``, written from the agents' metadata with no model call.
 """
 
 from __future__ import annotations
 
 from typing import Any, Iterable, Optional
 
+from mash.core.llm.decisions import Choice
 from mash.runtime.host.directory import AgentMetadata
 
-ANSWER = "answer"
+# The route of a message the companion answers itself: its own agent id.
+COMPANION = "companion"
 
 INSTRUCTIONS = """You are the companion. You read each message the user sends in a conversation
 with this host's agents first, and either hand it to the one agent that
@@ -41,8 +48,9 @@ Decide in this order:
 3. A message to run one of the workflows, to set up work that repeats or
    watches for something, for a multi-step job no single agent does, or about
    this conversation's workflow runs and schedules goes to workflow-manager.
-4. Otherwise answer it yourself: greetings, questions about what the agents
-   and workflows can do, questions the conversation already answers. When two
+4. Otherwise it goes to companion, which is you: answer it yourself.
+   Greetings, questions about what the agents and workflows can do, questions
+   the conversation already answers. When two
    agents fit equally well and the conversation doesn't settle it, ask the
    user which one, naming the two.
 
@@ -53,8 +61,8 @@ Don't make an answer up, and don't send a message to an agent that doesn't
 fit it.
 """
 
-OUTPUT_INSTRUCTIONS = """Output: route is the agent's id, or "answer" to answer yourself. answer is
-your reply to the user when route is "answer", and "" otherwise. Write the
+OUTPUT_INSTRUCTIONS = """Output: route is the agent's id, or "companion" to answer yourself. answer is
+your reply to the user when route is "companion", and "" otherwise. Write the
 reply as you would say it to the user; don't mention routes or entries.
 """
 
@@ -75,6 +83,32 @@ def visible(agents: list[tuple[str, Optional[AgentMetadata]]]) -> list[tuple[str
     return [(a, meta) for a, meta in agents if meta is None or meta.companion_visible]
 
 
+def agent_block(
+    agent_id: str,
+    meta: Optional[AgentMetadata],
+    workflows: list[Any],
+    *,
+    manager_id: str,
+) -> list[str]:
+    """One agent's lines in the system prompt: its metadata with its
+    examples, and the workflows under the manager."""
+    if meta is None:
+        lines = [f"- {agent_id}"]
+    else:
+        lines = [f"- {agent_id} | {meta.display_name}: {meta.description}"]
+        if meta.capabilities:
+            lines.append(f"  Capabilities: {', '.join(meta.capabilities)}")
+        if meta.usage_guidance:
+            lines.append(f"  Guidance: {meta.usage_guidance}")
+        if meta.examples:
+            lines.append("  Examples:")
+            lines += [f"    - {example}" for example in meta.examples]
+    if agent_id == manager_id:
+        lines.append("  Workflows it runs:")
+        lines += _workflow_lines(workflows) or ["  (none registered)"]
+    return lines
+
+
 def system_prompt(
     instructions: str,
     agents: list[tuple[str, Optional[AgentMetadata]]],
@@ -86,26 +120,54 @@ def system_prompt(
     with its examples; the workflows go under the manager."""
     lines = [instructions.rstrip(), "", OUTPUT_INSTRUCTIONS.rstrip(), "", "AGENTS"]
     for agent_id, meta in visible(agents):
-        if meta is None:
-            lines.append(f"- {agent_id}")
-        else:
-            lines.append(f"- {agent_id} | {meta.display_name}: {meta.description}")
-            if meta.capabilities:
-                lines.append(f"  Capabilities: {', '.join(meta.capabilities)}")
-            if meta.usage_guidance:
-                lines.append(f"  Guidance: {meta.usage_guidance}")
-            if meta.examples:
-                lines.append("  Examples:")
-                lines += [f"    - {example}" for example in meta.examples]
-        if agent_id == manager_id:
-            lines.append("  Workflows it runs:")
-            lines += _workflow_lines(workflows) or ["  (none registered)"]
+        lines += agent_block(agent_id, meta, workflows, manager_id=manager_id)
     return "\n".join(lines)
 
 
 def route_choices(agent_ids: Iterable[str]) -> list[str]:
-    """The route enum: the host's visible member agent ids and ``answer``."""
-    return list(dict.fromkeys([*agent_ids, ANSWER]))
+    """The route enum: the host's visible member agent ids and ``companion``."""
+    return list(dict.fromkeys([*agent_ids, COMPANION]))
+
+
+ROUTE_QUESTION = "route"
+
+COMPANION_OPTION = (
+    "The companion answers the message itself: greetings, questions about what "
+    "the agents and workflows can do, and messages no agent fits."
+)
+
+
+def route_question(
+    instructions: str,
+    agents: list[tuple[str, Optional[AgentMetadata]]],
+    workflows: list[Any],
+    *,
+    manager_id: str,
+) -> Choice:
+    """The decision model's question: which visible agent, or ``companion``.
+
+    Each option is an agent's block from the system prompt, without its
+    leading "- ".
+    """
+    options: dict[str, str] = {}
+    for agent_id, meta in visible(agents):
+        block = agent_block(agent_id, meta, workflows, manager_id=manager_id)
+        block[0] = block[0][2:]
+        options[agent_id] = "\n".join(block)
+    options[COMPANION] = COMPANION_OPTION
+    return Choice(instructions.rstrip(), options)
+
+
+def companion_reply(agents: list[tuple[str, Optional[AgentMetadata]]]) -> str:
+    """The companion's reply when its decision model picks ``companion``: the
+    visible agents and how to name one."""
+    shown = visible(agents)
+    lines = ["I'm not sure which agent this is for. You can ask:"]
+    for agent_id, meta in shown:
+        lines.append(f"- {agent_id}: {meta.description}" if meta is not None else f"- {agent_id}")
+    if shown:
+        lines.append(f"Or name one with @, like @{shown[0][0]}.")
+    return "\n".join(lines)
 
 
 def output_schema(choices: list[str]) -> dict[str, Any]:
@@ -121,11 +183,16 @@ def output_schema(choices: list[str]) -> dict[str, Any]:
 
 
 __all__ = [
-    "ANSWER",
+    "COMPANION",
+    "COMPANION_OPTION",
     "INSTRUCTIONS",
     "OUTPUT_INSTRUCTIONS",
+    "ROUTE_QUESTION",
+    "agent_block",
+    "companion_reply",
     "output_schema",
     "route_choices",
+    "route_question",
     "system_prompt",
     "visible",
 ]

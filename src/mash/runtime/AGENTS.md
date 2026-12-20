@@ -2,7 +2,8 @@
 
 ## What Must Stay True
 - `AgentSpec` remains the runtime contract for building agents.
-- `HostBuilder` builds one `Host`, the unit of deploy, from the agents and workflows the app registers; the built-in companion routes every event among the host's member agents (the built-in workflow manager among them) with one structured output call, or answers it, and runs no agent loop or tool.
+- `HostBuilder` builds one `Host`, the unit of deploy, from the agents and workflows the app registers; the built-in companion routes every event among the host's member agents (the built-in workflow manager among them) with one structured output call, or one decision call when its spec has a decider, or answers it, and runs no agent loop or tool.
+- An agent whose spec's `build_decider()` returns a provider runs no agent loop and calls no LLM on a request: one decision call, recorded with a dedupe key, then the reply. It has no tools, sandbox or MCP servers.
 - `AgentRuntime` is the per-agent execution core.
 - A request whose parent kind is `workflow` runs in auto mode: its turn agent
   has no approval-gated tool, no `AskUser` and no `browser_handoff`.

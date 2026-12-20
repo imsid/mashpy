@@ -23,10 +23,15 @@
   the host's visible member agents with their examples and the host's
   workflows under the workflow manager, and the board follows as messages.
   A subclass can override `instructions()`, `decide()`,
-  `compaction_prompt()`, `build_llm()` and `build_agent_config()`. The output is a member agent id, and the companion starts that
-  agent's request in the conversation's session with the message unchanged,
-  or `answer`, and the companion answers from its prompt and the board and
-  writes the answer on the board. The flow itself is
+  `compaction_prompt()`, `build_llm()`, `build_agent_config()`,
+  `build_decider()` and `decision_board_messages()`. The output is a member
+  agent id, and the companion starts that agent's request in the
+  conversation's session with the message unchanged, or `companion`, and the
+  companion answers from its prompt and the board and writes the answer on
+  the board. With `build_decider()`, `decide` makes one decision call instead
+  of the LLM call: a `Choice` over the same routes (`routing.route_question`),
+  and when `companion` wins the answer is a fixed reply listing the agents
+  (`routing.companion_reply`). The flow itself is
   `mash.runtime.engine.route`.
   Its `AgentConfig.compaction_token_threshold` (100k) is the board's: it
   writes a conversation's board summary with its own model once the last

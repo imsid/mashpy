@@ -21,7 +21,7 @@ from mash.workflows.store import WorkflowStore
 
 from ..client import AgentClient, AgentClientError, AgentClientLike
 from ..events import PostgresRuntimeStore, RuntimeStore
-from ..spec import AgentSpec
+from ..spec import AgentSpec, DecisionAgentSpec, has_decider
 from .processes import STATUS_UNAVAILABLE, AgentProvider
 from .directory import AgentMetadata
 from .types import MASH_HOST_ID_ENV, AgentRegistration
@@ -376,6 +376,12 @@ class Host:
         """The agent's ``model``, ``max_steps`` and
         ``compaction_token_threshold``, read from its spec once.
 
+        ``model_kind`` is ``decision`` for a spec that implements
+        ``build_decider()``, with the decider's model in ``decision_model``,
+        and ``llm`` otherwise. A decision agent's ``model`` is None: it has no
+        LLM. The companion with a decider keeps its LLM in ``model``, which
+        writes board summaries.
+
         Best-effort like ``_snapshot_agent_spec``: a value the spec can't build
         (e.g. missing provider credentials) is None.
         """
@@ -384,8 +390,11 @@ class Host:
         if cached is not None:
             return cached
         spec = self._registered[resolved_agent_id].definition
+        decision = has_decider(spec)
         settings: dict[str, Any] = {
             "model": None,
+            "model_kind": "decision" if decision else "llm",
+            "decision_model": None,
             "max_steps": None,
             "compaction_token_threshold": None,
         }
@@ -396,9 +405,16 @@ class Host:
         except Exception:  # pragma: no cover - defensive
             pass
         try:
-            settings["model"] = getattr(spec.build_llm(), "model", None)
+            if not isinstance(spec, DecisionAgentSpec):
+                settings["model"] = getattr(spec.build_llm(), "model", None)
         except Exception:  # pragma: no cover - defensive
             pass
+        if decision:
+            try:
+                decider = spec.build_decider()
+                settings["decision_model"] = getattr(decider, "model", None) if decider else None
+            except Exception:  # pragma: no cover - defensive
+                pass
         self._model_settings[resolved_agent_id] = settings
         return settings
 
@@ -547,9 +563,18 @@ class Host:
                         else None
                     ),
                     "status": self.agent_status(registered.agent_id),
+                    "model": self._described_model(registered.agent_id),
                 }
             )
         return described
+
+    def _described_model(self, agent_id: str) -> dict[str, Any]:
+        """``kind`` (``decision`` or ``llm``), ``name``, the model a request
+        calls, and ``llm``, the LLM a decision companion writes summaries with."""
+        settings = self.get_agent_model_settings(agent_id)
+        if settings["model_kind"] == "decision":
+            return {"kind": "decision", "name": settings["decision_model"], "llm": settings["model"]}
+        return {"kind": "llm", "name": settings["model"], "llm": None}
 
     async def _describe_all(self) -> dict[str, dict[str, Any]]:
         return {

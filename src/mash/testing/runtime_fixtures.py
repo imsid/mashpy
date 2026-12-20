@@ -10,6 +10,7 @@ from mash.core.config import AgentConfig
 from mash.policies import Policy
 from mash.core.context import ToolCall
 from mash.core.llm import LLMProvider
+from mash.core.llm.decisions import ChoiceAnswer, DecisionProvider, DecisionRequest, DecisionResponse
 from mash.core.llm.types import (
     LLMContentBlock,
     LLMRequest,
@@ -124,9 +125,9 @@ class RoutingLLMProvider(LLMProvider):
     """The companion's model in tests: it answers the companion's one
     structured output call and makes no other call.
 
-    ``route`` is the call's route (a member agent id or ``answer``), or a
+    ``route`` is the call's route (a member agent id or ``companion``), or a
     function of the user's message that returns it. ``answer`` is the reply
-    when the route is ``answer``.
+    when the route is ``companion``.
     """
 
     def __init__(
@@ -157,7 +158,7 @@ class RoutingLLMProvider(LLMProvider):
         if self._delay_seconds:
             await asyncio.sleep(self._delay_seconds)
         route = self._route(self.message_of(request)) if callable(self._route) else self._route
-        text = json.dumps({"route": route, "answer": self._answer if route == "answer" else ""})
+        text = json.dumps({"route": route, "answer": self._answer if route == "companion" else ""})
         return LLMResponse(
             thought_summary="",
             text=text,
@@ -169,6 +170,45 @@ class RoutingLLMProvider(LLMProvider):
 
     def set_event_logger(self, logger, agent_id: str) -> None:
         del logger, agent_id
+
+
+class ScriptedDecisionProvider(DecisionProvider):
+    """A decision model in tests: it answers every request with ``answers``.
+
+    ``answers`` is a map of question name to answer, or a function of the
+    request that returns one. Every request is kept in ``requests``.
+    """
+
+    def __init__(self, answers: Any, *, model: str = "test-decision-model") -> None:
+        self._answers = answers
+        self._model = model
+        self.requests: list[Any] = []
+        self.closed = False
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def provider_name(self) -> str:
+        return "test"
+
+    async def decide(self, request: DecisionRequest) -> DecisionResponse:
+        self.requests.append(request)
+        answers = self._answers(request) if callable(self._answers) else self._answers
+        return DecisionResponse(
+            model=self._model,
+            answers=dict(answers),
+            usage=LLMTokenUsage(input_tokens=11, output_tokens=0, total_tokens=11, context_tokens=11),
+        )
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def route_answer(route: str, probability: float = 0.9) -> dict[str, ChoiceAnswer]:
+    """A companion route decision for ``route``: ``{"route": ChoiceAnswer}``."""
+    return {"route": ChoiceAnswer(route, {route: probability}, probability)}
 
 
 class ToolCallingLLMProvider(LLMProvider):

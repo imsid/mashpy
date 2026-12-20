@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from mash.core.database import resolve_database_url
 from mash.workflows import WorkflowSpec
 
-from ..spec import AgentSpec
+from ..spec import AgentSpec, has_decider
 from .host import Host
 from .types import AgentRegistration
 
@@ -41,9 +41,13 @@ class HostBuilder:
         """Add a member agent: one the companion routes to.
 
         Its spec's ``build_metadata()`` describes it to the companion and is
-        required.
+        required. A spec that implements ``build_decider()`` answers with a
+        decision model and has no tools: the build refuses one with tools,
+        runtime tools, a sandbox or MCP servers.
         """
         resolved_agent_id = (agent_id or definition.get_agent_id()).strip()
+        if has_decider(definition):
+            _check_no_tools(definition, f"decision agent '{resolved_agent_id}'")
         self._agents.append(
             AgentRegistration(
                 agent_id=resolved_agent_id,
@@ -128,7 +132,7 @@ class HostBuilder:
         # or the default.
         companion = importlib.import_module("mash.agents.companion")
         companion_spec = self._companion or companion.CompanionSpec()
-        _check_companion(companion_spec)
+        _check_no_tools(companion_spec, "the companion")
         host.register_agent(companion_spec, agent_id=companion.COMPANION_AGENT_ID)
         host.cortex = self._cortex
         return host
@@ -150,11 +154,12 @@ def _register_evals(host: Host) -> None:
         host.register_workflow(workflow, member=True)
 
 
-def _check_companion(spec: AgentSpec) -> None:
-    """The companion makes one call with no tools; refuse a spec that has any."""
+def _check_no_tools(spec: AgentSpec, name: str) -> None:
+    """The companion and decision agents make one call with no tools; refuse a
+    spec that has any."""
     if spec.enable_runtime_tools() or spec.enable_sandbox():
-        raise ValueError("the companion has no tools: runtime tools and sandbox must be off")
+        raise ValueError(f"{name} has no tools: runtime tools and sandbox must be off")
     if spec.build_mcp_servers():
-        raise ValueError("the companion has no tools: it takes no MCP servers")
+        raise ValueError(f"{name} has no tools: it takes no MCP servers")
     if spec.build_tools().list_tools():
-        raise ValueError("the companion has no tools: build_tools() must be empty")
+        raise ValueError(f"{name} has no tools: build_tools() must be empty")

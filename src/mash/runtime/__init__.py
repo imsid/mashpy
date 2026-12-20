@@ -11,10 +11,11 @@ if TYPE_CHECKING:
     from .host.directory import AgentMetadata
     from .server import AgentServer
     from .service import AgentRuntime
-    from .spec import AgentSpec
+    from .spec import AgentSpec, DecisionAgentSpec
 
 __all__ = [
     "AgentSpec",
+    "DecisionAgentSpec",
     "AgentRuntime",
     "AgentServer",
     "AgentClient",
@@ -27,6 +28,7 @@ __all__ = [
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "AgentSpec": (".spec", "AgentSpec"),
+    "DecisionAgentSpec": (".spec", "DecisionAgentSpec"),
     "AgentRuntime": (".service", "AgentRuntime"),
     "AgentServer": (".server", "AgentServer"),
     "AgentClient": (".client", "AgentClient"),

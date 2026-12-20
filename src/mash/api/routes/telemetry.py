@@ -370,6 +370,7 @@ def build_telemetry_router() -> APIRouter:
                     "output_tokens": analysis.output_tokens,
                     "cache_read_tokens": analysis.cache_read_tokens,
                     "cache_write_tokens": analysis.cache_write_tokens,
+                    "decision_tokens": analysis.decision_tokens,
                 },
                 "counts": {
                     "step_count": analysis.step_count,
