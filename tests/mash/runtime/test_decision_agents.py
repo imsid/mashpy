@@ -24,7 +24,9 @@ from mash.core.llm.decisions import (
     YesNoAnswer,
 )
 from mash.runtime import AgentMetadata, DecisionAgentSpec, HostBuilder
+from mash.otel.projection import project_request
 from mash.runtime.engine.loop import RequestRun
+from mash.runtime.events.analysis import analyze_projection
 from mash.runtime.events import RuntimeEventType
 from mash.testing.runtime_fixtures import (
     DEFAULT_POLICY,
@@ -139,7 +141,7 @@ class DecisionAgentTests(DecisionTestCase):
         _, route, routed = await self._route("my card was charged twice")
 
         self.assertEqual(route["agent_id"], "triage")
-        self.assertEqual(routed["response"]["text"], "team: billing (0.92)\nurgent: yes (0.97)")
+        self.assertEqual(routed["response"]["text"], "- team: billing (0.92)\n- urgent: yes (0.97)")
         structured = routed["response"]["structured_output"]
         self.assertEqual(structured["answers"]["team"]["choice"], "billing")
         self.assertEqual(structured["answers"]["urgent"]["probability"], 0.97)
@@ -154,7 +156,7 @@ class DecisionAgentTests(DecisionTestCase):
         [entry] = await self.memory.read_entries("s-1")
         self.assertEqual(
             (entry["agent_id"], entry["user_message"], entry["agent_response"]),
-            ("triage", "my card was charged twice", "team: billing (0.92)\nurgent: yes (0.97)"),
+            ("triage", "my card was charged twice", "- team: billing (0.92)\n- urgent: yes (0.97)"),
         )
         self.assertEqual(entry["metadata"]["route"], {"choice": "triage", "picked_by": "companion"})
 
@@ -174,7 +176,7 @@ class DecisionAgentTests(DecisionTestCase):
         _, route, routed = await self._route("refund please", route_to="triage")
 
         self.assertEqual((route["agent_id"], route["picked_by"]), ("triage", "caller"))
-        self.assertEqual(routed["response"]["text"], "team: billing (0.92)\nurgent: yes (0.97)")
+        self.assertEqual(routed["response"]["text"], "- team: billing (0.92)\n- urgent: yes (0.97)")
         self.assertEqual(self.llm.requests, [])
 
     async def test_it_reads_the_last_n_board_entries(self) -> None:
@@ -243,6 +245,50 @@ class DecisionAgentTests(DecisionTestCase):
 
         with self.assertRaisesRegex(ValueError, "decision agent 'triage' has no tools"):
             HostBuilder().agent(_WithTools(ScriptedDecisionProvider({})))
+
+
+class DecisionUsageTests(DecisionTestCase):
+    """Decision model calls are tagged, and their tokens roll up apart."""
+
+    async def test_decision_tokens_roll_up_apart_from_llm_tokens(self) -> None:
+        decider = ScriptedDecisionProvider(TRIAGE_ANSWERS)
+        await self._host(RoutingLLMProvider("triage"), triage=TriageAgent(decider))
+        _, route, _ = await self._route("my card was charged twice")
+
+        events = await self.store.list_request_events(route["request_id"])
+        end = next(e for e in events if e.dedupe_key == "decision.completed")
+        self.assertEqual(end.payload["attributes"]["mash.model.kind"], "decision")
+        analysis = analyze_projection(project_request(events))
+        self.assertEqual((analysis.input_tokens, analysis.decision_tokens), (11, 11))
+
+        [trace] = await self.store.list_recent_traces("triage", session_id="s-1")
+        self.assertEqual((trace["total_tokens"], trace["decision_tokens"]), (11, 11))
+        sessions = await self.store.list_sessions()
+        [session] = [s for s in sessions["sessions"] if s["session_id"] == "s-1"]
+        # The companion's LLM call (3 in, 1 out) and the decision call (11 in).
+        self.assertEqual((session["total_tokens"], session["decision_tokens"]), (15, 11))
+        usage = await self.store.session_usage("s-1")
+        self.assertEqual(usage["decision_tokens"], 11)
+        by_agent = {a["agent_id"]: a["decision_tokens"] for a in usage["agents"]}
+        self.assertEqual(by_agent, {COMPANION_AGENT_ID: 0, "triage": 11})
+
+    async def test_agents_are_described_with_their_model_kind(self) -> None:
+        companion = _DecidingCompanion(ScriptedDecisionProvider(route_answer("builder")))
+        await self._host(
+            RoutingLLMProvider("pilot"),
+            triage=TriageAgent(ScriptedDecisionProvider(TRIAGE_ANSWERS)),
+            companion=companion,
+        )
+
+        models = {a["agent_id"]: a["model"] for a in self.host.describe_agents()}
+
+        self.assertEqual(models["triage"], {"kind": "decision", "name": "test-decision-model", "llm": None})
+        self.assertEqual(models["builder"], {"kind": "llm", "name": "test-model", "llm": None})
+        # The companion routes with its decider; its LLM writes summaries.
+        self.assertEqual(
+            models[COMPANION_AGENT_ID],
+            {"kind": "decision", "name": "test-decision-model", "llm": "test-model"},
+        )
 
 
 class _DecidingCompanion(CompanionSpec):

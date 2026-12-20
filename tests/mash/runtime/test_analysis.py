@@ -63,6 +63,7 @@ class AnalyzeProjectionTests(unittest.TestCase):
                 "timing", "tool_stats", "step_breakdown", "slowest_operations",
                 "step_count", "tool_call_count", "input_tokens",
                 "output_tokens", "cache_read_tokens", "cache_write_tokens",
+                "decision_tokens",
             },
         )
 

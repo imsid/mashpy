@@ -14,10 +14,21 @@ const WINDOW_DAYS = 30;
 // series are still the full 30 days; only the plotted tail narrows.
 const NARROW_WINDOW_DAYS = 14;
 
-const USAGE_SERIES = [
-  { key: 'traces', label: 'Traces', barClass: 'fill-blue-500', dotClass: 'bg-blue-500' },
-  { key: 'tokens', label: 'Tokens', barClass: 'fill-emerald-500', dotClass: 'bg-emerald-500' },
-];
+const TRACES_SERIES = { key: 'traces', label: 'Traces', barClass: 'fill-blue-500', dotClass: 'bg-blue-500' };
+const TOKENS_SERIES = { key: 'tokens', label: 'Tokens', barClass: 'fill-emerald-500', dotClass: 'bg-emerald-500' };
+const DECISION_SERIES = {
+  key: 'decisionTokens',
+  label: 'Decision model tokens',
+  barClass: 'fill-violet-500',
+  dotClass: 'bg-violet-500',
+};
+
+// With decision model calls in the window, tokens split into LLM tokens and
+// decision model tokens (input only); otherwise one Tokens series.
+function usageSeries(decisionTokens) {
+  if (!decisionTokens) return [TRACES_SERIES, TOKENS_SERIES];
+  return [TRACES_SERIES, { ...TOKENS_SERIES, label: 'LLM tokens' }, DECISION_SERIES];
+}
 
 // Key a unix timestamp to the start of its day in the viewer's local timezone.
 // The backend buckets on UTC midnight, so without this the bars land under the
@@ -53,19 +64,25 @@ async function loadOverview() {
 
   const merged = new Map();
   let tokens = 0;
+  let decisionTokens = 0;
   let sessions = 0;
   let traceTotal = 0;
   for (const { usage, sessions: ss } of perAgent) {
     sessions += ss.length;
     for (const b of usage) {
-      const bucketTokens = (b.input_tokens || 0) + (b.output_tokens || 0);
+      // Decision model calls count input tokens only; the usage totals
+      // include them, so LLM tokens are the rest.
+      const bucketDecision = b.decision_tokens || 0;
+      const bucketTokens = (b.input_tokens || 0) + (b.output_tokens || 0) - bucketDecision;
       const bucketTraces = b.request_count || 0;
       tokens += bucketTokens;
+      decisionTokens += bucketDecision;
       traceTotal += bucketTraces;
       const key = localDayKey(b.bucket_start);
-      const cur = merged.get(key) || { traces: 0, tokens: 0 };
+      const cur = merged.get(key) || { traces: 0, tokens: 0, decisionTokens: 0 };
       cur.traces += bucketTraces;
       cur.tokens += bucketTokens;
+      cur.decisionTokens += bucketDecision;
       merged.set(key, cur);
     }
   }
@@ -77,13 +94,25 @@ async function loadOverview() {
     day.setHours(0, 0, 0, 0);
     day.setDate(day.getDate() - i);
     const key = Math.floor(day.getTime() / 1000);
-    const entry = merged.get(key) || { traces: 0, tokens: 0 };
+    const entry = merged.get(key) || { traces: 0, tokens: 0, decisionTokens: 0 };
     const label = day.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' });
-    series.push({ label, traces: entry.traces, tokens: entry.tokens });
+    series.push({
+      label,
+      traces: entry.traces,
+      tokens: entry.tokens,
+      decisionTokens: entry.decisionTokens,
+    });
   }
 
   return {
-    counts: { agents: agents.length, workflows: workflows.length, sessions, tokens, traces: traceTotal },
+    counts: {
+      agents: agents.length,
+      workflows: workflows.length,
+      sessions,
+      tokens,
+      decisionTokens,
+      traces: traceTotal,
+    },
     series,
   };
 }
@@ -126,7 +155,7 @@ export default function Overview() {
               </div>
               <BarChart
                 data={data.series.slice(-windowDays)}
-                series={USAGE_SERIES}
+                series={usageSeries(data.counts.decisionTokens)}
                 format={compactNumber}
               />
             </Card>

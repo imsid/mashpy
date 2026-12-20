@@ -72,6 +72,8 @@ class TraceAnalysis:
     output_tokens: int
     cache_read_tokens: int
     cache_write_tokens: int
+    # Input tokens of decision model calls; part of input_tokens too.
+    decision_tokens: int
 
     step_count: int
     tool_call_count: int
@@ -111,6 +113,7 @@ class TraceAnalysis:
             "output_tokens": self.output_tokens,
             "cache_read_tokens": self.cache_read_tokens,
             "cache_write_tokens": self.cache_write_tokens,
+            "decision_tokens": self.decision_tokens,
         }
 
 
@@ -128,6 +131,7 @@ def analyze_projection(
     total_think_ms = total_tool_ms = 0.0
     tool_call_count = tool_error_count = 0
     tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
+    decision_tokens = 0
     tool_spans: list["Span"] = []
 
     for span in own:
@@ -141,6 +145,7 @@ def analyze_projection(
             usage = semconv.token_usage(span.attributes)
             for key in tokens:
                 tokens[key] += usage[key]
+            decision_tokens += semconv.decision_tokens(span.attributes)
         elif span.operation == semconv.OP_EXECUTE_TOOL:
             tool_call_count += 1
             if span.status == "ERROR":
@@ -175,6 +180,7 @@ def analyze_projection(
         output_tokens=tokens["output"],
         cache_read_tokens=tokens["cache_read"],
         cache_write_tokens=tokens["cache_write"],
+        decision_tokens=decision_tokens,
         step_count=len(steps),
         tool_call_count=tool_call_count,
         tool_error_count=tool_error_count,

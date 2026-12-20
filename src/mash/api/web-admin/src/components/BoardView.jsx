@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { Chip, ModelChip } from './Chip.jsx';
 import { Drawer } from './Drawer.jsx';
 import { Markdown } from './Markdown.jsx';
 import { Async, Empty } from './State.jsx';
@@ -66,6 +67,17 @@ function authorSlices(rows) {
   return slices;
 }
 
+// A "decision" chip after an author whose agent answers with a decision
+// model. Summaries are the companion's LLM, so they never get one.
+function DecisionMark({ models, agentId, kind }) {
+  if (kind === 'summary' || models?.[agentId]?.kind !== 'decision') return null;
+  return (
+    <Chip tone="violet" className="ml-1.5">
+      decision
+    </Chip>
+  );
+}
+
 function Swatch({ color }) {
   return <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: color }} />;
 }
@@ -101,7 +113,7 @@ function ShareBar({ slices }) {
   );
 }
 
-const AUTHOR_COLUMNS = [
+const authorColumns = (models) => [
   {
     key: 'author',
     header: 'Author',
@@ -110,6 +122,7 @@ const AUTHOR_COLUMNS = [
       <span className="flex items-center gap-2">
         <Swatch color={r.color} />
         {r.author}
+        <DecisionMark models={models} agentId={r.author} kind={r.kind} />
       </span>
     ),
   },
@@ -238,11 +251,20 @@ function GrowthChart({ entries, threshold }) {
   );
 }
 
-function entryColumns(inContextFrom) {
+function entryColumns(inContextFrom, models) {
   const dim = (r, node) => (r.seq < inContextFrom ? <span className="text-slate-400">{node}</span> : node);
   return [
     { key: 'seq', header: '#', primary: true, render: (r) => dim(r, r.seq) },
-    { key: 'author', header: 'Author', render: (r) => dim(r, r.author) },
+    {
+      key: 'author',
+      header: 'Author',
+      render: (r) => (
+        <span className="inline-flex items-center">
+          {dim(r, r.author)}
+          <DecisionMark models={models} agentId={r.agent_id} kind={r.kind} />
+        </span>
+      ),
+    },
     { key: 'kind', header: 'Kind', render: (r) => dim(r, r.kind) },
     { key: 'created_at', header: 'Written', hideOnMobile: true, render: (r) => dim(r, formatTime(r.created_at)) },
     { key: 'tokens', header: 'Added', align: 'right', render: (r) => dim(r, compactNumber(r.tokens)) },
@@ -250,8 +272,9 @@ function entryColumns(inContextFrom) {
   ];
 }
 
-function EntryDrawer({ entry, onClose }) {
+function EntryDrawer({ entry, models, onClose }) {
   if (!entry) return null;
+  const model = entry.kind === 'summary' ? null : models?.[entry.agent_id];
   const covers = entry.covers?.length === 2 ? `covers entries ${entry.covers[0]}–${entry.covers[1]}` : null;
   return (
     <Drawer
@@ -263,6 +286,7 @@ function EntryDrawer({ entry, onClose }) {
         .join(' · ')}
     >
       <div className="space-y-4">
+        {model ? <ModelChip kind={model.kind} name={model.name} /> : null}
         {entry.kind !== 'summary' && entry.user_message ? (
           <section>
             <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-400">User</h3>
@@ -296,6 +320,17 @@ function headroomValue(board) {
 export function BoardView({ sessionId, refreshKey = 0 }) {
   const boardState = useApi(() => api.getBoard(sessionId), [sessionId, refreshKey]);
   const entriesState = useApi(() => readAllEntries(sessionId), [sessionId, refreshKey]);
+  // Each agent's model kind and name, to mark entries a decision model wrote.
+  // Best-effort: without it the board shows no marks.
+  const agentsState = useApi(
+    () =>
+      api
+        .listAgents()
+        .then(({ agents = [] }) => Object.fromEntries(agents.map((a) => [a.agent_id, a.model])))
+        .catch(() => ({})),
+    [],
+  );
+  const models = agentsState.data || {};
   const [open, setOpen] = useState(null);
 
   return (
@@ -335,7 +370,7 @@ export function BoardView({ sessionId, refreshKey = 0 }) {
               <section className="space-y-2">
                 <h3 className="text-xs font-medium uppercase tracking-wide text-slate-400">Share by author</h3>
                 <ShareBar slices={slices} />
-                <Table columns={AUTHOR_COLUMNS} rows={slices} getRowKey={(r) => r.author} />
+                <Table columns={authorColumns(models)} rows={slices} getRowKey={(r) => r.author} />
               </section>
             ) : null}
 
@@ -356,14 +391,14 @@ export function BoardView({ sessionId, refreshKey = 0 }) {
                       ) : null}
                     </h3>
                     <Table
-                      columns={entryColumns(inContextFrom)}
+                      columns={entryColumns(inContextFrom, models)}
                       rows={[...entries].reverse()}
                       getRowKey={(r) => r.seq}
                       activeKey={open?.seq}
                       onRowClick={setOpen}
                     />
                   </section>
-                  <EntryDrawer entry={open} onClose={() => setOpen(null)} />
+                  <EntryDrawer entry={open} models={models} onClose={() => setOpen(null)} />
                 </>
               )}
             </Async>

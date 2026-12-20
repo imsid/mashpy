@@ -138,6 +138,31 @@ class RequestRollupTests(unittest.IsolatedAsyncioTestCase):
                 request, END, created_at=at + 2, dedupe="request.completed", status="ok", **common
             )
 
+    async def test_decision_calls_roll_up_their_input_tokens_apart(self) -> None:
+        await self._request("llm", at=100.0, tokens=(30, 5))
+        await self._event("dec", ACCEPTED, created_at=200.0, dedupe="request.accepted")
+        decision = _usage(11, 0)
+        decision["attributes"]["mash.model.kind"] = "decision"
+        await self._event("dec", CHAT_END, created_at=201.0, dedupe="decision.completed", payload=decision)
+        await self._event("dec", END, created_at=202.0, dedupe="request.completed", status="ok")
+
+        self.assertEqual(
+            (self._row("llm")["input_tokens"], self._row("llm")["decision_tokens"]), (30, 0)
+        )
+        self.assertEqual(
+            (self._row("dec")["input_tokens"], self._row("dec")["decision_tokens"]), (11, 11)
+        )
+        [session] = (await self.store.list_sessions(agent_id=self._agent("a")))["sessions"]
+        self.assertEqual((session["total_tokens"], session["decision_tokens"]), (46, 11))
+        traces = await self.store.list_recent_traces(self._agent("a"), limit=10)
+        self.assertEqual(
+            sorted((t["total_tokens"], t["decision_tokens"]) for t in traces), [(11, 11), (35, 0)]
+        )
+        usage = await self.store.session_usage(f"{self.tag}-s1")
+        self.assertEqual(usage["decision_tokens"], 11)
+        [bucket] = await self.store.aggregate_usage(self._agent("a"), bucket="hour")
+        self.assertEqual((bucket["input_tokens"], bucket["decision_tokens"]), (41, 11))
+
     def _row(self, request: str) -> dict[str, Any]:
         with psycopg.connect(self.url, autocommit=True, row_factory=dict_row) as conn:
             return conn.execute(

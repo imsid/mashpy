@@ -389,22 +389,23 @@ def _gemini_answer(question: Question, raw: dict[str, Any]) -> DecisionAnswer:
 
 
 def render_answers(request: DecisionRequest, response: DecisionResponse) -> str:
-    """The answers as text, one line per question in the questions' order.
-
-    ``team: billing (0.92)``, ``urgent: yes (0.97)``, ``frustration: 1.48 of 3``.
+    """The answers as a Markdown list, one item per question in the
+    questions' order: ``- team: billing (0.92)``, ``- urgent: yes (0.97)``,
+    ``- frustration: 1.48 of 3``. Replies render as Markdown in the CLI and
+    the admin, where plain lines would run together.
     """
     lines: list[str] = []
     for name, question in request.questions.items():
         answer = response.answers.get(name)
         if isinstance(answer, ChoiceAnswer):
-            lines.append(f"{name}: {answer.choice} ({answer.probabilities.get(answer.choice, answer.confidence):.2f})")
+            lines.append(f"- {name}: {answer.choice} ({answer.probabilities.get(answer.choice, answer.confidence):.2f})")
         elif isinstance(answer, YesNoAnswer):
             yes = answer.probability >= 0.5
             shown = answer.probability if yes else 1 - answer.probability
-            lines.append(f"{name}: {'yes' if yes else 'no'} ({shown:.2f})")
+            lines.append(f"- {name}: {'yes' if yes else 'no'} ({shown:.2f})")
         elif isinstance(answer, ScoreAnswer):
             top = len(question.levels) - 1 if isinstance(question, Score) else len(answer.probabilities) - 1
-            lines.append(f"{name}: {answer.score:.2f} of {top}")
+            lines.append(f"- {name}: {answer.score:.2f} of {top}")
     return "\n".join(lines)
 
 

@@ -687,7 +687,7 @@ and `@agent` reaches it. Each request (`engine/decision.py`):
    the `DecisionRequest`.
 3. sends it to the decider and records the response on `chat.end` with dedupe
    key `decision.completed`: its `to_dict()` and the text `render_answers`
-   makes from it.
+   makes from it, a Markdown list with one item per question.
 4. saves the turn and completes with that text, and the response's
    `to_dict()` as `structured_output`.
 

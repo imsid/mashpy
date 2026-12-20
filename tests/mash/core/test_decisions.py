@@ -84,13 +84,13 @@ class SerializationTests(unittest.TestCase):
     def test_the_answers_render_one_line_per_question(self) -> None:
         text = render_answers(_request(), _response())
 
-        self.assertEqual(text, "team: billing (0.92)\nurgent: yes (0.97)\nfrustration: 1.48 of 2")
+        self.assertEqual(text, "- team: billing (0.92)\n- urgent: yes (0.97)\n- frustration: 1.48 of 2")
 
     def test_a_no_shows_the_probability_of_no(self) -> None:
         request = DecisionRequest(input=[], questions={"spam": YesNo("Is it spam?")})
         response = DecisionResponse(model="m", answers={"spam": YesNoAnswer(0.1, 0.9)})
 
-        self.assertEqual(render_answers(request, response), "spam: no (0.90)")
+        self.assertEqual(render_answers(request, response), "- spam: no (0.90)")
 
     def test_messages_become_one_text_input(self) -> None:
         self.assertEqual(

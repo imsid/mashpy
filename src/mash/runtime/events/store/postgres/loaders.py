@@ -89,6 +89,7 @@ def trace_row_to_summary(row: dict[str, Any]) -> dict[str, Any]:
         ),
         "event_count": int(row["event_count"]),
         "total_tokens": int(row["total_tokens"] or 0),
+        "decision_tokens": int(row.get("decision_tokens") or 0),
         "cache_read_tokens": int(row["cache_read_tokens"] or 0),
         "cache_write_tokens": int(row["cache_write_tokens"] or 0),
         "started_at": float(row["started_at"]),
@@ -104,6 +105,7 @@ def usage_row_to_bucket(row: dict[str, Any]) -> dict[str, Any]:
         "request_count": int(row["request_count"]),
         "input_tokens": int(row["input_tokens"]),
         "output_tokens": int(row["output_tokens"]),
+        "decision_tokens": int(row.get("decision_tokens") or 0),
         "cache_read_tokens": int(row["cache_read_tokens"] or 0),
         "cache_write_tokens": int(row["cache_write_tokens"] or 0),
         "tool_error_count": int(row["tool_error_count"]),
@@ -252,11 +254,18 @@ def _projects_state(event: RuntimeEvent) -> bool:
 
 
 def _chat_usage(event: RuntimeEvent) -> list[int]:
-    """Input, output, cache-read and cache-write tokens of a ``chat.end``."""
+    """Input, output, cache-read, cache-write and decision tokens of a ``chat.end``."""
     if event.event_type != RuntimeEventType.CHAT_END.value:
-        return [0, 0, 0, 0]
-    usage = semconv.token_usage(event_attributes(event.payload))
-    return [usage["input"], usage["output"], usage["cache_read"], usage["cache_write"]]
+        return [0, 0, 0, 0, 0]
+    attributes = event_attributes(event.payload)
+    usage = semconv.token_usage(attributes)
+    return [
+        usage["input"],
+        usage["output"],
+        usage["cache_read"],
+        usage["cache_write"],
+        semconv.decision_tokens(attributes),
+    ]
 
 
 async def _project_rollup(cursor: Any, event: RuntimeEvent, *, inserted: bool) -> None:
@@ -268,7 +277,7 @@ async def _project_rollup(cursor: Any, event: RuntimeEvent, *, inserted: bool) -
     """
     if event.lifecycle is None and event.event_type != RuntimeEventType.CHAT_END.value:
         return
-    usage = _chat_usage(event) if inserted else [0, 0, 0, 0]
+    usage = _chat_usage(event) if inserted else [0, 0, 0, 0, 0]
     await cursor.execute(
         """
         UPDATE runtime_request
@@ -280,7 +289,8 @@ async def _project_rollup(cursor: Any, event: RuntimeEvent, *, inserted: bool) -
             input_tokens = input_tokens + %s,
             output_tokens = output_tokens + %s,
             cache_read_tokens = cache_read_tokens + %s,
-            cache_write_tokens = cache_write_tokens + %s
+            cache_write_tokens = cache_write_tokens + %s,
+            decision_tokens = decision_tokens + %s
         WHERE request_id = %s
         """,
         (
@@ -963,7 +973,7 @@ async def list_recent_traces(
                            workflow_id, workflow_run_id, last_event_at,
                            {_TRACE_STATUS_SQL} AS status,
                            input_tokens + output_tokens AS total_tokens,
-                           cache_read_tokens, cache_write_tokens
+                           decision_tokens, cache_read_tokens, cache_write_tokens
                     FROM runtime_request
                     WHERE {' AND '.join(filters)}
                     ORDER BY last_event_at DESC, request_id DESC
@@ -1078,6 +1088,7 @@ async def list_sessions(
                 COALESCE(MAX(last_event_at), MAX(updated_at)) AS latest_event_at,
                 COUNT(trace_id) AS trace_count,
                 SUM(input_tokens + output_tokens) AS total_tokens,
+                SUM(decision_tokens) AS decision_tokens,
                 SUM(cache_read_tokens) AS cache_read_tokens,
                 SUM(cache_write_tokens) AS cache_write_tokens
             FROM runtime_request
@@ -1107,6 +1118,7 @@ async def list_sessions(
             "latest_event_at": float(row["latest_event_at"]),
             "trace_count": int(row["trace_count"] or 0),
             "total_tokens": int(row["total_tokens"] or 0),
+            "decision_tokens": int(row["decision_tokens"] or 0),
             "cache_read_tokens": int(row["cache_read_tokens"] or 0),
             "cache_write_tokens": int(row["cache_write_tokens"] or 0),
         }
@@ -1146,7 +1158,8 @@ async def session_usage(pool: Any, session_id: str) -> dict[str, Any]:
                        COALESCE(SUM(r.input_tokens), 0) AS input_tokens,
                        COALESCE(SUM(r.output_tokens), 0) AS output_tokens,
                        COALESCE(SUM(r.cache_read_tokens), 0) AS cache_read_tokens,
-                       COALESCE(SUM(r.cache_write_tokens), 0) AS cache_write_tokens
+                       COALESCE(SUM(r.cache_write_tokens), 0) AS cache_write_tokens,
+                       COALESCE(SUM(r.decision_tokens), 0) AS decision_tokens
                 FROM tree
                 JOIN runtime_request AS r ON r.request_id = tree.request_id
                 GROUP BY tree.agent_id
@@ -1180,6 +1193,7 @@ async def session_usage(pool: Any, session_id: str) -> dict[str, Any]:
             "output_tokens": int(row["output_tokens"]),
             "cache_read_tokens": int(row["cache_read_tokens"]),
             "cache_write_tokens": int(row["cache_write_tokens"]),
+            "decision_tokens": int(row["decision_tokens"]),
         }
         for row in rows
     ]
@@ -1239,6 +1253,12 @@ async def aggregate_usage(
                     COALESCE(NULLIF(payload -> 'attributes' ->> 'gen_ai.usage.cache_creation.input_tokens', '')::numeric, 0)
                 ELSE 0 END
             ), 0) AS cache_write_tokens,
+            COALESCE(SUM(
+                CASE WHEN event_type = 'chat.end'
+                      AND payload -> 'attributes' ->> 'mash.model.kind' = 'decision' THEN
+                    COALESCE(NULLIF(payload -> 'attributes' ->> 'gen_ai.usage.input_tokens', '')::numeric, 0)
+                ELSE 0 END
+            ), 0) AS decision_tokens,
             COALESCE(SUM(
                 CASE
                     WHEN event_type = %s

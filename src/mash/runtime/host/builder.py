@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from mash.core.database import resolve_database_url
 from mash.workflows import WorkflowSpec
 
-from ..spec import AgentSpec
+from ..spec import AgentSpec, has_decider
 from .host import Host
 from .types import AgentRegistration
 
@@ -152,11 +152,6 @@ def _register_evals(host: Host) -> None:
     host.register_agent(eval_judge_agent_spec_type(), agent_id=eval_judge_agent_id)
     for workflow in build_masher_workflows(eval_agent_spec):
         host.register_workflow(workflow, member=True)
-
-
-def has_decider(spec: AgentSpec) -> bool:
-    """Whether the spec implements ``build_decider()``."""
-    return type(spec).build_decider is not AgentSpec.build_decider
 
 
 def _check_no_tools(spec: AgentSpec, name: str) -> None:

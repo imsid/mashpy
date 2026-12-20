@@ -50,6 +50,7 @@ def decision_attributes(decider: Any) -> dict[str, Any]:
         semconv.GEN_AI_OPERATION_NAME: semconv.OP_CHAT,
         semconv.GEN_AI_PROVIDER_NAME: str(getattr(decider, "provider_name", "unknown")),
         semconv.GEN_AI_REQUEST_MODEL: str(decider.model),
+        semconv.MASH_MODEL_KIND: semconv.MODEL_KIND_DECISION,
     }
 
 

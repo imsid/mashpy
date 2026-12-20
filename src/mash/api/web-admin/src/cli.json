@@ -1362,7 +1362,30 @@
       {
         "name": "sandbox",
         "help": "Serve and manage per-policy sandboxes",
-        "args": [],
+        "args": [
+          {
+            "flags": [
+              "--api-base-url"
+            ],
+            "name": "api_base_url",
+            "help": "Mash host base URL",
+            "positional": false,
+            "required": false,
+            "default": null,
+            "choices": null
+          },
+          {
+            "flags": [
+              "--api-key"
+            ],
+            "name": "api_key",
+            "help": "Bearer API key",
+            "positional": false,
+            "required": false,
+            "default": null,
+            "choices": null
+          }
+        ],
         "subcommands": [
           {
             "name": "serve",
@@ -1410,10 +1433,21 @@
             "args": [
               {
                 "flags": [
-                  "--namespace"
+                  "--api-base-url"
                 ],
-                "name": "namespace",
-                "help": "Deployment sandbox namespace (or set MASH_SANDBOX_NAMESPACE; default mash)",
+                "name": "api_base_url",
+                "help": "Mash host base URL",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--api-key"
+                ],
+                "name": "api_key",
+                "help": "Bearer API key",
                 "positional": false,
                 "required": false,
                 "default": null,
@@ -1426,6 +1460,28 @@
             "name": "shell",
             "help": "Open a shell in a policy's sandbox, starting it if stopped",
             "args": [
+              {
+                "flags": [
+                  "--api-base-url"
+                ],
+                "name": "api_base_url",
+                "help": "Mash host base URL",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--api-key"
+                ],
+                "name": "api_key",
+                "help": "Bearer API key",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
               {
                 "flags": [
                   "policy_id"
@@ -1458,17 +1514,6 @@
                 "required": false,
                 "default": false,
                 "choices": null
-              },
-              {
-                "flags": [
-                  "--namespace"
-                ],
-                "name": "namespace",
-                "help": "Deployment sandbox namespace (or set MASH_SANDBOX_NAMESPACE; default mash)",
-                "positional": false,
-                "required": false,
-                "default": null,
-                "choices": null
               }
             ],
             "subcommands": []
@@ -1479,23 +1524,34 @@
             "args": [
               {
                 "flags": [
+                  "--api-base-url"
+                ],
+                "name": "api_base_url",
+                "help": "Mash host base URL",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
+                  "--api-key"
+                ],
+                "name": "api_key",
+                "help": "Bearer API key",
+                "positional": false,
+                "required": false,
+                "default": null,
+                "choices": null
+              },
+              {
+                "flags": [
                   "policy_id"
                 ],
                 "name": "policy_id",
                 "help": "",
                 "positional": true,
                 "required": true,
-                "default": null,
-                "choices": null
-              },
-              {
-                "flags": [
-                  "--namespace"
-                ],
-                "name": "namespace",
-                "help": "Deployment sandbox namespace (or set MASH_SANDBOX_NAMESPACE; default mash)",
-                "positional": false,
-                "required": false,
                 "default": null,
                 "choices": null
               }

@@ -48,6 +48,13 @@ def _event_tokens(event: RuntimeEvent) -> int:
     return usage["input"] + usage["output"]
 
 
+def _event_decision_tokens(event: RuntimeEvent) -> int:
+    """Input tokens of a decision model's chat.end, mirroring the Postgres rollup."""
+    if event.event_type != RuntimeEventType.CHAT_END.value:
+        return 0
+    return semconv.decision_tokens(event_attributes(event.payload))
+
+
 _SEED_LIFECYCLE = {
     RuntimeEventType.INVOKE_AGENT_START.value: RequestStatus.RUNNING,
 }
@@ -502,6 +509,7 @@ class _TestRuntimeStore:
                     ),
                     "event_count": len(trace_events),
                     "total_tokens": sum(_event_tokens(e) for e in trace_events),
+                    "decision_tokens": sum(_event_decision_tokens(e) for e in trace_events),
                     "started_at": float(trace_events[0].created_at),
                     "latest_event_at": float(trace_events[-1].created_at),
                     "latest_event_id": int(trace_events[-1].event_id),
@@ -544,6 +552,7 @@ class _TestRuntimeStore:
                     "output_tokens": 0,
                     "cache_read_tokens": 0,
                     "cache_write_tokens": 0,
+                    "decision_tokens": 0,
                 },
             )
 
@@ -563,6 +572,7 @@ class _TestRuntimeStore:
             entry["output_tokens"] += usage["output"]
             entry["cache_read_tokens"] += usage["cache_read"]
             entry["cache_write_tokens"] += usage["cache_write"]
+            entry["decision_tokens"] += semconv.decision_tokens(attributes)
             model = attributes.get(semconv.GEN_AI_REQUEST_MODEL)
             if model and model not in entry["models"]:
                 entry["models"] = sorted([*entry["models"], str(model)])
@@ -607,6 +617,9 @@ class _TestRuntimeStore:
                     "latest_event_at": float(ordered[-1].created_at),
                     "trace_count": len(trace_ids),
                     "total_tokens": sum(_event_tokens(e) for e in session_events),
+                    "decision_tokens": sum(
+                        _event_decision_tokens(e) for e in session_events
+                    ),
                 }
             )
         sessions.sort(key=lambda s: (s["latest_event_at"], s["session_id"]), reverse=True)

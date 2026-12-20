@@ -216,5 +216,6 @@ def usage_totals(agents: list[dict[str, Any]]) -> dict[str, Any]:
         "total_tokens": total("input_tokens") + total("output_tokens"),
         "cache_read_tokens": total("cache_read_tokens"),
         "cache_write_tokens": total("cache_write_tokens"),
+        "decision_tokens": sum(int(agent.get("decision_tokens") or 0) for agent in agents),
         "agents": agents,
     }

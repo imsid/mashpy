@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { PageHeader, Card } from '../components/Page.jsx';
 import { Async } from '../components/State.jsx';
-import { Chip, Mono } from '../components/Chip.jsx';
+import { Chip, ModelChip, Mono } from '../components/Chip.jsx';
 import { api } from '../lib/api.js';
 import { agentAnchor, buildAgentUsage } from '../lib/agent.js';
 import { useApi } from '../lib/useApi.js';
@@ -20,6 +20,14 @@ function AgentCard({ agent, usedIn, highlighted }) {
           <h3 className="font-display text-base font-semibold">{name}</h3>
           <Mono>{agent.agent_id}</Mono>
         </div>
+        {agent.model ? (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <ModelChip kind={agent.model.kind} name={agent.model.name} />
+            {agent.model.kind === 'decision' && agent.model.llm ? (
+              <span className="text-xs text-slate-400">board summaries: {agent.model.llm}</span>
+            ) : null}
+          </div>
+        ) : null}
         {meta?.description ? (
           <p className="mt-1 text-sm text-slate-600">{meta.description}</p>
         ) : (

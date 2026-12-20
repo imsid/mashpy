@@ -206,6 +206,12 @@ class AgentSpec(ABC):
         del runtime
 
 
+def has_decider(spec: AgentSpec) -> bool:
+    """Whether the spec implements ``build_decider()``: it answers with a
+    decision model. Checked without building the provider."""
+    return type(spec).build_decider is not AgentSpec.build_decider
+
+
 class _DecisionAgentLLM(LLMProvider):
     """A decision agent's LLM: it never makes a call."""
 
@@ -261,4 +267,4 @@ class DecisionAgentSpec(AgentSpec):
         return False
 
 
-__all__ = ["AgentSpec", "DecisionAgentSpec"]
+__all__ = ["AgentSpec", "DecisionAgentSpec", "has_decider"]

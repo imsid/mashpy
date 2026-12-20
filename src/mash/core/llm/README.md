@@ -485,8 +485,9 @@ tokens.
 - Both serialize with `to_dict()` and `from_dict()`.
 - `DecisionProvider.decide(request) -> DecisionResponse`, with `model`,
   `provider_name` and `close()`.
-- `render_answers(request, response)`: one text line per question, such as
-  `team: billing (0.92)`, `urgent: yes (0.97)`, `frustration: 1.48 of 2`.
+- `render_answers(request, response)`: a Markdown list, one item per
+  question, such as `- team: billing (0.92)`, `- urgent: yes (0.97)`,
+  `- frustration: 1.48 of 2`.
 
 `GeminiDecisionProvider(model="gemini-decision-2", api_key=None)` calls
 Gemini's Decisions API (`POST /v1beta/decisions`) over HTTP with httpx. The
