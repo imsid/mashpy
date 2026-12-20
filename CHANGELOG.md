@@ -9,6 +9,26 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.50.0](https://github.com/imsid/mashpy/compare/mashpy-v0.49.1...mashpy-v0.50.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **runtime:** decision agents, and a companion that routes with a decision model ([#353](https://github.com/imsid/mashpy/issues/353))
+* **companion:** let apps replace the companion; agent metadata moves onto AgentSpec ([#351](https://github.com/imsid/mashpy/issues/351))
+
+### Features
+
+* **companion:** let apps replace the companion; agent metadata moves onto AgentSpec ([#351](https://github.com/imsid/mashpy/issues/351)) ([fdfa96d](https://github.com/imsid/mashpy/commit/fdfa96d0c54a3561fe9059d9836331133f8c4017))
+* **runtime:** decision agents, and a companion that routes with a decision model ([#353](https://github.com/imsid/mashpy/issues/353)) ([0a03b60](https://github.com/imsid/mashpy/commit/0a03b6029f7f776e6c54791226720c8fe14de0bd))
+
+
+### Bug Fixes
+
+* **admin:** keep workflow run rows on one line ([#349](https://github.com/imsid/mashpy/issues/349)) ([0854ccf](https://github.com/imsid/mashpy/commit/0854ccfb4091757a20ac9a1c7de8ea5d2ea94cb1))
+* **admin:** refresh an expanded session's traces and board on Logs ([#347](https://github.com/imsid/mashpy/issues/347)) ([6e9eaed](https://github.com/imsid/mashpy/commit/6e9eaed9b29e27e85840ebd00c70f60fc6596808))
+* **browser:** keep each request's tab visible so its clicks don't time out ([#343](https://github.com/imsid/mashpy/issues/343)) ([6d6c961](https://github.com/imsid/mashpy/commit/6d6c961c0e148b8cafafb75990378ed645764237))
+
 ## [0.49.1](https://github.com/imsid/mashpy/compare/mashpy-v0.49.0...mashpy-v0.49.1) (2026-12-14)
 
 
