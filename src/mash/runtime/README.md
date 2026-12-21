@@ -644,7 +644,11 @@ loop and has no tools (`engine/route.py`):
    the answer) and ends with the answer as its text. With a decider, the
    answer is a fixed reply that lists the visible agents and how to name one.
 
-The decision is an event with the dedupe key `route.completed`, and the
+Each model call `decide` makes through `ctx.llm` or `ctx.decider` is its own
+step: `chat.start`/`chat.end` at the call's loop index, with the kind,
+provider and model of that call and its usage, closed by `mash.step.end`. The
+decision is recorded on the last step's `mash.step.end` with the dedupe key
+`route.completed` (loop index 0 when `decide` made no call), and the
 routed request's id comes from the companion's, so a recovered request makes
 no second call and starts no second request. The board is compacted after a
 turn ends (`EventService`): once the last entry's `board_tokens` reaches the

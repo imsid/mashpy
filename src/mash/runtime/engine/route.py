@@ -11,7 +11,7 @@ request does one of:
   model call (``picked_by`` ``workflow``)
 - anything else: read the board and record the position read
   (``mash.context_load.end``), then have the companion spec's ``decide``
-  choose (``chat.end`` 0; by default one structured output call). Its input
+  choose (by default one structured output call). Its input
   is the system prompt built from the spec's instructions and the host's
   visible members, the board as messages and the new message; its decision
   is recorded as ``{"route", "answer"}``, with each route's ``probabilities``
@@ -24,6 +24,11 @@ instead of an LLM call: its request is the board's latest summary and last
 ``decision_board_messages()`` entries, the new message, and the route
 question.
 
+Each model call ``decide`` makes through ``ctx.llm`` or ``ctx.decider`` is
+its own step: call ``n`` is ``chat.start``/``chat.end`` at loop index ``n``,
+with the kind, provider and model of the call that made it and its usage, so
+a decision call counts as decision tokens and an LLM call doesn't.
+
 A handoff starts the agent's request in this session with the message
 unchanged, an id derived from this request's and a parent of kind
 ``conversation`` whose ``route`` lands in the agent's board entry, then ends
@@ -31,7 +36,8 @@ with ``routed`` (agent and request) in its response metadata. The host
 follows the routed request for the event; the routed request writes the
 entry. The board is compacted after a turn ends, not here (``EventService``).
 
-The decision is recorded on ``chat.end`` with a dedupe key, and the routed
+The decision is recorded on the last step's ``mash.step.end`` (dedupe key
+``route.completed``; loop index 0 when ``decide`` made no call), and the routed
 request's id is derived from the companion's, so a recovered request reads
 its choice back and gets back the request it started instead of repeating
 either.
@@ -39,7 +45,9 @@ either.
 
 from __future__ import annotations
 
+import time
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from ...core.context import Message, MessageRole
@@ -74,14 +82,146 @@ def _recorded(events: list[RuntimeEvent], dedupe_key: str) -> RuntimeEvent | Non
 
 
 def _usage(usage: Any) -> dict[str, int]:
+    """A call's usage as ``input``/``output``/``cache_*``/``reasoning`` and ``context``."""
     input_tokens = int(getattr(usage, "input_tokens", None) or 0)
     output_tokens = int(getattr(usage, "output_tokens", None) or 0)
     context = getattr(usage, "context_tokens", None)
-    return {
+    counts = {
         "input": input_tokens,
         "output": output_tokens,
+        "cache_read": int(getattr(usage, "cache_read_tokens", None) or 0),
+        "cache_write": int(getattr(usage, "cache_write_tokens", None) or 0),
         "context": int(context) if context is not None else input_tokens + output_tokens,
     }
+    reasoning = getattr(usage, "reasoning_tokens", None)
+    if reasoning is not None:
+        counts["reasoning"] = int(reasoning)
+    return counts
+
+
+def _llm_attributes(llm: Any) -> dict[str, Any]:
+    return {
+        semconv.GEN_AI_OPERATION_NAME: semconv.OP_CHAT,
+        semconv.GEN_AI_PROVIDER_NAME: str(getattr(llm, "provider_name", "unknown")),
+        semconv.GEN_AI_REQUEST_MODEL: str(llm.model),
+    }
+
+
+class _Calls:
+    """The model calls one ``decide`` makes, each recorded as its own step.
+
+    Call ``n`` is step ``n``: ``chat.start`` and ``chat.end`` with the
+    attributes of the provider that made it and its usage. A step ends
+    (``mash.step.end``) when the next call starts; the last one ends with the
+    decision (``finish``).
+    """
+
+    def __init__(self, router: "Router") -> None:
+        self.router = router
+        self.count = 0
+        self.context_tokens = 0
+        self._step_started: float | None = None
+
+    async def _end_step(self, dedupe_key: str, extra: dict[str, Any]) -> RuntimeEvent:
+        index = max(self.count - 1, 0)
+        started = self._step_started
+        duration_ms = int((time.time() - started) * 1000) if started is not None else 0
+        return await self.router._append(
+            RuntimeEventType.STEP_END.value,
+            dedupe_key,
+            {
+                "status": EndStatus.OK.value,
+                "duration_ms": duration_ms,
+                **extra,
+                "attributes": {semconv.MASH_LOOP_INDEX: index},
+            },
+            loop_index=index,
+            step_key=f"mash.step.end.{index}",
+        )
+
+    async def record(self, attributes: dict[str, Any], call: Callable[[], Awaitable[Any]]) -> Any:
+        """Make one model call through ``call`` and record it as the next step."""
+        if self.count:
+            await self._end_step(f"{ROUTE_KEY}.call.{self.count - 1}.step", {})
+        index = self.count
+        self.count += 1
+        self._step_started = time.time()
+        await self.router._append(
+            RuntimeEventType.CHAT_START.value,
+            f"{ROUTE_KEY}.call.{index}.started",
+            {"attributes": attributes},
+            loop_index=index,
+            step_key=f"chat.start.{index}",
+        )
+        started = time.monotonic()
+        try:
+            response = await call()
+        except Exception as exc:
+            await self.router._append(
+                RuntimeEventType.CHAT_END.value,
+                f"{ROUTE_KEY}.call.{index}.completed",
+                {
+                    "status": EndStatus.ERROR.value,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                    "error": str(exc),
+                    "attributes": {**attributes, semconv.ERROR_TYPE: type(exc).__name__},
+                },
+                loop_index=index,
+                step_key=f"chat.end.{index}",
+            )
+            raise
+        usage = _usage(getattr(response, "usage", None))
+        self.context_tokens = usage.pop("context")
+        await self.router._append(
+            RuntimeEventType.CHAT_END.value,
+            f"{ROUTE_KEY}.call.{index}.completed",
+            {
+                "status": EndStatus.OK.value,
+                "duration_ms": int((time.monotonic() - started) * 1000),
+                "context_tokens": self.context_tokens,
+                "attributes": {**attributes, **semconv.usage_attributes(usage)},
+            },
+            loop_index=index,
+            step_key=f"chat.end.{index}",
+        )
+        return response
+
+    async def finish(self, output: dict[str, Any]) -> RuntimeEvent:
+        """End the last step with the decision: ``route.completed``."""
+        return await self._end_step(
+            f"{ROUTE_KEY}.completed",
+            {"output": output, "context_tokens": self.context_tokens},
+        )
+
+
+class _RecordedLLM:
+    """The companion's LLM, as ``decide`` sees it: each ``send`` is recorded."""
+
+    def __init__(self, llm: Any, calls: _Calls) -> None:
+        self._llm = llm
+        self._calls = calls
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._llm, name)
+
+    async def send(self, request: Any) -> Any:
+        return await self._calls.record(_llm_attributes(self._llm), lambda: self._llm.send(request))
+
+
+class _RecordedDecider:
+    """The companion's decider, as ``decide`` sees it: each ``decide`` is recorded."""
+
+    def __init__(self, decider: Any, calls: _Calls) -> None:
+        self._decider = decider
+        self._calls = calls
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._decider, name)
+
+    async def decide(self, request: Any) -> Any:
+        return await self._calls.record(
+            decision_attributes(self._decider), lambda: self._decider.decide(request)
+        )
 
 
 class Router:
@@ -198,7 +338,7 @@ class Router:
         return system_prompt(instructions, agents, self._workflows(), manager_id=self.manager_id)
 
     async def _decide(self) -> dict[str, Any]:
-        """The companion's decision, recorded on ``chat.end``: ``{"route", "answer"}``.
+        """The companion's decision, recorded on ``route.completed``: ``{"route", "answer"}``.
 
         The spec's ``decide`` makes it from the system prompt, the board and
         the new message. A recovered request reads the recorded output and
@@ -222,23 +362,8 @@ class Router:
         messages, pending = board_messages(entries)
         messages.append(Message(role=MessageRole.USER, content=_blocks(pending, self.run.message)))
         spec = self.runtime.definition
-        llm = self.runtime.agent.llm
         decider = self.runtime.decider
-        if decider is not None:
-            attributes = decision_attributes(decider)
-        else:
-            attributes = {
-                semconv.GEN_AI_OPERATION_NAME: semconv.OP_CHAT,
-                semconv.GEN_AI_PROVIDER_NAME: str(getattr(llm, "provider_name", "unknown")),
-                semconv.GEN_AI_REQUEST_MODEL: str(llm.model),
-            }
-        await self._append(
-            RuntimeEventType.CHAT_START.value,
-            f"{ROUTE_KEY}.started",
-            {"attributes": attributes},
-            loop_index=0,
-            step_key="chat.start.0",
-        )
+        calls = _Calls(self)
         agents = [(a, self.access.get_agent_metadata(a)) for a in self.agent_ids]
         routes = route_choices(a for a, _ in visible(agents))
         route_request = None
@@ -262,9 +387,9 @@ class Router:
                 board=messages,
                 system_prompt=self._system_prompt(spec.instructions(), agents),
                 routes=routes,
-                llm=llm,
+                llm=_RecordedLLM(self.runtime.agent.llm, calls),
                 config=self.runtime.agent.config,
-                decider=decider,
+                decider=_RecordedDecider(decider, calls) if decider is not None else None,
                 route_request=route_request,
                 companion_reply=companion_reply(agents),
             )
@@ -279,19 +404,7 @@ class Router:
             output["probabilities"] = dict(decision.probabilities)
         if output["route"] not in routes:
             raise RuntimeError(f"the companion answered '{output['route']}', which is not a route")
-        usage = _usage(decision.usage)
-        recorded = await self._append(
-            RuntimeEventType.CHAT_END.value,
-            f"{ROUTE_KEY}.completed",
-            {
-                "status": EndStatus.OK.value,
-                "output": output,
-                "context_tokens": usage["context"],
-                "attributes": {**attributes, **semconv.usage_attributes(usage)},
-            },
-            loop_index=0,
-            step_key="chat.end.0",
-        )
+        recorded = await calls.finish(output)
         self.events.append(recorded)
         return output
 

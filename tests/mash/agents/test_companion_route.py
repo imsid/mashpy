@@ -448,7 +448,7 @@ class _RuleCompanion(CompanionSpec):
         self.contexts.append(ctx)
         if ctx.message.startswith("hi"):
             return Answer("Hello from the rules.")
-        return Route(self.route, usage=LLMTokenUsage(input_tokens=5, output_tokens=2, context_tokens=7))
+        return Route(self.route)
 
 
 class MetadataTests(RouteTestCase):
@@ -534,7 +534,7 @@ class CustomCompanionTests(RouteTestCase):
         events = await self.store.list_request_events(request_id)
         end = next(e for e in events if e.dedupe_key == "route.completed")
         self.assertEqual(end.payload["output"], {"route": "builder", "answer": ""})
-        self.assertEqual(end.payload["context_tokens"], 7)
+        self.assertEqual(end.payload["context_tokens"], 0)
 
     async def test_a_custom_answer_is_the_companions_entry(self) -> None:
         await self._host(RoutingLLMProvider("pilot"), companion=_RuleCompanion())
@@ -660,13 +660,16 @@ class CompanionOverrideTests(RouteTestCase):
             ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "companion"],
         )
 
-    async def test_a_decision_without_usage_records_zero_tokens(self) -> None:
+    async def test_a_decision_with_no_model_call_records_no_chat(self) -> None:
         await self._host(RoutingLLMProvider("pilot"), companion=_Returns(Route("builder")))
 
         request_id, _, _ = await self._route("build it")
 
         events = await self.store.list_request_events(request_id)
+        chats = {RuntimeEventType.CHAT_START.value, RuntimeEventType.CHAT_END.value}
+        self.assertEqual([e for e in events if e.event_type in chats], [])
         end = next(e for e in events if e.dedupe_key == "route.completed")
+        self.assertEqual((end.event_type, end.loop_index), (RuntimeEventType.STEP_END.value, 0))
         self.assertEqual(end.payload["context_tokens"], 0)
 
     async def test_an_empty_answer_fails_the_request(self) -> None:

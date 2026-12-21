@@ -248,8 +248,10 @@ routes with the report on the board.
 
 ## Recovery
 
-The companion's call records its output as an event with the dedupe key
-`route.completed`. A companion request recovered after a crash reads its
+Each model call `decide` makes is its own step, with the kind, provider and
+model of the call and its usage, so a decision call counts as decision tokens
+and an LLM call doesn't. The decision is recorded as an event with the dedupe
+key `route.completed`. A companion request recovered after a crash reads its
 choice back and makes no second call. The routed request's id is a UUID5 of
 the companion's request id:
 
@@ -294,7 +296,9 @@ paragraph and the agent list after it are the runtime's: the list comes from
 each agent's metadata, and the output paragraph matches the `{route, answer}`
 schema. `decide` gets the message, the board as messages, the system prompt,
 the routes and the companion's model, and returns a `Route` to one of
-`ctx.routes` or an `Answer`. The default is the one structured output call.
+`ctx.routes` or an `Answer`. The runtime records each call `decide` makes
+through `ctx.llm` or `ctx.decider` as its own step, with that call's model
+and usage. The default is the one structured output call.
 `build_llm()` and `build_agent_config()` pick the model and the board's
 compaction threshold, as on any spec. `compaction_prompt()` is the board
 summary's system prompt.
