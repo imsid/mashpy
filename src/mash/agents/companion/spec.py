@@ -22,7 +22,7 @@ from mash.core.config import AgentConfig
 from mash.core.context import Message
 from mash.core.llm import LLMProvider
 from mash.core.llm.decisions import ChoiceAnswer, DecisionProvider, DecisionRequest
-from mash.core.llm.types import LLMRequest, LLMTokenUsage
+from mash.core.llm.types import LLMRequest
 from mash.memory.board import BOARD_COMPACTION_PROMPT
 from mash.runtime.errors import retry_transient
 from mash.runtime.host.directory import AgentMetadata
@@ -97,6 +97,9 @@ class DecideContext:
     summary and last ``decision_board_messages()`` entries, then the new
     message, and the ``route`` question over ``routes``. ``companion_reply``
     is the reply when the decider picks ``companion``.
+
+    Each call through ``llm.send`` or ``decider.decide`` is recorded as its
+    own step, with the kind, provider and model of the call and its usage.
     """
 
     message: str
@@ -114,22 +117,20 @@ class DecideContext:
 class Route:
     """Hand the message to ``agent_id``, one of ``DecideContext.routes``.
 
-    ``usage`` is what the decision's model calls spent, summed; ``None``
-    records nothing. ``probabilities`` is each route's, when a decision model
-    chose; it is recorded with the decision.
+    ``probabilities`` is each route's, when a decision model chose; it is
+    recorded with the decision. The runtime records each model call
+    ``decide`` makes through ``ctx.llm`` or ``ctx.decider``, with its usage.
     """
 
     agent_id: str
-    usage: LLMTokenUsage | None = None
     probabilities: dict[str, float] | None = None
 
 
 @dataclass(frozen=True)
 class Answer:
-    """Answer the message with ``text``; ``usage`` and ``probabilities`` as on ``Route``."""
+    """Answer the message with ``text``; ``probabilities`` as on ``Route``."""
 
     text: str
-    usage: LLMTokenUsage | None = None
     probabilities: dict[str, float] | None = None
 
 
@@ -185,10 +186,8 @@ class CompanionSpec(AgentSpec):
             if not isinstance(answer, ChoiceAnswer):
                 raise RuntimeError("the companion's decision has no route")
             if answer.choice == COMPANION:
-                return Answer(
-                    ctx.companion_reply, usage=response.usage, probabilities=answer.probabilities
-                )
-            return Route(answer.choice, usage=response.usage, probabilities=answer.probabilities)
+                return Answer(ctx.companion_reply, probabilities=answer.probabilities)
+            return Route(answer.choice, probabilities=answer.probabilities)
         request = LLMRequest(
             model=ctx.llm.model,
             system=ctx.system_prompt,
@@ -212,8 +211,8 @@ class CompanionSpec(AgentSpec):
             raise RuntimeError("the companion's call must return a JSON object")
         route = str(output.get("route") or "")
         if route == COMPANION:
-            return Answer(str(output.get("answer") or ""), usage=response.usage)
-        return Route(route, usage=response.usage)
+            return Answer(str(output.get("answer") or ""))
+        return Route(route)
 
     def build_tools(self) -> ToolRegistry:
         return ToolRegistry()

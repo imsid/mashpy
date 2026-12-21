@@ -9,10 +9,11 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from typing import Any
 from unittest.mock import patch
 
-from mash.agents.companion import COMPANION_AGENT_ID, CompanionSpec
+from mash.agents.companion import COMPANION_AGENT_ID, Answer, CompanionSpec, DecideContext, Route
 from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 from mash.core.context import Message, MessageRole
 from mash.core.llm.decisions import (
@@ -303,6 +304,16 @@ class _DecidingCompanion(CompanionSpec):
         return self.board_messages
 
 
+class _FallbackCompanion(_DecidingCompanion):
+    """Lets the LLM answer when the decision model picks ``companion``."""
+
+    async def decide(self, ctx: DecideContext) -> Route | Answer:
+        decision = await super().decide(ctx)
+        if isinstance(decision, Answer):
+            return await super().decide(replace(ctx, decider=None, route_request=None))
+        return decision
+
+
 class CompanionDeciderTests(DecisionTestCase):
     async def test_the_companion_routes_with_its_decider_and_no_llm_call(self) -> None:
         decider = ScriptedDecisionProvider(route_answer("builder", 0.91))
@@ -322,12 +333,51 @@ class CompanionDeciderTests(DecisionTestCase):
         self.assertEqual([(m.role, m.content) for m in request.input], [(MessageRole.USER, "build it")])
         events = await self.store.list_request_events(request_id)
         end = next(e for e in events if e.dedupe_key == "route.completed")
+        self.assertEqual(end.event_type, RuntimeEventType.STEP_END.value)
         self.assertEqual(
             end.payload["output"],
             {"route": "builder", "answer": "", "probabilities": {"builder": 0.91}},
         )
-        self.assertEqual(end.payload["attributes"]["gen_ai.request.model"], "test-decision-model")
         self.assertEqual(end.payload["context_tokens"], 11)
+        [call] = [e for e in events if e.event_type == RuntimeEventType.CHAT_END.value]
+        self.assertEqual(call.payload["attributes"]["gen_ai.request.model"], "test-decision-model")
+        self.assertEqual(call.payload["attributes"]["mash.model.kind"], "decision")
+
+    async def test_an_llm_call_inside_decide_is_recorded_as_its_own_llm_step(self) -> None:
+        decider = ScriptedDecisionProvider(route_answer("companion"))
+        llm = RoutingLLMProvider("companion", answer="Hello.")
+        await self._host(llm, companion=_FallbackCompanion(decider))
+
+        request_id = await self._submit("hi")
+        data = await self._end(COMPANION_AGENT_ID, request_id)
+
+        self.assertEqual(data["response"]["text"], "Hello.")
+        events = await self.store.list_request_events(request_id)
+        starts = [e for e in events if e.event_type == RuntimeEventType.CHAT_START.value]
+        ends = [e for e in events if e.event_type == RuntimeEventType.CHAT_END.value]
+        self.assertEqual([e.loop_index for e in starts], [0, 1])
+        self.assertEqual([e.loop_index for e in ends], [0, 1])
+        decision, answer = (e.payload["attributes"] for e in ends)
+        self.assertEqual(
+            (decision["mash.model.kind"], decision["gen_ai.request.model"]),
+            ("decision", "test-decision-model"),
+        )
+        self.assertNotIn("mash.model.kind", answer)
+        self.assertEqual(answer["gen_ai.request.model"], "test-model")
+        self.assertEqual(
+            (answer["gen_ai.usage.input_tokens"], answer["gen_ai.usage.output_tokens"]), (3, 1)
+        )
+        steps = [e for e in events if e.event_type == RuntimeEventType.STEP_END.value]
+        self.assertEqual(
+            [(e.loop_index, e.dedupe_key) for e in steps],
+            [(0, "route.call.0.step"), (1, "route.completed")],
+        )
+        analysis = analyze_projection(project_request(events))
+        self.assertEqual((analysis.input_tokens, analysis.decision_tokens), (14, 11))
+        self.assertEqual(analysis.step_count, 2)
+        sessions = await self.store.list_sessions()
+        [session] = [s for s in sessions["sessions"] if s["session_id"] == "s-1"]
+        self.assertEqual((session["total_tokens"], session["decision_tokens"]), (15, 11))
 
     async def test_when_the_companion_wins_it_replies_with_the_agent_list(self) -> None:
         decider = ScriptedDecisionProvider(route_answer("companion"))
