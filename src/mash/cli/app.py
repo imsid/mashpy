@@ -231,7 +231,7 @@ def _build_repl(
     )
     for command in repl.command_registry.list_commands():
         if command.name not in ALWAYS_KEPT and not app.keeps(command.name):
-            repl.command_registry.unregister(command.name)
+            repl.drop_command(command.name)
     for command in app.commands:
         repl.command_registry.register(command)
     for workflow_id, render in (app.workflow_renderers or {}).items():

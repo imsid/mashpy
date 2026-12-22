@@ -347,7 +347,10 @@ def test_an_app_chooses_its_built_in_commands(capsys) -> None:
     names = {command.name for command in repl.command_registry.list_commands()}
     # A name the app left out is free for its own command.
     assert names == {"new", "resume", "help", "exit", "browser"}
+    # Its menu doesn't offer the built-in's arguments.
+    assert repl._argument_menu("browser", []) == []
     everything = cli_main._build_repl(App(name="fudge"), MagicMock(), target)
     assert {"workflow", "browser", "agents"} <= {
         command.name for command in everything.command_registry.list_commands()
     }
+    assert [word for word, _ in everything._argument_menu("browser", [])] == ["forget"]

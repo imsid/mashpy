@@ -304,6 +304,7 @@ class Repl:
         self._input: InputLine | None = None
         self._ask_session_: PromptSession[str] | None = None
         register_default_commands(self)
+        self._argument_menus = dict(ARGUMENT_MENUS)
 
     @property
     def input(self) -> InputLine:
@@ -348,6 +349,12 @@ class Repl:
     def register_command(self, command: Command) -> None:
         self.command_registry.register(command)
 
+    def drop_command(self, name: str) -> None:
+        """Take out a built-in command and its argument menu, so an app's own
+        command can use the name."""
+        self.command_registry.unregister(name)
+        self._argument_menus.pop(name, None)
+
     def register_workflow_result_renderer(
         self, workflow_id: str, fn: Callable[[dict[str, Any]], None]
     ) -> None:
@@ -371,7 +378,7 @@ class Repl:
     def _argument_menu(self, command: str, typed: Sequence[str]) -> list[MenuEntry]:
         """The menu for a command's next argument."""
         if not typed:
-            return list(ARGUMENT_MENUS.get(command, ()))
+            return list(self._argument_menus.get(command, ()))
         return []
 
     def running(self) -> bool:
