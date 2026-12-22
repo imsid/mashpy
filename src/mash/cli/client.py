@@ -333,11 +333,13 @@ class MashHostClient:
         message: str,
         structured_output: Any = None,
         agent_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Post a new event; its state, with the ``request_id`` it runs as.
 
         ``agent_id`` names the host's agent the companion routes it to,
-        without classifying it.
+        without classifying it. ``metadata`` goes with the event, for the
+        deployment and the agent's tools; it is not part of the message.
         """
         json_body: dict[str, Any] = {
             "event_id": event_id,
@@ -349,6 +351,8 @@ class MashHostClient:
             json_body["structured_output"] = serialize_structured_output(structured_output)
         if agent_id is not None:
             json_body["agent_id"] = agent_id
+        if metadata is not None:
+            json_body["metadata"] = metadata
         response = self._request("POST", self._events_path(session_id), json_body=json_body)
         data = response.json()["data"]
         return data if isinstance(data, dict) else {}

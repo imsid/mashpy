@@ -20,7 +20,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from dotenv import find_dotenv, load_dotenv
 
@@ -53,6 +53,14 @@ class App:
     # "FUDGE" reads FUDGE_API_BASE_URL, FUDGE_API_KEY, FUDGE_APP_ID and
     # FUDGE_POLICY_ID before the MASH_ ones.
     env_prefix: str | None = None
+    # The API key when no flag, variable or saved connection gives one. It is
+    # sent only to ``default_base_url``. Whoever has the app has it, so it must
+    # be a key that is safe to publish.
+    default_api_key: str | None = None
+    # False for an app people run outside a Mash project: it reads neither the
+    # MASH_ variables nor the nearest .env, so a Mash developer's own key is
+    # never sent to the app's deployment.
+    mash_env: bool = True
     # The app and the policy when no flag, variable or saved connection names
     # one: requests and workflow runs act for the app under the policy.
     default_app: str | Callable[[], str] | None = None
@@ -61,6 +69,10 @@ class App:
     theme: Mapping[str, str] | None = None
     # Slash commands added to the REPL's own.
     commands: Sequence[Command] = ()
+    # The built-in commands to keep, by name, on the command line ("run") and
+    # in the REPL ("new"); None keeps them all. ``repl``, ``/help`` and
+    # ``/exit`` always stay.
+    builtin_commands: Collection[str] | None = None
     # Workflow id -> (result) -> None, which prints that workflow's result.
     workflow_renderers: Mapping[str, Callable[[dict[str, Any]], None]] | None = None
     # () -> the id of each session the CLI starts: the REPL without a
@@ -80,9 +92,10 @@ class App:
             raise ValueError("an App needs a name")
 
     def env(self, name: str) -> str | None:
-        """``<PREFIX>_<name>`` when the app has a prefix and it is set, else ``MASH_<name>``."""
-        prefixes = [self.env_prefix, "MASH"] if self.env_prefix else ["MASH"]
-        for prefix in prefixes:
+        """``<PREFIX>_<name>`` when the app has a prefix and it is set, else
+        ``MASH_<name>`` when the app reads those."""
+        prefixes = [self.env_prefix, "MASH" if self.mash_env else None]
+        for prefix in filter(None, prefixes):
             value = os.environ.get(f"{prefix}_{name}", "").strip()
             if value:
                 return value
@@ -96,6 +109,9 @@ class App:
         """The policy requests run under by default."""
         return _resolved(self.default_policy)
 
+    def keeps(self, command: str) -> bool:
+        """Whether the app keeps this built-in command."""
+        return self.builtin_commands is None or command in self.builtin_commands
 
     def session_ids(self) -> list[str] | None:
         """The sessions the app lets the CLI list, or None for all of them."""
@@ -109,6 +125,10 @@ class App:
 def _resolved(value: str | Callable[[], str] | None) -> str | None:
     text = value() if callable(value) else value
     return (text or "").strip() or None
+
+# Built-in commands an app can't leave out: without a subcommand it opens the
+# REPL, and the REPL says how to use it and how to leave it.
+ALWAYS_KEPT = frozenset({"repl", "help", "exit"})
 
 # The `mash` command line: every command, and the saved connection alone.
 MASH = App(name="mash", operator_commands=True)
@@ -145,8 +165,14 @@ def _connection(
         getattr(args, "api_key", None)
         or app.env("API_KEY")
         or (saved.api_key if saved else None)
+        or (app.default_api_key if _is_default_url(app, base_url) else None)
     )
     return base_url, api_key, saved
+
+
+def _is_default_url(app: App, base_url: str) -> bool:
+    default = (app.default_base_url or "").strip().rstrip("/")
+    return bool(default) and base_url.rstrip("/") == default
 
 
 def _identity(
@@ -203,6 +229,9 @@ def _build_repl(
         new_session=app.new_session,
         list_sessions=app.session_ids,
     )
+    for command in repl.command_registry.list_commands():
+        if command.name not in ALWAYS_KEPT and not app.keeps(command.name):
+            repl.command_registry.unregister(command.name)
     for command in app.commands:
         repl.command_registry.register(command)
     for workflow_id, render in (app.workflow_renderers or {}).items():
@@ -389,6 +418,16 @@ def _run_policy(args: argparse.Namespace, app: App) -> int:
         client.close()
     print(json.dumps(policy, indent=2))
     return 0
+
+
+def _keep_subcommands(subparsers: Any, app: App) -> None:
+    """Take out the subcommands the app doesn't keep, and their help lines."""
+    dropped = {n for n in subparsers.choices if n not in ALWAYS_KEPT and not app.keeps(n)}
+    for name in dropped:
+        del subparsers.choices[name]
+    subparsers._choices_actions = [
+        action for action in subparsers._choices_actions if action.dest not in dropped
+    ]
 
 
 def build_parser(app: App = MASH) -> argparse.ArgumentParser:
@@ -584,6 +623,9 @@ def build_parser(app: App = MASH) -> argparse.ArgumentParser:
             )
             sub.add_argument("run_id", nargs="?", default=None)
 
+    if app.builtin_commands is not None:
+        _keep_subcommands(subparsers, app)
+
     if not app.operator_commands:
         return parser
 
@@ -654,7 +696,8 @@ def load_env_file(argv: Sequence[str]) -> None:
 def main(argv: Sequence[str] | None = None, *, app: App = MASH) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # Before the parser: its defaults read the environment.
-    load_env_file(argv)
+    if app.mash_env:
+        load_env_file(argv)
     parser = build_parser(app)
     args = parser.parse_args(argv)
 

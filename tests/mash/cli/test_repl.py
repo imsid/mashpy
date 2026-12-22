@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import patch
 
 from mash.cli.client import MashHostClientError
+from mash.cli.commands import Command
 from tests.mash.cli.repl_harness import (
     CTRL_C,
     CTRL_D,
@@ -284,6 +285,42 @@ def test_a_queued_and_a_retried_at_agent_message_keep_their_agent() -> None:
     assert [(s["message"], s.get("agent_id")) for s in host.submitted] == [
         ("one", None), ("two", "pilot"), ("two", "pilot"),
     ]
+
+
+def test_a_command_sends_a_message_with_metadata_like_any_other() -> None:
+    host = FakeHost()
+    gate = Gate()
+    host.script("r-1", trace("chat.start"), gate, *simple("First."))
+    host.script("r-2", *simple("When suits you?"))
+    host.script("r-3", *simple("When suits you, again?"))
+    host.script("r-4", *simple("Plain."))
+
+    async def demo(ctx, args: list[str]) -> None:
+        await ctx.send(" ".join(args) or "Book a demo", metadata={"command": "demo"})
+
+    async def script(d: ReplDriver) -> None:
+        d.repl.register_command(Command(name="demo", help="Book a demo", handler=demo))
+        d.type("one" + ENTER)
+        await d.until(d.repl.running)
+        d.type("/demo" + ENTER)
+        await d.until(lambda: d.repl.queue == ["Book a demo"])
+        gate.open()
+        await d.until(lambda: ("companion", "r-2", 0) in host.stream_calls)
+        await d.idle()
+        await d.command("/retry")
+        await d.idle()
+        d.type("two" + ENTER)
+        await d.until(lambda: len(host.submitted) == 4)
+        await d.idle()
+
+    driver = run(script, host)
+    assert [(s["message"], s.get("metadata")) for s in host.submitted] == [
+        ("one", None),
+        ("Book a demo", {"command": "demo"}),
+        ("Book a demo", {"command": "demo"}),
+        ("two", None),
+    ]
+    assert "When suits you?" in driver.output
 
 
 # --- detail level ----------------------------------------------------------

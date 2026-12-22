@@ -270,7 +270,7 @@ class FakeHost:
     # --- events -----------------------------------------------------------
 
     def post_event(
-        self, session_id, *, event_id, app_id, policy_id, message, agent_id=None, **_
+        self, session_id, *, event_id, app_id, policy_id, message, agent_id=None, metadata=None, **_
     ):
         request_id = self._next_id()
         self.events[event_id] = request_id
@@ -279,6 +279,8 @@ class FakeHost:
                      "event_id": event_id}
         if agent_id is not None:
             submitted["agent_id"] = agent_id
+        if metadata is not None:
+            submitted["metadata"] = metadata
         self.submitted.append(submitted)
         return {"event_id": event_id, "request_id": request_id, "status": "queued"}
 
