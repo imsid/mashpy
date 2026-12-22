@@ -295,6 +295,7 @@ class EventService:
             "source": record.source,
             "message": str(record.body.get("message") or ""),
             "agent_id": record.body.get("agent_id"),
+            "metadata": record.body.get("metadata"),
             "interactions": interactions,
             "response": record.response,
             "error": record.error,

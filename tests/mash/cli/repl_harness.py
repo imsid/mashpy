@@ -204,6 +204,7 @@ class FakeHost:
     def past(
         self, session_id: str, message: str, request_id: str, *frames: Any,
         status: str = "completed", agent_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         """An event of ``session_id`` from before the REPL came to it; its
         stream replays ``frames``."""
@@ -214,7 +215,7 @@ class FakeHost:
         rows.append(
             {"event_id": event_id, "request_id": request_id, "seq": len(rows) + 1,
              "status": status, "message": message, "agent_id": agent_id,
-             "received_at": 100.0,
+             "metadata": metadata, "received_at": 100.0,
              "started_at": 100.0, "closed_at": 102.0 if status != "running" else None}
         )
 

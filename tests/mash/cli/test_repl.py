@@ -323,6 +323,22 @@ def test_a_command_sends_a_message_with_metadata_like_any_other() -> None:
     assert "When suits you?" in driver.output
 
 
+def test_retry_in_a_resumed_session_sends_the_last_messages_metadata() -> None:
+    host = FakeHost()
+    host.past("s-old", "Book a demo", "p-1", *simple("When suits you?"),
+              metadata={"command": "demo"})
+    host.script("r-1", *simple("When suits you, again?"))
+
+    async def script(d: ReplDriver) -> None:
+        await d.command("/retry")
+        await d.idle()
+
+    run(script, host, target={"session_id": "s-old", "resumed": True})
+    assert [(s["message"], s.get("metadata")) for s in host.submitted] == [
+        ("Book a demo", {"command": "demo"}),
+    ]
+
+
 # --- detail level ----------------------------------------------------------
 
 
