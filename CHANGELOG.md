@@ -9,6 +9,13 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.52.0](https://github.com/imsid/mashpy/compare/mashpy-v0.51.0...mashpy-v0.52.0) (2026-12-22)
+
+
+### Features
+
+* **cli:** let an app ship a public key and choose its commands ([#357](https://github.com/imsid/mashpy/issues/357)) ([e1aff9f](https://github.com/imsid/mashpy/commit/e1aff9fe4c7dd0ebdf200b8ebeecd118197f07b6))
+
 ## [0.51.0](https://github.com/imsid/mashpy/compare/mashpy-v0.50.0...mashpy-v0.51.0) (2026-12-21)
 
 
