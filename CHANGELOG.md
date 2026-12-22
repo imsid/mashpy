@@ -9,6 +9,17 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.51.0](https://github.com/imsid/mashpy/compare/mashpy-v0.50.0...mashpy-v0.51.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* **companion:** record each model call decide() makes as its own step ([#355](https://github.com/imsid/mashpy/issues/355))
+
+### Bug Fixes
+
+* **companion:** record each model call decide() makes as its own step ([#355](https://github.com/imsid/mashpy/issues/355)) ([970ba9f](https://github.com/imsid/mashpy/commit/970ba9f59c7109ec75052ecee5c815f38927a2f6))
+
 ## [0.50.0](https://github.com/imsid/mashpy/compare/mashpy-v0.49.1...mashpy-v0.50.0) (2026-12-20)
 
 
