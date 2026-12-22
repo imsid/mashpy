@@ -249,6 +249,7 @@ class Repl:
             renderer=self.renderer,
             session_ids={target.agent_id: target.session_id},
             on_host=target.agent_id == COMPANION_AGENT_ID,
+            send=self.send,
         )
         self._workflow_result_renderers: dict[str, Callable[[dict[str, Any]], None]] = {}
         # The request whose rows are in the live area, and the task reading it.
@@ -260,8 +261,9 @@ class Repl:
         self.queue: list[str] = []
         # The events of the queued messages, posted at once, in queue order.
         self._queued_events: list[str] = []
-        # The last message sent, for /retry.
+        # The last message sent and its metadata, for /retry.
         self._last_message = ""
+        self._last_metadata: dict[str, Any] | None = None
         # The host's agents ``(agent_id, display name)``, for ``@agent``:
         # read when the REPL starts, or when a message first names one.
         self._agents: list[tuple[str, str]] | None = None
@@ -302,6 +304,7 @@ class Repl:
         self._input: InputLine | None = None
         self._ask_session_: PromptSession[str] | None = None
         register_default_commands(self)
+        self._argument_menus = dict(ARGUMENT_MENUS)
 
     @property
     def input(self) -> InputLine:
@@ -346,6 +349,12 @@ class Repl:
     def register_command(self, command: Command) -> None:
         self.command_registry.register(command)
 
+    def drop_command(self, name: str) -> None:
+        """Take out a built-in command and its argument menu, so an app's own
+        command can use the name."""
+        self.command_registry.unregister(name)
+        self._argument_menus.pop(name, None)
+
     def register_workflow_result_renderer(
         self, workflow_id: str, fn: Callable[[dict[str, Any]], None]
     ) -> None:
@@ -369,7 +378,7 @@ class Repl:
     def _argument_menu(self, command: str, typed: Sequence[str]) -> list[MenuEntry]:
         """The menu for a command's next argument."""
         if not typed:
-            return list(ARGUMENT_MENUS.get(command, ()))
+            return list(self._argument_menus.get(command, ()))
         return []
 
     def running(self) -> bool:
@@ -559,7 +568,9 @@ class Repl:
             return None, message
         return split_mention(message, [agent_id for agent_id, _ in self.host_agents()])
 
-    def post_message(self, ctx: CLIContext, message: str) -> tuple[str, str]:
+    def post_message(
+        self, ctx: CLIContext, message: str, metadata: dict[str, Any] | None = None
+    ) -> tuple[str, str]:
         """Post a message as an event in the session; ``(event_id, request_id)``.
 
         A message that starts with ``@agent`` goes to that agent.
@@ -573,13 +584,14 @@ class Repl:
             policy_id=ctx.policy_id,
             message=text,
             agent_id=agent_id,
+            **({"metadata": metadata} if metadata is not None else {}),
         )
         request_id = str(accepted.get("request_id") or "")
         ctx.last_request_id = request_id or None
-        self._last_message = message
+        self._last_message, self._last_metadata = message, metadata
         return event_id, request_id
 
-    async def send(self, message: str) -> None:
+    async def send(self, message: str, *, metadata: dict[str, Any] | None = None) -> None:
         """Post a message now; it waits in the session's queue behind a running one.
 
         An ``@agent`` that is not one of the host's agents is refused here,
@@ -587,14 +599,22 @@ class Repl:
         """
         await asyncio.to_thread(self._split, message)
         if self._busy():
-            event_id, _ = await asyncio.to_thread(self.post_message, self.context, message)
+            event_id, _ = await asyncio.to_thread(
+                self.post_message, self.context, message, metadata
+            )
             self.queue.append(message)
             self._queued_events.append(event_id)
             self._invalidate()
             return
-        await self._start(message)
+        await self._start(message, metadata=metadata)
 
-    async def _start(self, message: str, event_id: str | None = None) -> None:
+    async def _start(
+        self,
+        message: str,
+        event_id: str | None = None,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
         """Follow a message's event: one posted now, or one that waited in the
         queue, or a workflow report."""
         ctx = self.context
@@ -605,7 +625,9 @@ class Repl:
             else:
                 self.renderer.echo(self._typed.pop(message, message), PROMPT, CONTINUATION)
             if event_id is None:
-                event_id, request_id = await asyncio.to_thread(self.post_message, ctx, message)
+                event_id, request_id = await asyncio.to_thread(
+                    self.post_message, ctx, message, metadata
+                )
             else:
                 request_id = str(
                     (
@@ -807,7 +829,7 @@ class Repl:
         if not self._last_message:
             self.renderer.warn("Nothing to retry yet.")
             return
-        await self._start(self._last_message)
+        await self._start(self._last_message, metadata=self._last_metadata)
 
     async def compact(self) -> None:
         """``/compact``: have the agent summarize the session's history."""
@@ -1209,6 +1231,8 @@ class Repl:
                 self.last_answer = answer_text(view)
             if not _is_report(record):
                 self._last_message = typed_message(record) or self._last_message
+                metadata = record.get("metadata")
+                self._last_metadata = metadata if isinstance(metadata, dict) else None
         if not live:
             return
         for record in live:
@@ -1247,7 +1271,7 @@ class Repl:
         self.last_parent = None
         self.foreground = None
         self.last_answer = ""
-        self._last_message = ""
+        self._last_message, self._last_metadata = "", None
         self._stop_watching()
         self.events_seq = 0
         self._reports.clear()

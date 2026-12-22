@@ -284,3 +284,73 @@ def test_explicit_flags_override_app_defaults_and_environment(monkeypatch) -> No
         "flag-app",
         "flag-policy",
     )
+
+
+def test_a_default_key_goes_only_to_the_default_url() -> None:
+    app = App(
+        name="ask-exa",
+        default_base_url="https://api.example.com/cli/exa.ai/",
+        default_api_key="pk_public",
+        default_app="exa.ai",
+        default_policy="public",
+    )
+    _, _, made = _main(app, [])
+    assert made.call_args.kwargs["api_key"] == "pk_public"
+    _, _, made = _main(app, ["repl", "--api-base-url", "http://elsewhere:8000"])
+    assert made.call_args.kwargs["api_key"] is None
+    _, _, made = _main(app, ["repl", "--api-key", "mine"])
+    assert made.call_args.kwargs["api_key"] == "mine"
+
+
+def test_an_app_can_leave_the_mash_environment_alone(tmp_path, monkeypatch) -> None:
+    app = App(
+        name="ask-exa",
+        env_prefix="ASK_EXA",
+        default_base_url="https://api.example.com",
+        default_api_key="pk_public",
+        default_app="exa.ai",
+        default_policy="public",
+        mash_env=False,
+    )
+    monkeypatch.setenv("MASH_API_KEY", "a-mash-developers-key")
+    monkeypatch.setenv("MASH_API_BASE_URL", "http://mash:8000")
+    monkeypatch.setenv("MASH_APP_ID", "mash-app")
+    # The nearest .env isn't read either.
+    (tmp_path / ".env").write_text("ASK_EXA_API_KEY=from-a-project\n", encoding="utf-8")
+    monkeypatch.delenv("ASK_EXA_API_KEY", raising=False)
+    _, shell, made = _main(app, [])
+    assert made.call_args.args == ("https://api.example.com",)
+    assert made.call_args.kwargs["api_key"] == "pk_public"
+    assert shell.call_args.args[1].app_id == "exa.ai"
+    # Its own variables still count.
+    monkeypatch.setenv("ASK_EXA_API_KEY", "own")
+    _, _, made = _main(app, [])
+    assert made.call_args.kwargs["api_key"] == "own"
+
+
+def test_an_app_chooses_its_built_in_commands(capsys) -> None:
+    from mash.cli.session import Target
+
+    demo = Command(name="browser", help="The app's own", handler=lambda ctx, args: None)
+    app = App(name="ask-exa", builtin_commands=("run", "new", "resume"), commands=[demo])
+    parser = cli_main.build_parser(app)
+    assert parser.parse_args(["run", "hi"]).command == "run"
+    assert parser.parse_args(["repl"]).command == "repl"
+    for command in ("workflow", "agents", "browse", "connect", "status"):
+        with pytest.raises(SystemExit):
+            parser.parse_args([command])
+    capsys.readouterr()
+    assert "workflow" not in parser.format_help()
+
+    target = Target(api_base_url="x", session_id="s", app_id="a", policy_id="p")
+    repl = cli_main._build_repl(app, MagicMock(), target)
+    names = {command.name for command in repl.command_registry.list_commands()}
+    # A name the app left out is free for its own command.
+    assert names == {"new", "resume", "help", "exit", "browser"}
+    # Its menu doesn't offer the built-in's arguments.
+    assert repl._argument_menu("browser", []) == []
+    everything = cli_main._build_repl(App(name="fudge"), MagicMock(), target)
+    assert {"workflow", "browser", "agents"} <= {
+        command.name for command in everything.command_registry.list_commands()
+    }
+    assert [word for word, _ in everything._argument_menu("browser", [])] == ["forget"]

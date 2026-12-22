@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, List, Optional, Protocol, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Union
 
 from mash.logging.events import CommandEvent
 
@@ -32,6 +32,18 @@ class CLIContext:
     # False when one command runs outside a REPL (``mash workflow ...``), so
     # nothing reads this session afterwards.
     interactive: bool = True
+    # Send a message as if the user had typed it, with the event's metadata:
+    # ``await ctx.send("Book a demo", metadata={"command": "demo"})``. It is
+    # shown, answered, queued behind a running request and retried like any
+    # other message. For async handlers; set by the REPL.
+    send: SendMessage | None = None
+
+
+class SendMessage(Protocol):
+    def __call__(
+        self, message: str, *, metadata: dict[str, Any] | None = None
+    ) -> Awaitable[None]: ...
+
 
 # A handler is a plain function, which the REPL runs in a worker thread so a
 # slow host call never freezes the input, or a coroutine function, which runs

@@ -149,6 +149,24 @@ class EventServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(described["message"], second.body["message"])
         self.assertTrue(described["message"])
 
+    async def test_an_event_reports_the_metadata_it_was_posted_with(self) -> None:
+        service = EventService(_Host(self.requests), self.store)
+        await service.start()
+        new = NewEvent(
+            event_id="e-1",
+            app_id="app-1",
+            policy_id="p-1",
+            message="Book a demo",
+            metadata={"command": "demo"},
+        )
+        await service.post_event("s-1", new)
+        await service.post_event("s-1", _new("e-2"))
+        await self._until(lambda: self._done(2))
+        # Listed as a client reads them to replay the session and retry.
+        listed = await service.list_events(session_id="s-1")
+        await service.close()
+        self.assertEqual([e["metadata"] for e in listed], [{"command": "demo"}, None])
+
     async def _closed(self, count: int) -> bool:
         return sum(s in ("completed", "failed", "cancelled") for s in await self._statuses()) == count
 

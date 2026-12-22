@@ -329,6 +329,7 @@ after retention deletes the requests. `request_id` stays the companion's.
   on the request (a crash-replayed request reruns with the same metadata),
   bound for the duration of the run so tools can read it via
   `mash.logging.get_request_metadata()`, and passed to the routed request.
+  The event reports the `metadata` it was posted with, or `null`.
 - Tools in the routed request read the event's session with
   `mash.logging.get_event_session_id()`. The H2A relay sets it from the
   companion's request as stored, never from the caller's body.

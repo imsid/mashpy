@@ -64,6 +64,37 @@ current user's sessions, so each sees only their own. It runs on the REPL's
 thread too. If it raises, `repl` and `run` exit with the error and
 `/resume` prints it.
 
+An app for people outside a Mash project, such as a company's visitors, sets
+three more fields:
+
+```python
+App(
+    name="ask-exa",
+    env_prefix="ASK_EXA",
+    default_base_url="https://api.example.com/cli/exa.ai",
+    default_api_key="pk_...",
+    default_app="exa.ai",
+    default_policy="public",
+    mash_env=False,
+    builtin_commands=("run", "new", "resume", "copy", "retry"),
+)
+```
+
+- `default_api_key` is the key when no flag, variable or saved connection
+  gives one. It is sent only to `default_base_url`. Everyone who has the app
+  has it, so it must be safe to publish.
+- `mash_env=False` reads neither the `MASH_` variables nor the nearest `.env`,
+  so a Mash developer's own key never goes to the app's deployment. The app's
+  own `env_prefix` variables still count.
+- `builtin_commands` names the built-in commands to keep, on the command line
+  and in the REPL. `repl`, `/help` and `/exit` always stay. A name left out is
+  free for one of the app's own `commands`.
+
+An async command handler can send a message as if the user had typed it, with
+metadata for the deployment: `await ctx.send("Book a demo",
+metadata={"command": "demo"})`. It is shown, answered, queued behind a running
+request and retried like any other message.
+
 Apps omit `host`, `agent`, `policy`, `sandbox` and `browser` operator
 commands unless `operator_commands=True`. The built-in `mash` command is
 `App(name="mash", operator_commands=True)` and prints help when invoked
