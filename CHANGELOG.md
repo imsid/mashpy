@@ -9,6 +9,13 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.52.1](https://github.com/imsid/mashpy/compare/mashpy-v0.52.0...mashpy-v0.52.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **cli:** keep numbered lists that continue under a new label ([#359](https://github.com/imsid/mashpy/issues/359)) ([d27c347](https://github.com/imsid/mashpy/commit/d27c34764de4b6a443433e2ff11912dfaa1dd304))
+
 ## [0.52.0](https://github.com/imsid/mashpy/compare/mashpy-v0.51.0...mashpy-v0.52.0) (2026-12-22)
 
 
