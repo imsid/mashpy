@@ -124,6 +124,19 @@ def test_headings_print_on_the_left() -> None:
     assert buffer.getvalue() == "Title\n"
 
 
+def test_a_numbered_list_continues_under_a_new_label() -> None:
+    out, buffer = renderer()
+    out.markdown("**Private**\n1. fence\n\n**Shared**\n2. chillies\n3. Miami")
+    lines = [line.strip() for line in buffer.getvalue().splitlines() if line.strip()]
+    assert lines == ["Private", "1 fence", "Shared", "2 chillies", "3 Miami"]
+
+
+def test_a_year_that_ends_a_sentence_is_not_a_list() -> None:
+    out, buffer = renderer()
+    out.markdown("We moved in\n1986. It rained.")
+    assert buffer.getvalue().strip() == "We moved in 1986. It rained."
+
+
 def test_the_live_area_draws_markdown_as_it_will_print_without_hyperlinks(monkeypatch) -> None:
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.delenv("NO_COLOR", raising=False)

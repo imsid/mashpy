@@ -17,6 +17,8 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import Any, List, Optional, Protocol
 
+from markdown_it import MarkdownIt
+from markdown_it.rules_block import StateBlock, list_block
 from prompt_toolkit.application import get_app_or_none
 from prompt_toolkit.application.run_in_terminal import in_terminal
 from rich import box
@@ -293,9 +295,45 @@ class _LeftHeading(Heading):
         yield text
 
 
+# A list item's number and text; three digits or more may be a year that ends
+# a sentence.
+_NUMBERED = re.compile(r"\d{1,2}[.)][ \t]+\S")
+
+
+def _list(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """CommonMark's lists, except that a list right under a line of text may
+    start at any number.
+
+    Models number on across groups (``**Shared**`` then ``2. ...``).
+    CommonMark takes only ``1.`` there, and the items ran into the label.
+    """
+    if (
+        silent
+        and state.parentType == "paragraph"
+        and state.sCount[start] >= state.blkIndent
+        and not state.is_code_block(start)
+        and _NUMBERED.match(state.src, state.bMarks[start] + state.tShift[start])
+    ):
+        return True
+    return list_block(state, start, end, silent)
+
+
+def _parser() -> MarkdownIt:
+    """Rich's Markdown parser, with the list rule above."""
+    parser = MarkdownIt().enable("strikethrough").enable("table")
+    parser.block.ruler.at("list", _list, {"alt": ["paragraph", "reference", "blockquote"]})
+    return parser
+
+
 class AnswerMarkdown(Markdown):
     """Markdown as the CLI prints answers: one color, the terminal's own, with
-    plain code blocks and left-aligned headings."""
+    plain code blocks, left-aligned headings and lists that may start at any
+    number."""
+
+    def __init__(self, markup: str) -> None:
+        super().__init__("")
+        self.markup = markup
+        self.parsed = _parser().parse(markup)
 
     elements = {
         **Markdown.elements,
