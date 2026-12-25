@@ -12,6 +12,7 @@ permissions:
 jobs:
   test-core:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -34,8 +35,10 @@ jobs:
       - name: Sync dependencies (frozen)
         run: uv sync --frozen --extra dev
 
+      # A test that hangs is killed after a minute and reported by name;
+      # otherwise the step waits on it without saying which one it is.
       - name: Run framework tests
-        run: uv run pytest -n auto tests/mash
+        run: uv run pytest -n auto --timeout=60 --timeout-method=thread tests/mash
 
       - name: Run pilot tests
         run: uv run pytest tests/pilot
