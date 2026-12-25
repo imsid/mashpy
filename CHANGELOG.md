@@ -9,6 +9,22 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.53.0](https://github.com/imsid/mashpy/compare/mashpy-v0.52.1...mashpy-v0.53.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* require python 3.12 and run CI tests in parallel ([#362](https://github.com/imsid/mashpy/issues/362))
+
+### build
+
+* require python 3.12 and run CI tests in parallel ([#362](https://github.com/imsid/mashpy/issues/362)) ([32d8849](https://github.com/imsid/mashpy/commit/32d8849292e16b2f52c8896e795cfee8524f794c))
+
+
+### Bug Fixes
+
+* **browser:** leave Chromium's headless shell out of the browser image ([#361](https://github.com/imsid/mashpy/issues/361)) ([faef2b4](https://github.com/imsid/mashpy/commit/faef2b45b27d7b0500abc7be39a0cd441d804611))
+
 ## [0.52.1](https://github.com/imsid/mashpy/compare/mashpy-v0.52.0...mashpy-v0.52.1) (2026-12-24)
 
 
