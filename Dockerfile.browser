@@ -29,10 +29,11 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && node --version && npm --version
 
 # Playwright MCP, and the Chromium build its Playwright drives, with the
-# system libraries Chromium needs.
+# system libraries Chromium needs. --no-shell skips the separate headless build:
+# the daemon only runs the full Chromium, on Xvfb.
 RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
     && node "$(npm root -g)/@playwright/mcp/node_modules/playwright/cli.js" \
-        install --with-deps chromium \
+        install --with-deps --no-shell chromium \
     && rm -rf /var/lib/apt/lists/* /root/.npm
 
 # Python dependencies at the versions uv.lock pins, the ones the tests ran.
