@@ -3,14 +3,13 @@ name = "mashpy"
 version = "0.52.1"
 description = "Self-hosted, durable runtime for building agentic applications where users and agents work together."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = {text = "Apache-2.0"}
 authors = [{ name = "imsid" }]
 classifiers = [
   "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "License :: OSI Approved :: Apache Software License",
   "Operating System :: OS Independent",
 ]
@@ -36,7 +35,6 @@ dependencies = [
   "PyYAML>=6.0.2",
   "rich>=13.7.1",
   "starlette>=0.52.0",
-  "tomli>=2.0.1; python_version < '3.11'",
   "uvicorn>=0.30.0",
   "websockets>=13.0",
 ]
@@ -61,6 +59,8 @@ dev = [
   "packaging>=23.0",
   "pyinstaller>=6.0",
   "pytest>=8.3.0",
+  "pytest-timeout>=2.3",
+  "pytest-xdist>=3.6",
   "twine>=6.1.0",
 ]
 otel = [
