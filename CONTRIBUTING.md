@@ -29,7 +29,7 @@ Invoke it with `/triage` and describe the problem; the skill guides the rest.
    `CHANGELOG.md`** — it is generated automatically from commit messages.
 5. Title the PR as a [Conventional Commit](#commit-conventions) (a CI check
    enforces this) and fill out the template. CI (lint, tests on Python
-   3.10–3.12, build) must pass before review.
+   3.12–3.13, build) must pass before review.
 
 PRs are **squash-merged**, and the PR title becomes the commit on `main` — so the
 title is what drives versioning and the changelog. A maintainer (see

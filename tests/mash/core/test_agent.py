@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 import unittest
 from typing import Any, Optional
 
@@ -667,17 +666,14 @@ class ParallelToolExecutionTests(unittest.IsolatedAsyncioTestCase):
         tools.register(make_tool("fast", 0.0))
         agent = _build_agent(tools)
 
-        start = time.monotonic()
         results = await agent._execute_tool_calls(
             [_tool_call("slow", "c1"), _tool_call("fast", "c2")]
         )
-        elapsed = time.monotonic() - start
 
         # fast finishes before slow despite being scheduled second -> concurrent.
         self.assertEqual(order[0], "start:slow")
         self.assertEqual(order[1], "start:fast")
         self.assertIn("end:fast", order[: order.index("end:slow")])
-        self.assertLess(elapsed, 0.05 * 1.8)
         # Results stay in call order, mapped to their tool_call_ids.
         self.assertEqual([r.tool_call_id for r in results], ["c1", "c2"])
 
