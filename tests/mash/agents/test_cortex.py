@@ -75,6 +75,26 @@ class CuratorTests(unittest.TestCase):
         config = CortexAgentSpec(CortexSettings()).build_agent_config()
         self.assertGreaterEqual(config.max_tokens, 32_768)
 
+    def test_enable_cortex_guidance_follows_the_built_in_prompt(self) -> None:
+        host = (
+            HostBuilder()
+            .agent(build_spec(agent_id="assistant"))
+            .enable_cortex(curator_guidance="Leave out street addresses.")
+            .build()
+        )
+        built_in = CortexAgentSpec(CortexSettings()).build_agent_config().system_prompt
+        prompt = CortexAgentSpec(host.cortex).build_agent_config().system_prompt
+
+        self.assertTrue(prompt.startswith(built_in))
+        self.assertTrue(prompt.endswith("Application guidance:\nLeave out street addresses.\n"))
+
+    def test_blank_guidance_leaves_the_prompt_unchanged(self) -> None:
+        built_in = CortexAgentSpec(CortexSettings()).build_agent_config().system_prompt
+        blank = CortexSettings(curator_guidance="  \n")
+
+        self.assertNotIn("Application guidance", built_in)
+        self.assertEqual(CortexAgentSpec(blank).build_agent_config().system_prompt, built_in)
+
 
 class ProfileBlockTests(unittest.TestCase):
     def test_empty_profile_adds_nothing(self) -> None:

@@ -77,18 +77,27 @@ class HostBuilder:
         self._workflows.append(workflow)
         return self
 
-    def enable_cortex(self, *, profile_max_chars: int | None = None) -> "HostBuilder":
+    def enable_cortex(
+        self,
+        *,
+        profile_max_chars: int | None = None,
+        curator_guidance: str | None = None,
+    ) -> "HostBuilder":
         """Turn on Cortex, per-app memory shared by every agent on the host.
 
         Agents get the request app's profile in their context and the
         read-only ``search_cortex`` tool. The host also gets ``cortex-agent``
         and the on-demand ``cortex-build`` workflow, neither of which the
         companion routes to.
+
+        ``curator_guidance`` is added to the curator's prompt: the app's own
+        rules for what builds keep in the entries and the profile.
         """
         from mash.agents.cortex import DEFAULT_PROFILE_MAX_CHARS, CortexSettings
 
         self._cortex = CortexSettings(
-            profile_max_chars=profile_max_chars or DEFAULT_PROFILE_MAX_CHARS
+            profile_max_chars=profile_max_chars or DEFAULT_PROFILE_MAX_CHARS,
+            curator_guidance=curator_guidance,
         )
         return self
 

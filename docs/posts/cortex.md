@@ -199,6 +199,22 @@ build when a thread goes quiet, or once a night per channel.
 
 ## What the app controls
 
+The app can tell the curator what to keep and what to leave out:
+
+```python
+HostBuilder().enable_cortex(
+    curator_guidance=(
+        "Leave out street addresses and account numbers. "
+        "Leave out followed feeds: the app stores those itself."
+    ),
+)
+```
+
+The guidance goes after the built-in rules in the curator's prompt and covers
+the entries and the profile. It also applies to build entries already stored,
+starting with the next build that has new turns. The curator is a model, so
+guidance makes storing a detail less likely but does not guarantee it.
+
 The app reads and changes its Cortex under `/api/v1/cortex/apps/{app_id}`:
 
 | Route | Does |

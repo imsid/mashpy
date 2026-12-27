@@ -46,6 +46,24 @@ app, including the tools those agents ran. Update the Cortex from the new turns:
 Always answer with the structured output the request demands.
 """
 
+_GUIDANCE_PROMPT = """
+The application that owns this Cortex added the guidance below. It applies to
+the entries and to the profile, and it wins where it conflicts with the rules
+above on what to keep. Also apply it to what is already stored: delete build
+entries it excludes, and leave what it excludes out of the profile, even when
+an entry with origin "app" holds it. Entries with origin "app" themselves still
+must never be updated or deleted.
+
+Application guidance:
+"""
+
+
+def _curator_prompt(settings: CortexSettings) -> str:
+    guidance = (settings.curator_guidance or "").strip()
+    if not guidance:
+        return _CURATOR_PROMPT
+    return f"{_CURATOR_PROMPT}{_GUIDANCE_PROMPT}{guidance}\n"
+
 
 class CortexAgentSpec(AgentSpec):
     """Tool-less curator; the workflow's code steps read and write Cortex."""
@@ -83,7 +101,7 @@ class CortexAgentSpec(AgentSpec):
     def build_agent_config(self) -> AgentConfig:
         return AgentConfig(
             agent_id=CORTEX_AGENT_ID,
-            system_prompt=_CURATOR_PROMPT,
+            system_prompt=_curator_prompt(self.runtime_context.settings),
             max_steps=4,
             max_tokens=_MAX_OUTPUT_TOKENS,
         )
