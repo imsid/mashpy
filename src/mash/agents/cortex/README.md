@@ -86,6 +86,28 @@ model it runs on must allow that many. It selects its
 provider like masher's agents, with `CORTEX_AGENT_<PROVIDER>_MODEL`
 overrides.
 
+### Curator guidance
+
+An app can add its own rules for what builds keep:
+
+```python
+HostBuilder().enable_cortex(
+    curator_guidance=(
+        "Leave out street addresses and account numbers. "
+        "Leave out followed feeds: the app stores those itself."
+    ),
+)
+```
+
+The guidance is added after the built-in rules in the curator's prompt, for
+every build on the host. It covers the entries and the profile, including
+build entries already stored. Pinned `app` entries stay as they are, but the
+profile leaves out what the guidance excludes. A build with no new turns does
+not run the curator, so new guidance takes effect on the next build that has some.
+
+Guidance is an instruction to a model. It makes storing a detail less likely
+and does not guarantee it.
+
 ## Cortex API
 
 Mounted under the host's API prefix only when Cortex is enabled, behind the

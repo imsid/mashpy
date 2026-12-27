@@ -13,6 +13,8 @@ class CortexSettings:
     """What ``HostBuilder.enable_cortex()`` turns on for a host."""
 
     profile_max_chars: int = DEFAULT_PROFILE_MAX_CHARS
+    # The app's own rules for what cortex-build keeps, added to the curator's prompt.
+    curator_guidance: str | None = None
 
     def __post_init__(self) -> None:
         if self.profile_max_chars <= 0:
