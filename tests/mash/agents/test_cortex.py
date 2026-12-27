@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from conftest import build_test_stores
 from mash.agents.cortex import (
+    CortexAgentSpec,
     CortexEntry,
     CortexReader,
     CortexSettings,
@@ -66,6 +67,13 @@ class SettingsTests(unittest.TestCase):
     def test_profile_max_chars_must_be_positive(self) -> None:
         with self.assertRaises(ValueError):
             CortexSettings(profile_max_chars=0)
+
+
+class CuratorTests(unittest.TestCase):
+    def test_output_limit_leaves_room_for_thinking_and_the_answer(self) -> None:
+        # At 4096 a real build spent 3141 tokens thinking and was cut off mid-answer.
+        config = CortexAgentSpec(CortexSettings()).build_agent_config()
+        self.assertGreaterEqual(config.max_tokens, 32_768)
 
 
 class ProfileBlockTests(unittest.TestCase):
