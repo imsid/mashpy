@@ -80,7 +80,9 @@ on demand: `POST /api/v1/workflow/cortex-build/run` with
 The result reports `turns_covered`, `entries_written`, `entries_deleted` and
 `remaining`. Rerun while `remaining` is above 0.
 
-`cortex-agent` has no tools of its own and `max_steps=4`. It selects its
+`cortex-agent` has no tools of its own and `max_steps=4`. Its output limit is
+32,768 tokens per call, which covers the model's thinking and its answer; the
+model it runs on must allow that many. It selects its
 provider like masher's agents, with `CORTEX_AGENT_<PROVIDER>_MODEL`
 overrides.
 

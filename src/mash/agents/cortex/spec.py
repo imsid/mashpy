@@ -15,6 +15,10 @@ from .models import CortexSettings
 
 CORTEX_AGENT_ID = "cortex-agent"
 
+# Covers the model's thinking as well as its answer, which holds the whole profile and
+# every changed entry with its sources. AgentConfig's default cuts builds off.
+_MAX_OUTPUT_TOKENS = 32_768
+
 _CURATOR_PROMPT = """You are Mash's built-in Cortex curator.
 
 You are invoked only by the cortex-build workflow. Do not answer free-form chat.
@@ -81,6 +85,7 @@ class CortexAgentSpec(AgentSpec):
             agent_id=CORTEX_AGENT_ID,
             system_prompt=_CURATOR_PROMPT,
             max_steps=4,
+            max_tokens=_MAX_OUTPUT_TOKENS,
         )
 
     def enable_runtime_tools(self) -> bool:
