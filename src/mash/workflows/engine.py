@@ -123,6 +123,7 @@ class WorkflowExecutionContext:
     app_id: str | None = None
     policy_id: str | None = None
     policy: dict[str, Any] | None = None
+    origin_session_id: str | None = None
     max_attempts: int = 1
     carry: dict[str, Any] | None = None
     cancelled: asyncio.Event = field(default_factory=asyncio.Event, compare=False)
@@ -243,6 +244,7 @@ async def _run_code_step(
         app_id=ctx.app_id,
         policy_id=ctx.policy_id,
         policy=dict(ctx.policy) if ctx.policy is not None else None,
+        origin_session_id=ctx.origin_session_id,
         browsers=getattr(ctx.host, "get_browsers", lambda: None)(),
     )
 
@@ -569,6 +571,7 @@ class WorkflowRunner:
             app_id=run.app_id,
             policy_id=run.policy_id,
             policy=run.policy,
+            origin_session_id=run.origin_session_id,
             max_attempts=run.max_attempts,
             carry=dict(run.carry) if run.carry else None,
             cancelled=cancelled,

@@ -49,9 +49,21 @@ async def post_inline_agent_request(
 ) -> str:
     """Submit one agent request on behalf of a workflow step and return its id.
 
-    The request runs for the run's app under its policy snapshot. Pair with
-    ``collect_terminal_payload`` to await the result.
+    The request runs for the run's app under its policy snapshot. Its event
+    session is the run's origin session, read from the run itself, so its tools
+    can tell which session the work is for; ``session_id`` is where it runs.
+    Pair with ``collect_terminal_payload`` to await the result.
     """
+    store = host.get_workflow_store()
+    run = await store.get_run(workflow_run_id) if store is not None else None
+    parent = {
+        "kind": "workflow",
+        "workflow_id": workflow_id,
+        "run_id": workflow_run_id,
+        "task_id": task_id,
+    }
+    if run is not None and run.origin_session_id:
+        parent["event_session_id"] = run.origin_session_id
     normalized = (
         normalize_structured_output_schema(structured_output)
         if isinstance(structured_output, dict)
@@ -65,12 +77,7 @@ async def post_inline_agent_request(
         policy=policy,
         structured_output=normalized,
         request_id=agent_step_request_id(workflow_run_id, task_id, attempt),
-        parent={
-            "kind": "workflow",
-            "workflow_id": workflow_id,
-            "run_id": workflow_run_id,
-            "task_id": task_id,
-        },
+        parent=parent,
     )
 
 

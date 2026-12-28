@@ -188,7 +188,8 @@ class _ToolCallingLLMProvider(LLMProvider):
             if message.role == "tool"
             for block in message.content
         )
-        if not saw_tool_result:
+        # The structured-output request offers no tools.
+        if request.tools and not saw_tool_result:
             return LLMResponse(
                 thought_summary="",
                 text="Reading metadata.",
@@ -632,6 +633,59 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                         (identity.app_id, identity.policy_id, identity.policy),
                         ("app-7", "p-1", DEFAULT_POLICY),
                     )
+                finally:
+                    await host.close()
+
+    async def test_every_step_of_a_run_can_read_the_runs_origin_session(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
+                worker_spec = _MetadataReadingAgentSpec(
+                    agent_id="worker", final_text='{"ok":true}'
+                )
+                seen_by_code: list[str | None] = []
+
+                def _read_origin(inp: _CodeInput, ctx: StepContext) -> _CodeInput:
+                    seen_by_code.append(ctx.origin_session_id)
+                    return inp
+
+                host = (
+                    HostBuilder()
+                    .workflow(
+                        WorkflowSpec(
+                            workflow_id="wf",
+                            steps=[
+                                CodeStep(
+                                    "code", run=_read_origin, input=_CodeInput, output=_CodeInput
+                                ),
+                                AgentStep(
+                                    "task", agent_spec=worker_spec, output={"type": "object"}
+                                ),
+                            ],
+                        )
+                    )
+                    .build()
+                )
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                await host.start()
+                try:
+                    service = host.get_workflow_service()
+                    for origin in ("s-user", None):
+                        run = await service.start_run(
+                            "wf", workflow_input={"value": "x"}, origin_session_id=origin,
+                            app_id="app-7", policy_id="p-1",
+                        )
+                        for _ in range(250):
+                            finished = await service.get_run("wf", run.run_id)
+                            if finished.status in ("completed", "failed"):
+                                break
+                            await asyncio.sleep(0.02)
+                        self.assertEqual(finished.status, "completed", finished.error)
+                        self.assertEqual(seen_by_code[-1], origin)
+                        # The agent runs in the run's own session, for the origin's.
+                        self.assertEqual(
+                            worker_spec.tool.sessions[-1],
+                            (run_session_id(run.run_id), origin),
+                        )
                 finally:
                     await host.close()
 
