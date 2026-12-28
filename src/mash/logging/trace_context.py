@@ -138,8 +138,8 @@ def get_event_session_id() -> Optional[str]:
     """Get the session of the event that started the current request tree.
 
     It is the session an event was posted to (the one ``/resume`` and
-    ``POST /sessions/{id}/events`` use). ``None`` for a request a workflow
-    started.
+    ``POST /sessions/{id}/events`` use). For a request a workflow run made, it
+    is the run's origin session, and ``None`` when the run has none.
     """
     return _event_session_id.get()
 

@@ -103,11 +103,7 @@ def parent_request_metadata(parent: Any, *, agent_id: str) -> dict[str, Any]:
             raise ValueError("parent.started_by must be parent.agent_id")
         if normalized["parent_request_id"] != normalized["request_id"]:
             raise ValueError("parent.parent_request_id must be parent.request_id")
-        event_session_id = parent.get("event_session_id")
-        if event_session_id is not None:
-            if not isinstance(event_session_id, str) or not event_session_id.strip():
-                raise ValueError("parent.event_session_id must be a non-empty string")
-            normalized["event_session_id"] = event_session_id.strip()
+        _copy_event_session(parent, normalized)
         route = parent.get("route")
         if route is not None and not isinstance(route, dict):
             raise ValueError("parent.route must be an object")
@@ -134,13 +130,25 @@ def parent_request_metadata(parent: Any, *, agent_id: str) -> dict[str, Any]:
             "run_id": _require_str(parent, "run_id"),
             "task_id": _require_str(parent, "task_id"),
         }
+        # The run's origin session; a run started outside a session has none.
+        _copy_event_session(parent, normalized)
         return {
             "parent": normalized,
+            "event_session_id": normalized.get("event_session_id"),
             "workflow_id": normalized["workflow_id"],
             "workflow_run_id": normalized["run_id"],
             "task_id": normalized["task_id"],
         }
     raise ValueError("parent.kind must be 'conversation' or 'workflow'")
+
+
+def _copy_event_session(parent: dict[str, Any], normalized: dict[str, Any]) -> None:
+    event_session_id = parent.get("event_session_id")
+    if event_session_id is None:
+        return
+    if not isinstance(event_session_id, str) or not event_session_id.strip():
+        raise ValueError("parent.event_session_id must be a non-empty string")
+    normalized["event_session_id"] = event_session_id.strip()
 
 
 def is_conversation_request(request_metadata: dict[str, Any] | None) -> bool:

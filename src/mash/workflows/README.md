@@ -88,8 +88,9 @@ endpoints take any registered workflow, member or not.
 Step execution is at-least-once: a step the host died in runs again when the
 run continues. Pure transforms rerun safely. A step with external effects must
 dedupe on a stable key. `StepContext` carries `run_id`, `step_id`,
-`workflow_input`, `attempt`, `app_id`, `policy_id` and `policy` (the run's
-policy snapshot). `attempt` is 1 on the first run of a
+`workflow_input`, `attempt`, `app_id`, `policy_id`, `policy` (the run's
+policy snapshot) and `origin_session_id` (the session that started the run or
+its schedule, or None). `attempt` is 1 on the first run of a
 step, stays the same when the host died in the step, and goes up by one when a
 failed step is resumed, so a key that includes it retries the effect on resume
 and reattaches after a crash. The framework never invents a key or classifies
@@ -276,7 +277,9 @@ report from the board and the event line, reading the full output with
 `manage_workflow` when it needs it, and its turn goes on the board as one
 entry, labelled `workflow exit`. Agent steps never run in the origin session: they
 share `run_session_id(run_id)`, so runs never write to the conversation's
-board.
+board. Their tools still read which session the run is for with
+`mash.logging.get_event_session_id()`, and code steps with
+`ctx.origin_session_id`. Both are None for a run started outside a session.
 
 ## Durability and resume
 

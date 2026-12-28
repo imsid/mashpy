@@ -58,6 +58,17 @@ class ParentRequestMetadataTests(unittest.TestCase):
         self.assertEqual(metadata["workflow_id"], "changelog")
         self.assertEqual(metadata["workflow_run_id"], "run_9")
         self.assertEqual(metadata["task_id"], "summarize")
+        self.assertIsNone(metadata["event_session_id"])
+
+    def test_workflow_parent_carries_its_runs_origin_session(self) -> None:
+        metadata = parent_request_metadata(
+            {"kind": "workflow", "workflow_id": "changelog", "run_id": "run_9",
+             "task_id": "summarize", "event_session_id": "s-user"},
+            agent_id="writer",
+        )
+
+        self.assertEqual(metadata["event_session_id"], "s-user")
+        self.assertEqual(metadata["parent"]["event_session_id"], "s-user")
 
     def test_invalid_parents_raise(self) -> None:
         for parent in (
@@ -65,6 +76,8 @@ class ParentRequestMetadataTests(unittest.TestCase):
             {"kind": "other"},
             {"kind": "conversation", "agent_id": "companion", "session_id": "s-1"},
             {"kind": "workflow", "workflow_id": "changelog", "run_id": "run_9"},
+            {"kind": "workflow", "workflow_id": "changelog", "run_id": "run_9",
+             "task_id": "t", "event_session_id": " "},
             {"kind": "conversation", "request_id": "r", "agent_id": "a", "session_id": "s"},
             {"kind": "conversation", "request_id": "r", "agent_id": "a", "session_id": "s",
              "started_by": "user", "parent_request_id": "r"},

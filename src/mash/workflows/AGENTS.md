@@ -35,7 +35,9 @@ inside a `CodeStep` when its external effects use stable identities.
   true`, posts `run:<run_id>:exit` (source `workflow`) to its
   `origin_session_id`; a schedule that ends posts
   `schedule:<schedule_id>:end`. Agent steps always run in
-  `run_session_id(run_id)`, never the origin session.
+  `run_session_id(run_id)`, never the origin session. Every agent request a run
+  makes carries the origin session as its event session, which
+  `post_inline_agent_request` reads from the run, never from its caller.
 - A failing step gets `max_attempts` attempts before the run fails. Cancel
   stops a run at a step boundary, never mid-step. A schedule's run is never
   resumed: its next run is the retry.

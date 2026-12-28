@@ -332,7 +332,8 @@ after retention deletes the requests. `request_id` stays the companion's.
   The event reports the `metadata` it was posted with, or `null`.
 - Tools in the routed request read the event's session with
   `mash.logging.get_event_session_id()`. The H2A relay sets it from the
-  companion's request as stored, never from the caller's body.
+  companion's request as stored, never from the caller's body. In a request a
+  workflow run made, it is the run's `origin_session_id`, or `None`.
 - `structured_output` goes to the routed request, whose response carries it.
 - `agent_id` names the agent this one message goes to. The companion routes
   it there with no model call and no board read, `picked_by` `caller`; the

@@ -21,6 +21,8 @@ class StepContext:
     ``app_id`` is the app the run acts for and ``policy_id`` the policy it
     runs under, with ``policy`` the snapshot the run took at start; a step
     that submits agent requests submits them for this app under this policy.
+    ``origin_session_id`` is the session that started the run or its
+    schedule, None for one started outside a session.
     ``browser()`` opens the policy's browser.
     """
 
@@ -31,6 +33,7 @@ class StepContext:
     app_id: str | None = None
     policy_id: str | None = None
     policy: dict[str, Any] | None = None
+    origin_session_id: str | None = None
     # The host's BrowserManager, when it has browsers.
     browsers: Any = field(default=None, repr=False, compare=False)
 
