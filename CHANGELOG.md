@@ -9,6 +9,18 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.54.0](https://github.com/imsid/mashpy/compare/mashpy-v0.53.0...mashpy-v0.54.0) (2026-12-28)
+
+
+### Features
+
+* **cortex:** let apps guide what the curator keeps ([#366](https://github.com/imsid/mashpy/issues/366)) ([a8e550e](https://github.com/imsid/mashpy/commit/a8e550e00263fe5ab2f3729b2bd2c42881441650))
+
+
+### Bug Fixes
+
+* **workflows:** tell a run's agents and code steps which session started it ([#368](https://github.com/imsid/mashpy/issues/368)) ([34bfc55](https://github.com/imsid/mashpy/commit/34bfc557cc8451af544368abf48fe4e4dcdb4ba4))
+
 ## [0.53.0](https://github.com/imsid/mashpy/compare/mashpy-v0.52.1...mashpy-v0.53.0) (2026-12-27)
 
 
