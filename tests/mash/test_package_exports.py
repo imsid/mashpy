@@ -33,6 +33,18 @@ def test_workflow_authoring_exports_stay_light() -> None:
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
+def test_importing_the_host_app_loads_no_llm_sdk() -> None:
+    """Every agent process imports it, and uses the SDK of one provider."""
+    code = (
+        "import sys\n"
+        "import mash.api.main\n"
+        "from mash.core.llm import AnthropicProvider, GeminiProvider, OpenAIProvider\n"
+        "loaded = {'anthropic', 'openai', 'google.genai'} & set(sys.modules)\n"
+        "assert not loaded, loaded\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
 def test_top_level_exports_resolve_to_canonical_objects() -> None:
     import mash
     from mash.runtime import (

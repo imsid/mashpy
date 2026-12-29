@@ -19,10 +19,15 @@ from mash.workflows import AgentStep, CodeStep, WorkflowRegistry, WorkflowServic
 from mash.workflows.runs import resolve_runner_id
 from mash.workflows.store import WorkflowStore
 
-from ..client import AgentClient, AgentClientError, AgentClientLike
+from ..client import (
+    AgentClient,
+    AgentClientError,
+    AgentClientLike,
+    AgentUnavailableError,
+)
 from ..events import PostgresRuntimeStore, RuntimeStore
 from ..spec import AgentSpec, DecisionAgentSpec, has_decider
-from .processes import STATUS_UNAVAILABLE, AgentProvider
+from .processes import STATUS_RUNNING, STATUS_UNAVAILABLE, AgentProvider
 from .directory import AgentMetadata
 from .types import MASH_HOST_ID_ENV, AgentRegistration
 
@@ -472,6 +477,13 @@ class Host:
                     self._clients[endpoint.agent_id] = AgentClient(
                         endpoint.base_url, endpoint.agent_id, token=endpoint.token
                     )
+                down = [a for a in self._registered if self.agent_status(a) != STATUS_RUNNING]
+                if down:
+                    logger.error(
+                        "the host runs without %s: not started, see the agent's output; "
+                        "it is tried again until it starts",
+                        ", ".join(f"'{agent_id}'" for agent_id in down),
+                    )
         except Exception:
             await self.close()
             raise
@@ -577,10 +589,14 @@ class Host:
         return {"kind": "llm", "name": settings["model"], "llm": None}
 
     async def _describe_all(self) -> dict[str, dict[str, Any]]:
-        return {
-            agent_id: await self.get_client(agent_id).describe()
-            for agent_id in self.list_agents()
-        }
+        """Each agent's own description; one that is down is left out."""
+        described: dict[str, dict[str, Any]] = {}
+        for agent_id in self.list_agents():
+            try:
+                described[agent_id] = await self.get_client(agent_id).describe()
+            except AgentUnavailableError:
+                logger.warning("agent '%s' is unavailable; its tools are not listed", agent_id)
+        return described
 
     async def describe_tools(self) -> list[dict[str, Any]]:
         seen: dict[str, dict[str, Any]] = {}

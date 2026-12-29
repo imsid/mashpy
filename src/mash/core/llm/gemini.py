@@ -10,16 +10,6 @@ from collections import OrderedDict
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, List, Optional, cast
 
-try:
-    from google import genai
-    from google.genai import interactions as _gi_interactions
-    from google.genai.types import HttpOptions, HttpRetryOptions
-except ImportError:
-    genai = None
-    _gi_interactions = None
-    HttpOptions = None  # type: ignore[assignment,misc]
-    HttpRetryOptions = None  # type: ignore[assignment,misc]
-
 from ...logging.trace_context import get_request_id, get_trace_id
 from .base import BaseLLMProvider
 from .types import (
@@ -87,10 +77,9 @@ class GeminiProvider(BaseLLMProvider):
         )
         self._validate_model(self.model)
 
-        if genai is None or _gi_interactions is None:
-            raise RuntimeError(
-                "Google GenAI client is not installed. Install `google-genai` to use this provider."
-            )
+        # Imported here, so an agent process loads only the SDK it uses.
+        from google import genai
+        from google.genai.types import HttpOptions, HttpRetryOptions
 
         resolved_api_key = (
             api_key

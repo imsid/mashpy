@@ -2,6 +2,7 @@
 
 The agent ids (comma-separated) and the model's delay come from the
 environment, so each test gets agents of its own in the shared database.
+``TEST_PROCESS_READY_FILE`` names a file the host cannot be built without.
 ``TEST_PROCESS_COMPANION`` set registers ``AppCompanion`` as the host's
 companion.
 """
@@ -25,6 +26,9 @@ class AppCompanion(CompanionSpec):
 
 
 def build_host():
+    ready_file = os.environ.get("TEST_PROCESS_READY_FILE")
+    if ready_file and not os.path.exists(ready_file):
+        raise RuntimeError("not ready to start")
     builder = HostBuilder()
     for agent_id in os.environ["TEST_PROCESS_AGENT_ID"].split(","):
         builder.agent(

@@ -11,7 +11,8 @@ the app's own trusted code, so it inherits the host's environment, plus its
 agent token, the host's API URL and the host's id, so the child builds the
 same host under the same id. It does not get ``MASH_HOST_SECRET`` or
 ``MASH_API_KEY``: those are the host's, and the agent's model can read any file
-the process can, ``/proc/self/environ`` included. A supervisor restarts a child that exits,
+the process can, ``/proc/self/environ`` included. At most ``_MAX_STARTING``
+children start at once. A supervisor restarts a child that exits or did not start,
 with backoff from 1 to 30 seconds, on the same port. Children live and die
 with the host: each one exits when its parent does, and the host stops them
 all on shutdown.
@@ -47,6 +48,10 @@ _HOST_ONLY_ENV = frozenset({MASH_HOST_SECRET_ENV, "MASH_API_KEY"})
 _MAX_BACKOFF_SECONDS = 30.0
 # A child that ran this long before exiting restarts after the shortest backoff.
 _STABLE_SECONDS = 60.0
+
+# Starting an agent is mostly CPU: more at once start no sooner and may miss
+# the health limit.
+_MAX_STARTING = 4
 
 STATUS_STARTING = "starting"
 STATUS_RUNNING = "running"
@@ -150,12 +155,18 @@ class AgentProcessProvider:
         self._health_timeout = float(health_timeout)
         self._stop_timeout = float(stop_timeout)
         self._children: dict[str, _Child] = {}
+        self._start_slots = asyncio.Semaphore(_MAX_STARTING)
 
     def status(self, agent_id: str) -> str | None:
         child = self._children.get(agent_id)
         return child.status if child is not None else None
 
     async def ensure(self, agent_id: str) -> AgentEndpoint:
+        """Start the agent and wait for it, or for its first start to fail.
+
+        An agent that fails to start is ``unavailable`` and is tried again
+        until it starts; its endpoint stays the same.
+        """
         child = self._children.get(agent_id)
         if child is None:
             child = _Child(
@@ -168,6 +179,8 @@ class AgentProcessProvider:
             if child.supervisor is None:
                 try:
                     await self._spawn(child)
+                except AgentStartError as exc:
+                    _write_line(child.agent_id, f"did not start: {exc}")
                 except BaseException:
                     self._children.pop(agent_id, None)
                     child.reservation.close()
@@ -216,6 +229,10 @@ class AgentProcessProvider:
 
     async def _spawn(self, child: _Child) -> None:
         child.status = STATUS_STARTING
+        async with self._start_slots:
+            await self._start(child)
+
+    async def _start(self, child: _Child) -> None:
         child.process = await asyncio.create_subprocess_exec(
             *self._argv(child),
             env=self._env(child),

@@ -28,6 +28,8 @@ from mash.logging import (
 from mash.runtime.client import AgentClientError
 from mash.runtime import AgentSpec, HostBuilder
 from mash.skills.registry import SkillRegistry
+from mash.runtime.host.processes import AgentEndpoint
+from mash.testing.agents import LocalAgentProvider
 from mash.testing.runtime_fixtures import (
     DEFAULT_POLICY,
     TEST_IDENTITY,
@@ -459,6 +461,37 @@ class PoolIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     self.assertIsNotNone(host.get_client("worker-a"))
                     self.assertIsNotNone(host.get_client("worker-b"))
+                finally:
+                    await host.close()
+
+    async def test_host_runs_without_an_agent_that_did_not_start(self) -> None:
+        class _OneDown(LocalAgentProvider):
+            async def ensure(self, agent_id: str) -> AgentEndpoint:
+                if agent_id != "broken":
+                    return await super().ensure(agent_id)
+                # A port nothing listens on, as while its process is restarting.
+                return AgentEndpoint(agent_id, "http://127.0.0.1:1", "t")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"MASH_DATA_DIR": tmp, "MASH_DATABASE_URL": ""}):
+                host = (
+                    HostBuilder()
+                    .agent(build_spec(agent_id="primary", response_text="primary-ok"))
+                    .agent(build_spec(agent_id="broken", response_text="never"))
+                    .build()
+                )
+                host.configure_runtime_database_url("postgresql://test/runtime")
+                host.configure_agent_provider(_OneDown(host))
+                with self.assertLogs("mash.runtime.host.host", "ERROR") as logs:
+                    await host.start()
+                try:
+                    self.assertIn("'broken'", logs.output[0])
+                    self.assertNotIn("'primary'", logs.output[0])
+                    self.assertEqual(host.agent_status("broken"), "unavailable")
+                    self.assertEqual(host.agent_status("primary"), "running")
+                    agents = {a for tool in await host.describe_tools() for a in tool["agents"]}
+                    self.assertIn("primary", agents)
+                    self.assertNotIn("broken", agents)
                 finally:
                     await host.close()
 

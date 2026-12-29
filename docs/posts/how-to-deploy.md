@@ -349,6 +349,13 @@ time, prefixed with `[<agent_id>]`.
 (after a restart, until its health check passes) or `unavailable`. The set of
 agents is the deploy's; adding or removing one takes a deploy.
 
+The host waits for every agent's first start, then serves even if one failed,
+for example because its API key is missing. It logs an error that names the
+agent, reports it `unavailable`, and keeps trying to start it. `/api/v1/health`
+says only that the host is up, so check `GET /api/v1/agent` after a deploy: chats
+in particular need the companion running. A workflow step on an agent that is
+down fails that attempt.
+
 ## Operating sandboxes
 
 These commands go through the host's API, `/api/v1/sandboxes`, so they work

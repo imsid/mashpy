@@ -428,6 +428,7 @@ lifecycle.
   - the host holds each agent's port with a bound socket that never listens, and the child binds beside it with `SO_REUSEPORT`, so no two agents get the same port
   - the child's output goes to the host's stderr, one line at a time, prefixed `[<agent_id>]`
   - a child that exits restarts on the same port, with backoff from 1 to 30 seconds; while it is down its routes return `503 AGENT_UNAVAILABLE`
+  - at most 4 agents start at once; one that exits or misses the health limit (120 seconds) on its first start is `unavailable` and tried again like one that exits later, and the host starts without it
   - `stop(agent_id)` and `close()` send SIGTERM, then SIGKILL after `stop_timeout`; `status(agent_id)` is `starting`, `running` or `unavailable`
 
 ## Request Lifecycle

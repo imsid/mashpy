@@ -5,8 +5,6 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional
 
-from anthropic import AsyncAnthropic
-
 from .base import BaseLLMProvider
 from .types import (
     LLMCapabilities,
@@ -80,16 +78,15 @@ class AnthropicProvider(BaseLLMProvider):
             event_logger=event_logger,
         )
         self._validate_model(self.model)
-        if AsyncAnthropic is None:
-            raise RuntimeError(
-                "Anthropic client is not installed. Install `anthropic` to use this provider."
-            )
         resolved_api_key = api_key or os.getenv("ANTHROPIC_API_KEY", "").strip()
         if not resolved_api_key:
             raise RuntimeError(
                 "Anthropic API key is required. Set ANTHROPIC_API_KEY or pass api_key."
             )
         try:
+            # Imported here, so an agent process loads only the SDK it uses.
+            from anthropic import AsyncAnthropic
+
             self._client = AsyncAnthropic(api_key=resolved_api_key)
         except Exception as exc:
             raise RuntimeError(
