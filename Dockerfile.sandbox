@@ -9,9 +9,24 @@
 # What run_code's description promises lives here: change both together
 # (src/mash/tools/sandbox.py).
 
-FROM node:22-slim AS node
+# The base images are pinned so that they change, and hosts download every layer
+# again, only when someone updates the digests here and in Dockerfile.browser:
+#   docker buildx imagetools inspect python:3.12-slim
+ARG PYTHON_IMAGE=python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+ARG NODE_IMAGE=node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 
-FROM python:3.12-slim
+FROM ${NODE_IMAGE} AS node
+
+# The dependencies uv.lock pins, as a file of their own. pyproject.toml changes
+# with every release's version and this file does not, so the layer that installs
+# it is reused between releases.
+FROM --platform=$BUILDPLATFORM ${PYTHON_IMAGE} AS requirements
+RUN pip install --no-cache-dir uv
+WORKDIR /export
+COPY pyproject.toml uv.lock ./
+RUN uv export --frozen --no-dev --no-emit-project --no-hashes --no-header -o requirements.txt
+
+FROM ${PYTHON_IMAGE}
 
 ENV PYTHONUNBUFFERED=1
 ENV PIP_NO_CACHE_DIR=1
@@ -30,10 +45,14 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 # `pip install --user`, into the agent's folder on the user's volume.
 RUN pip install uv
 
+COPY --from=requirements /export/requirements.txt /opt/mash/requirements.txt
+RUN pip install -r /opt/mash/requirements.txt
+
+# Everything from here on changes with each release, so keep it small.
 WORKDIR /opt/mash
 COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
-RUN pip install .
+RUN pip install --no-deps .
 
 # The daemon runs as root and holds the sandbox token. It runs each agent's
 # code as a uid of the agent's own, in a folder only that uid may use
