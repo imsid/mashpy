@@ -2,9 +2,11 @@
 
 ``AgentProcessProvider.ensure(agent_id)`` spawns one child per agent::
 
-    mash agent serve --host-app <app> --agent <id> --host 127.0.0.1 --port <free port>
+    mash agent serve --host-app <app> --agent <id> --host 127.0.0.1 --port <port> --reuse-port
 
-waits for its ``/health``, and returns how the host reaches it. The child is
+waits until that agent answers ``/health``, and returns how the host reaches it.
+The host holds each port for as long as it has the agent (``_reserve_port``), so
+no two agents get the same one. The child is
 the app's own trusted code, so it inherits the host's environment, plus its
 agent token, the host's API URL and the host's id, so the child builds the
 same host under the same id. It does not get ``MASH_HOST_SECRET`` or
@@ -74,16 +76,27 @@ class AgentProvider(Protocol):
     async def close(self) -> None: ...
 
 
-def _free_local_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+def _reserve_port() -> socket.socket:
+    """A socket that holds a free localhost port and never listens on it.
+
+    ``SO_REUSEPORT`` lets the child, a process of the same user, bind the port
+    beside it. The kernel gives the port to nobody else, and while no child
+    listens a connection is refused (on macOS, it times out).
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
         sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+    except BaseException:
+        sock.close()
+        raise
+    return sock
 
 
 @dataclass
 class _Child:
     agent_id: str
-    port: int
+    reservation: socket.socket
     token: str
     status: str = STATUS_STARTING
     process: asyncio.subprocess.Process | None = None
@@ -91,6 +104,10 @@ class _Child:
     pump: asyncio.Task[None] | None = None
     supervisor: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def port(self) -> int:
+        return int(self.reservation.getsockname()[1])
 
     @property
     def endpoint(self) -> AgentEndpoint:
@@ -143,7 +160,7 @@ class AgentProcessProvider:
         if child is None:
             child = _Child(
                 agent_id=agent_id,
-                port=_free_local_port(),
+                reservation=_reserve_port(),
                 token=derive_agent_token(self._host_secret, agent_id),
             )
             self._children[agent_id] = child
@@ -153,6 +170,7 @@ class AgentProcessProvider:
                     await self._spawn(child)
                 except BaseException:
                     self._children.pop(agent_id, None)
+                    child.reservation.close()
                     raise
                 child.supervisor = asyncio.create_task(self._supervise(child))
         return child.endpoint
@@ -169,6 +187,7 @@ class AgentProcessProvider:
                 except asyncio.CancelledError:
                     pass
             await self._terminate(child)
+            child.reservation.close()
 
     async def close(self) -> None:
         await asyncio.gather(*(self.stop(agent_id) for agent_id in list(self._children)))
@@ -180,6 +199,7 @@ class AgentProcessProvider:
             "--agent", child.agent_id,
             "--host", "127.0.0.1",
             "--port", str(child.port),
+            "--reuse-port",
         ]
 
     def _env(self, child: _Child) -> dict[str, str]:
@@ -219,7 +239,9 @@ class AgentProcessProvider:
         assert child.process is not None
         deadline = time.monotonic() + self._health_timeout
         last_error = "no response"
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        # Until the child listens, macOS lets a connection time out.
+        timeout = httpx.Timeout(5.0, connect=0.5)
+        async with httpx.AsyncClient(timeout=timeout) as client:
             while True:
                 if child.process.returncode is not None:
                     raise AgentStartError(
@@ -228,9 +250,12 @@ class AgentProcessProvider:
                     )
                 try:
                     response = await client.get(f"{child.endpoint.base_url}/health")
-                    if response.status_code == 200:
+                    if response.status_code != 200:
+                        last_error = f"status {response.status_code}"
+                    elif (answered := _answering_agent(response)) == child.agent_id:
                         return
-                    last_error = f"status {response.status_code}"
+                    else:
+                        last_error = f"answered by {answered or 'something else'}"
                 except httpx.HTTPError as exc:
                     last_error = str(exc) or exc.__class__.__name__
                 if time.monotonic() >= deadline:
@@ -273,6 +298,15 @@ class AgentProcessProvider:
             process.kill()
             await process.wait()
         await _finish(child)
+
+
+def _answering_agent(response: httpx.Response) -> str | None:
+    """The agent id a ``/health`` response names."""
+    try:
+        payload = response.json()
+    except ValueError:
+        return None
+    return payload.get("agent_id") if isinstance(payload, dict) else None
 
 
 async def _finish(child: _Child) -> None:

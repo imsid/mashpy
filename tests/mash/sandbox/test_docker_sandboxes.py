@@ -55,6 +55,10 @@ class _FakeDaemon:
         self._ids += 1
         return f"{prefix}-{self._ids}"
 
+    def _next_port(self) -> str:
+        self._ids += 1
+        return str(50000 + self._ids)
+
     def add_container(self, name: str, *, running: bool, config: dict) -> None:
         host_config = config.get("HostConfig", {})
         endpoints = (config.get("NetworkingConfig") or {}).get("EndpointsConfig") or {}
@@ -239,6 +243,12 @@ class _FakeDaemon:
                             json={"message": f"network {endpoint['NetworkID']} not found"},
                         )
                 container["State"]["Running"] = True
+                # A published port with no number gets a new one at each start.
+                bindings = container["HostConfig"].get("PortBindings") or {}
+                container["NetworkSettings"]["Ports"] = {
+                    port: [{**b, "HostPort": b["HostPort"] or self._next_port()} for b in bound]
+                    for port, bound in bindings.items()
+                }
                 container["State"]["StartedAt"] = "2026-12-13T02:54:09.391975086Z"
                 return httpx.Response(204)
             if parts[2] == "stop":
@@ -303,8 +313,22 @@ class DockerSandboxProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(create["HostConfig"]["NetworkMode"], name)
         self.assertEqual(endpoint.token, derive_sandbox_token("secret", "acme-ws"))
         [binding] = create["HostConfig"]["PortBindings"]["9000/tcp"]
-        self.assertEqual(binding["HostIp"], "127.0.0.1")
-        self.assertEqual(endpoint.base_url, f"http://127.0.0.1:{binding['HostPort']}")
+        self.assertEqual(binding, {"HostIp": "127.0.0.1", "HostPort": ""})
+        [published] = container["NetworkSettings"]["Ports"]["9000/tcp"]
+        self.assertEqual(endpoint.base_url, f"http://127.0.0.1:{published['HostPort']}")
+
+    async def test_a_restarted_sandbox_is_reached_on_its_new_port(self) -> None:
+        provider = self._provider()
+        first = await provider.ensure("p-1")
+        await provider.stop("p-1")
+
+        second = await provider.ensure("p-1")
+
+        self.assertNotEqual(first.base_url, second.base_url)
+        [published] = self.daemon.containers[sandbox_name("p-1")]["NetworkSettings"]["Ports"][
+            "9000/tcp"
+        ]
+        self.assertEqual(second.base_url, f"http://127.0.0.1:{published['HostPort']}")
 
     async def test_the_sandbox_gets_no_host_environment(self) -> None:
         await self._provider().ensure("p-1")

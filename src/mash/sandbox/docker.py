@@ -18,7 +18,7 @@ Two networking modes, picked by whether the host itself runs in a container:
 - In a container: the host joins each running policy's network and reaches the
   daemon by container name (``http://<ns>-sandbox-<key>:9000``).
 - On the Docker host (local development): each daemon's port is published on
-  ``127.0.0.1`` at a port fixed when the container is created.
+  ``127.0.0.1`` at a port Docker picks each time the container starts.
 """
 
 from __future__ import annotations
@@ -227,12 +227,6 @@ def running_in_container() -> bool:
     return os.path.exists("/.dockerenv")
 
 
-def _free_local_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 class DockerSandboxProvider:
     """Sandboxes as Docker containers, one per policy, with a volume each."""
 
@@ -388,10 +382,10 @@ class DockerSandboxProvider:
             ],
         }
         if not self._in_container:
-            # Fixed at create time so the address survives restarts.
+            # No port: Docker picks a free one at each start (_base_url reads it).
             host_config["PortBindings"] = {
                 f"{SANDBOX_PORT}/tcp": [
-                    {"HostIp": "127.0.0.1", "HostPort": str(_free_local_port())}
+                    {"HostIp": "127.0.0.1", "HostPort": ""}
                 ]
             }
         return {
@@ -410,9 +404,11 @@ class DockerSandboxProvider:
     def _base_url(self, name: str, container: dict | None) -> str:
         if self._in_container:
             return f"http://{name}:{SANDBOX_PORT}"
-        bindings = (container or {}).get("HostConfig", {}).get("PortBindings") or {}
-        [binding] = bindings[f"{SANDBOX_PORT}/tcp"]
-        return f"http://127.0.0.1:{binding['HostPort']}"
+        ports = ((container or {}).get("NetworkSettings") or {}).get("Ports") or {}
+        bindings = ports.get(f"{SANDBOX_PORT}/tcp")
+        if not bindings:
+            raise SandboxUnavailableError(f"{name} publishes no port; it is not running")
+        return f"http://127.0.0.1:{bindings[0]['HostPort']}"
 
 
 __all__ = [

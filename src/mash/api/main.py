@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import os
+import socket
+import sys
 from typing import Any, Sequence
 
 import uvicorn
@@ -139,6 +142,11 @@ def add_agent_serve_parser(subparsers) -> None:
         help="Agent server bind port",
     )
     parser.add_argument(
+        "--reuse-port",
+        action="store_true",
+        help="Bind with SO_REUSEPORT, beside the socket the host holds the port with",
+    )
+    parser.add_argument(
         "--database-url",
         dest="runtime_database_url",
         default=resolve_database_url(),
@@ -172,7 +180,20 @@ def _run_agent_serve_command(args) -> int:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     stop_with_parent()
-    uvicorn.run(server.app, host=args.host, port=args.port)
+    if not args.reuse_port:
+        uvicorn.run(server.app, host=args.host, port=args.port)
+        return 0
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        sock.bind((args.host, args.port))
+        agent = uvicorn.Server(uvicorn.Config(server.app, host=args.host, port=args.port))
+        # uvicorn names the address only for a socket it opened itself.
+        logging.getLogger("uvicorn.error").info(
+            "Serving agent '%s' on http://%s:%d", args.agent, args.host, args.port
+        )
+        agent.run(sockets=[sock])
+    if not agent.started:
+        sys.exit(3)  # As uvicorn.run does when startup fails.
     return 0
 
 

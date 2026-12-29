@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from typing import Mapping
 
-from mash.sandbox.docker import _free_local_port, running_in_container
+from mash.sandbox.docker import running_in_container
 from mash.sandbox.docker_engine import DockerEngine
 from mash.sandbox.provider import (
     NAMESPACE_LABEL,
@@ -193,7 +193,7 @@ class DockerBrowserProvider:
         if not self._in_container:
             host_config["PortBindings"] = {
                 f"{BROWSER_PORT}/tcp": [
-                    {"HostIp": "127.0.0.1", "HostPort": str(_free_local_port())}
+                    {"HostIp": "127.0.0.1", "HostPort": ""}
                 ]
             }
         return {
@@ -212,9 +212,11 @@ class DockerBrowserProvider:
     def _base_url(self, name: str, container: dict | None) -> str:
         if self._in_container:
             return f"http://{name}:{BROWSER_PORT}"
-        bindings = (container or {}).get("HostConfig", {}).get("PortBindings") or {}
-        [binding] = bindings[f"{BROWSER_PORT}/tcp"]
-        return f"http://127.0.0.1:{binding['HostPort']}"
+        ports = ((container or {}).get("NetworkSettings") or {}).get("Ports") or {}
+        bindings = ports.get(f"{BROWSER_PORT}/tcp")
+        if not bindings:
+            raise BrowserUnavailableError(f"{name} publishes no port; it is not running")
+        return f"http://127.0.0.1:{bindings[0]['HostPort']}"
 
 
 __all__ = [
