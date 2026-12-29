@@ -98,6 +98,8 @@ jobs:
           tags: |
             ghcr.io/imsid/mash-sandbox:${{ needs.release-please.outputs.version }}
             ghcr.io/imsid/mash-sandbox:latest
+          cache-from: type=registry,ref=ghcr.io/imsid/mash-sandbox:buildcache
+          cache-to: type=registry,ref=ghcr.io/imsid/mash-sandbox:buildcache,mode=max
 
   # The browser image hosts run by default: ghcr.io/imsid/mash-browser at the
   # released mashpy version (mash.browser.provider.default_browser_image).
@@ -118,7 +120,16 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       # Smoke test the image before publishing it (scripts/smoke_browser_image.py).
+      # It reads the published image's cache: the push below reuses the layers this
+      # builds, so any other source would give hosts new ones to download.
       - name: Build the image for the smoke test
         uses: docker/build-push-action@v6
         with:
@@ -126,7 +137,7 @@ jobs:
           file: Dockerfile.browser
           load: true
           tags: mash-browser:release
-          cache-from: type=gha,scope=browser-image
+          cache-from: type=registry,ref=ghcr.io/imsid/mash-browser:buildcache
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -143,13 +154,6 @@ jobs:
           uv sync --frozen --extra browser
           uv run python scripts/smoke_browser_image.py mash-browser:release
 
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
@@ -160,3 +164,5 @@ jobs:
           tags: |
             ghcr.io/imsid/mash-browser:${{ needs.release-please.outputs.version }}
             ghcr.io/imsid/mash-browser:latest
+          cache-from: type=registry,ref=ghcr.io/imsid/mash-browser:buildcache
+          cache-to: type=registry,ref=ghcr.io/imsid/mash-browser:buildcache,mode=max

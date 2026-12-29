@@ -95,6 +95,22 @@ After the merge:
   `pypi`, workflow: `release-please.yml`). If an image job fails, nothing goes
   to PyPI: rerun the failed jobs from the workflow run.
 
+## The sandbox and browser images
+
+Hosts download both images again after an upgrade, so a release should change as
+few of their layers as it can. The release jobs keep a build cache next to each
+image, tagged `buildcache`, and the Dockerfiles install dependencies before they
+copy Mash's source. A release that changes only source adds a few MB.
+
+The Python and Node base images are pinned by digest in `Dockerfile.sandbox` and
+`Dockerfile.browser`. Security fixes to them and to the system packages arrive
+only when the digests are updated, so update both files from time to time:
+
+```bash
+docker buildx imagetools inspect python:3.12-slim
+docker buildx imagetools inspect node:22-slim
+```
+
 ## Local checks before opening a PR
 
 ```bash
