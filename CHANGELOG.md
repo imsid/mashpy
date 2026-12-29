@@ -9,6 +9,15 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.54.1](https://github.com/imsid/mashpy/compare/mashpy-v0.54.0...mashpy-v0.54.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **runtime:** hold each agent's port and check which agent answers ([#376](https://github.com/imsid/mashpy/issues/376)) ([94bd13c](https://github.com/imsid/mashpy/commit/94bd13ce73289a16a9bd11f5469b558c754805a9))
+* **runtime:** start agents faster, and start the host without one that fails ([#377](https://github.com/imsid/mashpy/issues/377)) ([91019e3](https://github.com/imsid/mashpy/commit/91019e32fdb3b2568badef262c4a5c2d0ccbe4de))
+* **sandbox:** download the sandbox and browser images after the host starts ([#378](https://github.com/imsid/mashpy/issues/378)) ([a7a9e7c](https://github.com/imsid/mashpy/commit/a7a9e7c8ec58f19ff46f17412bad2ab2276f8816))
+
 ## [0.54.0](https://github.com/imsid/mashpy/compare/mashpy-v0.53.0...mashpy-v0.54.0) (2026-12-28)
 
 
