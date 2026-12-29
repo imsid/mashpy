@@ -9,12 +9,20 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import socket
 import unittest
 import uuid
+from types import SimpleNamespace
 
 from mash.agents.companion import COMPANION_AGENT_ID
 from mash.runtime.client import AgentClient
-from mash.runtime.host.processes import STATUS_RUNNING, AgentProcessProvider, _Child
+from mash.runtime.host.processes import (
+    STATUS_RUNNING,
+    AgentProcessProvider,
+    AgentStartError,
+    _Child,
+    _reserve_port,
+)
 from mash.testing.runtime_fixtures import TEST_IDENTITY
 
 try:
@@ -53,7 +61,11 @@ class ChildEnvironmentTests(unittest.TestCase):
             },
         )
 
-        env = provider._env(_Child(agent_id="a", port=1, token="agent-token"))
+        reservation = _reserve_port()
+        self.addCleanup(reservation.close)
+        env = provider._env(
+            _Child(agent_id="a", reservation=reservation, token="agent-token")
+        )
 
         self.assertNotIn("MASH_HOST_SECRET", env)
         self.assertNotIn("MASH_API_KEY", env)
@@ -61,6 +73,58 @@ class ChildEnvironmentTests(unittest.TestCase):
         self.assertEqual(env["MASH_AGENT_TOKEN"], "agent-token")
         # The child builds the host under the serving host's id.
         self.assertEqual(env["MASH_HOST_ID"], "boot-1")
+
+
+class PortTests(unittest.IsolatedAsyncioTestCase):
+    def test_a_reserved_port_goes_to_nobody_else(self) -> None:
+        reservation = _reserve_port()
+        self.addCleanup(reservation.close)
+        others = [_reserve_port() for _ in range(50)]
+        for other in others:
+            self.addCleanup(other.close)
+
+        port = reservation.getsockname()[1]
+        self.assertNotIn(port, [other.getsockname()[1] for other in others])
+        with socket.socket() as plain, self.assertRaises(OSError):
+            plain.bind(("127.0.0.1", port))
+
+    async def test_health_from_another_agent_does_not_count(self) -> None:
+        async def _answer(reader, writer) -> None:
+            await reader.readuntil(b"\r\n\r\n")
+            body = b'{"status":"ok","agent_id":"agent-a"}'
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                b"Connection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+            )
+            await writer.drain()
+            writer.close()
+
+        reservation = _reserve_port()
+        self.addCleanup(reservation.close)
+        server = await asyncio.start_server(
+            _answer, "127.0.0.1", reservation.getsockname()[1], reuse_port=True
+        )
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        provider = AgentProcessProvider(
+            host_app=HOST_APP,
+            host_id="boot-1",
+            host_secret="secret",
+            host_api_url="http://127.0.0.1:1",
+            health_timeout=0.5,
+        )
+
+        def _child(agent_id: str) -> _Child:
+            return _Child(
+                agent_id=agent_id,
+                reservation=reservation,
+                token="t",
+                process=SimpleNamespace(returncode=None),
+            )
+
+        await provider._wait_healthy(_child("agent-a"))
+        with self.assertRaisesRegex(AgentStartError, "answered by agent-a"):
+            await provider._wait_healthy(_child("agent-b"))
 
 
 class AgentProcessProviderTests(unittest.IsolatedAsyncioTestCase):

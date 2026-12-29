@@ -164,6 +164,7 @@ Agent processes
 - `--host-app module:attribute` or `MASH_HOST_APP`: the same host target the host runs.
 - `--host`: bind host. Defaults to `127.0.0.1` or `MASH_AGENT_BIND_HOST`.
 - `--port`: bind port. Defaults to `9000` or `MASH_AGENT_PORT`.
+- `--reuse-port`: bind with `SO_REUSEPORT`, beside the socket the host holds the port with.
 - `MASH_AGENT_TOKEN` (required): the agent's token. Every route but `/health` requires it.
 - `MASH_HOST_API_URL` (required): the host's base URL, for the companion's calls and the sandbox tools.
 - `MASH_HOST_ID`: the serving host's id, so this process builds the host under it and stamps it on what it writes.

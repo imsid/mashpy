@@ -69,6 +69,13 @@ class DockerBrowserProviderTests(unittest.IsolatedAsyncioTestCase):
         # Only its token: nothing from the host's environment.
         self.assertEqual(create["Env"], [f"MASH_BROWSER_TOKEN={derive_browser_token('secret', 'acme-ws')}"])
         self.assertEqual(endpoint.token, derive_browser_token("secret", "acme-ws"))
+        # Docker picks the port; the endpoint names the one it picked.
+        self.assertEqual(
+            create["HostConfig"]["PortBindings"],
+            {"9000/tcp": [{"HostIp": "127.0.0.1", "HostPort": ""}]},
+        )
+        [published] = self.daemon.containers[name]["NetworkSettings"]["Ports"]["9000/tcp"]
+        self.assertEqual(endpoint.base_url, f"http://127.0.0.1:{published['HostPort']}")
 
     async def test_a_host_in_a_container_reaches_the_daemon_by_name(self) -> None:
         self.daemon.add_container("myhost", running=True, config={"Image": "host", "Labels": {}})
