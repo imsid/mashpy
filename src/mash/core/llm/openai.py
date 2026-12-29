@@ -7,8 +7,6 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
-from openai import AsyncOpenAI
-
 from .base import BaseLLMProvider
 from .types import (
     LLMCapabilities,
@@ -44,16 +42,15 @@ class OpenAIProvider(BaseLLMProvider):
             event_logger=event_logger,
         )
         self._validate_model(self.model)
-        if AsyncOpenAI is None:
-            raise RuntimeError(
-                "OpenAI client is not installed. Install `openai` to use this provider."
-            )
         resolved_api_key = api_key or os.getenv("OPENAI_API_KEY", "").strip()
         if not resolved_api_key:
             raise RuntimeError(
                 "OpenAI API key is required. Set OPENAI_API_KEY or pass api_key."
             )
         try:
+            # Imported here, so an agent process loads only the SDK it uses.
+            from openai import AsyncOpenAI
+
             self._client = AsyncOpenAI(api_key=resolved_api_key)
         except Exception as exc:
             raise RuntimeError(

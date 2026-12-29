@@ -22,8 +22,6 @@ import re
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-from openai import AsyncOpenAI
-
 from .base import BaseLLMProvider
 from .types import (
     LLMCapabilities,
@@ -107,10 +105,6 @@ class OSSCompatibleProvider(BaseLLMProvider):
                 f"got {on_tool_call_leak!r}."
             )
         self._on_tool_call_leak = on_tool_call_leak
-        if AsyncOpenAI is None:
-            raise RuntimeError(
-                "OpenAI client is not installed. Install `openai` to use this provider."
-            )
         resolved_base_url = base_url or DEFAULT_OSS_BASE_URL
         # Self-hosted engines usually need no key; the SDK still requires a
         # non-empty value, so fall back to a placeholder.
@@ -118,6 +112,9 @@ class OSSCompatibleProvider(BaseLLMProvider):
             api_key or os.getenv("OSS_API_KEY", "").strip() or "not-needed"
         )
         try:
+            # Imported here, so an agent process loads only the SDK it uses.
+            from openai import AsyncOpenAI
+
             self._client = AsyncOpenAI(
                 base_url=resolved_base_url, api_key=resolved_api_key
             )

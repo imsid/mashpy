@@ -10,14 +10,17 @@ import asyncio
 import os
 import signal
 import socket
+import tempfile
 import unittest
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 from mash.agents.companion import COMPANION_AGENT_ID
 from mash.runtime.client import AgentClient
 from mash.runtime.host.processes import (
     STATUS_RUNNING,
+    STATUS_UNAVAILABLE,
     AgentProcessProvider,
     AgentStartError,
     _Child,
@@ -181,6 +184,31 @@ class AgentProcessProviderTests(unittest.IsolatedAsyncioTestCase):
         events = [event async for event in client.stream_response(request_id, timeout=60)]
         self.assertEqual(events[-1]["event"], "request.completed")
         self.assertEqual(events[-1]["data"]["response"]["text"], "process-ok")
+
+    async def test_an_agent_that_does_not_start_is_tried_again(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            ready = Path(folder) / "ready"
+            provider = AgentProcessProvider(
+                host_app=HOST_APP,
+                host_id="boot-1",
+                host_secret="secret",
+                host_api_url="http://127.0.0.1:1",
+                environ={**self.environ, "TEST_PROCESS_READY_FILE": str(ready)},
+                health_timeout=90,
+            )
+            self.addAsyncCleanup(provider.close)
+
+            endpoint = await provider.ensure(self.agent_id)
+            self.assertEqual(provider.status(self.agent_id), STATUS_UNAVAILABLE)
+
+            ready.touch()
+            for _ in range(300):
+                if provider.status(self.agent_id) == STATUS_RUNNING:
+                    break
+                await asyncio.sleep(0.1)
+            client = AgentClient(endpoint.base_url, self.agent_id, token=endpoint.token)
+            self.assertEqual((await client.health())["agent_id"], self.agent_id)
+            await provider.close()
 
     async def test_stop_ends_the_child(self) -> None:
         await self.provider.ensure(self.agent_id)
