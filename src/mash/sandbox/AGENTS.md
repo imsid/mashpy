@@ -2,7 +2,8 @@
 
 ## What Must Stay True
 - `SandboxManager` is the only caller of a `SandboxProvider`, and the only way into a sandbox. Every call into a sandbox goes from the manager to the daemon directly, never through provider code.
-- `ContainerManager.start()` calls `provider.prepare()` before anything else, so a provider an app passes to `host.configure_sandboxes` is prepared like the built-in one.
+- `ContainerManager.start()` prepares the provider in the background and tries again until `provider.prepare()` succeeds, for a provider an app passes to `host.configure_sandboxes` as for the built-in one. The host's startup never waits for it.
+- `provider.ensure()` is not called until `prepare()` has succeeded: a call waits a few seconds, then gets the unavailable error. A workflow step waits longer, since no model is there to try again.
 - Every call the manager makes to a daemon sends the endpoint's `headers` and `Authorization: Bearer <policy token>`. `SandboxEndpoint` refuses headers that set `Authorization`.
 - The daemon checks the sandbox token on websocket connections as on HTTP requests: only `/health` takes none.
 - An operator's shell (`/shell`) runs only as an agent that has used the sandbox, or as root, with `/exec`'s clean environment. The host serves it only with `MASH_SANDBOX_SHELL=1`.

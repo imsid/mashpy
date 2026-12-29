@@ -10,7 +10,7 @@ from unittest.mock import patch
 import httpx
 
 from mash.sandbox.manager import SandboxCapacityError, SandboxManager
-from mash.sandbox.provider import SandboxEndpoint, SandboxInfo
+from mash.sandbox.provider import SandboxUnavailableError, SandboxEndpoint, SandboxInfo
 from mash.testing.sandboxes import LocalSandboxProvider
 
 
@@ -121,6 +121,7 @@ class SandboxManagerTests(unittest.IsolatedAsyncioTestCase):
         manager = SandboxManager(self.provider, idle_seconds=900, clock=self.clock)
         await manager.start()
         try:
+            await manager.wait_ready()
             self.assertEqual(manager.running(), ["p-9"])
             self.clock.now += 899
             self.assertEqual(await manager.reap_idle(), [])
@@ -128,6 +129,64 @@ class SandboxManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await manager.reap_idle(), ["p-9"])
         finally:
             await manager.close()
+
+
+class _LateProvider(LocalSandboxProvider):
+    """``prepare`` waits for ``release``, and first fails ``failures`` times."""
+
+    image = "mash-sandbox:late"
+
+    def __init__(self, *, failures: int = 0) -> None:
+        super().__init__()
+        self.release = asyncio.Event()
+        self.failures = failures
+
+    async def prepare(self) -> None:
+        if self.failures:
+            self.failures -= 1
+            raise RuntimeError("manifest unknown")
+        await self.release.wait()
+
+
+class PreparationTests(unittest.IsolatedAsyncioTestCase):
+    async def _manager(self, provider: _LateProvider) -> SandboxManager:
+        manager = SandboxManager(provider)
+        self.addAsyncCleanup(manager.close)
+        await asyncio.wait_for(manager.start(), 1)
+        return manager
+
+    async def test_a_call_is_refused_while_the_image_downloads(self) -> None:
+        provider = _LateProvider()
+        manager = await self._manager(provider)
+        self.assertEqual(
+            manager.status(),
+            {"status": "preparing", "image": "mash-sandbox:late", "error": None},
+        )
+
+        with patch.object(manager.wait_ready.__func__, "__defaults__", (0.05,)):
+            with self.assertRaisesRegex(SandboxUnavailableError, "still downloading"):
+                await manager.exec("p-1", agent_id="a", command="true", timeout=5)
+        self.assertEqual(provider.ensure_calls, [])
+
+        provider.release.set()
+        result = await manager.exec("p-1", agent_id="a", command="echo hi", timeout=5)
+        self.assertEqual(result["output"], "hi")
+        self.assertEqual(manager.status()["status"], "ready")
+
+    async def test_a_failed_download_is_tried_again(self) -> None:
+        provider = _LateProvider(failures=2)
+        provider.release.set()
+        with patch("mash.sandbox.containers._PREPARE_RETRY_BASE_SECONDS", 0.2):
+            manager = await self._manager(provider)
+            with self.assertRaisesRegex(SandboxUnavailableError, "manifest unknown"):
+                await manager.wait_ready(0.05)
+            self.assertEqual(manager.status()["error"], "manifest unknown")
+            await manager.wait_ready(5)
+        self.assertEqual(manager.status()["error"], None)
+
+    async def test_closing_stops_a_download(self) -> None:
+        manager = await self._manager(_LateProvider())
+        await asyncio.wait_for(manager.close(), 1)
 
 
 class _SlowStopProvider:
@@ -325,6 +384,7 @@ class EndpointHeaderTests(unittest.IsolatedAsyncioTestCase):
         provider = _VendorHeaderProvider()
         manager = SandboxManager(provider, idle_seconds=900, max_running=2, clock=_Clock())
         await manager.start()
+        await manager.wait_ready()
         await manager.close()
         self.assertEqual(provider.prepared, 1)
 

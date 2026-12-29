@@ -6,6 +6,12 @@ lock, stops containers left idle for ``idle_seconds``, and keeps at most
 room. Every call into a container goes through ``_use``, which counts it as in
 use for the call's length. ``SandboxManager`` and ``BrowserManager`` add the
 calls their containers answer.
+
+``start`` returns at once and prepares the provider in the background, since
+that may download an image of several hundred MB. It is tried again until it
+succeeds, so an image published late is picked up. Until then a call waits
+``READY_WAIT_SECONDS`` and is refused with the unavailable error; ``status``
+says how it stands.
 """
 
 from __future__ import annotations
@@ -21,6 +27,15 @@ from urllib.parse import quote
 import httpx
 
 logger = logging.getLogger(__name__)
+# uvicorn configures this logger, so how the preparation goes shows in the host's log.
+_host_logger = logging.getLogger("uvicorn.error")
+
+# Long enough for a host whose image is already there; a download takes longer.
+READY_WAIT_SECONDS = 10.0
+# How long a workflow step waits: it has no model to try again later.
+STEP_READY_WAIT_SECONDS = 900.0
+_PREPARE_RETRY_BASE_SECONDS = 5.0
+_PREPARE_RETRY_MAX_SECONDS = 60.0
 
 T = TypeVar("T")
 
@@ -83,30 +98,82 @@ class ContainerManager:
         self._evicting: set[str] = set()
         self._eviction_done = asyncio.Event()
         self._reaper: asyncio.Task[None] | None = None
+        # None until start(): a manager never started leaves preparing to the
+        # provider's own ensure().
+        self._preparation: asyncio.Task[None] | None = None
+        self._ready = asyncio.Event()
+        self._prepare_error: str | None = None
 
     async def start(self) -> None:
-        """Prepare the provider, adopt the containers already running and start
-        the idle reaper.
-
-        After a host restart every running container counts as active as of now.
-        """
-        await self.provider.prepare()
-        now = self._clock()
-        for info in await self.provider.list():
-            if info.running:
-                self._last_used.setdefault(info.policy_id, now)
+        """Start preparing the provider, and the idle reaper; does not wait."""
+        if self._preparation is None:
+            self._preparation = asyncio.create_task(self._prepare_until_ready())
         if self._reaper is None:
             self._reaper = asyncio.create_task(self._reap_forever())
 
-    async def close(self) -> None:
-        """Stop the reaper and close the provider; containers keep running."""
-        if self._reaper is not None:
-            self._reaper.cancel()
+    async def _prepare_until_ready(self) -> None:
+        """Prepare the provider and adopt the containers already running.
+
+        After a host restart every running container counts as active as of now.
+        """
+        started = time.monotonic()
+        delay = _PREPARE_RETRY_BASE_SECONDS
+        while True:
             try:
-                await self._reaper
-            except asyncio.CancelledError:
-                pass
-            self._reaper = None
+                await self.provider.prepare()
+                now = self._clock()
+                for info in await self.provider.list():
+                    if info.running:
+                        self._last_used.setdefault(info.policy_id, now)
+                break
+            except Exception as exc:  # noqa: BLE001 - reported, and tried again
+                self._prepare_error = str(exc).strip() or type(exc).__name__
+                _host_logger.warning(
+                    "%s: not ready, trying again in %.0fs: %s",
+                    self.kinds,
+                    delay,
+                    self._prepare_error,
+                )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _PREPARE_RETRY_MAX_SECONDS)
+        self._prepare_error = None
+        self._ready.set()
+        _host_logger.info("%s: ready after %.0fs", self.kinds, time.monotonic() - started)
+
+    async def wait_ready(self, timeout: float = READY_WAIT_SECONDS) -> None:
+        """Wait until the provider is prepared; the unavailable error after ``timeout``."""
+        if self._preparation is None or self._ready.is_set():
+            return
+        try:
+            await asyncio.wait_for(self._ready.wait(), timeout)
+        except asyncio.TimeoutError:
+            reason = (
+                f"the last try failed and the host is trying again: {self._prepare_error}"
+                if self._prepare_error
+                else "the host is still downloading its image"
+            )
+            raise self.unavailable_error(
+                f"the {self.kind} is not ready yet: {reason}. Try again in a few minutes."
+            ) from None
+
+    def status(self) -> dict[str, Any]:
+        """``preparing`` or ``ready``, the image, and why the last try failed."""
+        return {
+            "status": "ready" if self._ready.is_set() else "preparing",
+            "image": getattr(self.provider, "image", None),
+            "error": self._prepare_error,
+        }
+
+    async def close(self) -> None:
+        """Stop preparing and reaping, and close the provider; containers keep running."""
+        for task in (self._preparation, self._reaper):
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._preparation = self._reaper = None
         await self.provider.close()
 
     def running(self) -> list[str]:
@@ -192,6 +259,7 @@ class ContainerManager:
         return stopped
 
     async def _ensure(self, policy_id: str) -> Any:
+        await self.wait_ready()
         async with self._policy_locks[policy_id]:
             endpoint = self._endpoints.get(policy_id)
             if endpoint is not None:
@@ -313,6 +381,8 @@ def daemon_path(*segments: str, tail: str | None = None, query: str = "") -> str
 __all__ = [
     "ContainerManager",
     "ContainerProvider",
+    "READY_WAIT_SECONDS",
+    "STEP_READY_WAIT_SECONDS",
     "UnsafePathError",
     "bearer",
     "daemon_path",

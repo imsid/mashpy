@@ -27,6 +27,9 @@ class _Sandboxes:
         self.exit_code = exit_code
         self.stdout_file = stdout_file
 
+    async def wait_ready(self, timeout: float) -> None:
+        pass
+
     async def write_file(self, policy_id: str, *, agent_id: str, path: str, data: bytes) -> _Response:
         self.calls.append({"write": path, "policy_id": policy_id, "agent_id": agent_id})
         self.files[path] = data

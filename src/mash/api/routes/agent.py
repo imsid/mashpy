@@ -64,6 +64,7 @@ def build_agent_router() -> APIRouter:
     @router.get("/health")
     async def health(request: Request) -> dict[str, Any]:
         state = state_from_request(request)
+        sandboxes, browsers = state.host.get_sandboxes(), state.host.get_browsers()
         return success(
             {
                 "status": "ok",
@@ -72,6 +73,9 @@ def build_agent_router() -> APIRouter:
                 "deployment": {
                     "host": state.host.members(),
                     "agents": state.host.describe_agents(),
+                    # None when the host has none.
+                    "sandboxes": sandboxes.status() if sandboxes is not None else None,
+                    "browsers": browsers.status() if browsers is not None else None,
                 },
             }
         )

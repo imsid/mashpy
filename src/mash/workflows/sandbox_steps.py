@@ -13,6 +13,8 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
+from mash.sandbox.containers import STEP_READY_WAIT_SECONDS
+
 from .definition import SandboxRunStep
 
 if TYPE_CHECKING:
@@ -49,6 +51,7 @@ async def run_sandbox_step(
     if (policy or {}).get("sandbox") is False:
         raise RuntimeError(f"policy '{policy_id}' has no sandbox")
 
+    await sandboxes.wait_ready(STEP_READY_WAIT_SECONDS)
     folder = run_folder_id(run_id)
     step_dir = f"steps/{ordinal}-a{attempt}"
     response = await sandboxes.write_file(
