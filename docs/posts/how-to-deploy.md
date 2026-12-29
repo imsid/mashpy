@@ -122,7 +122,8 @@ Sandboxes run Mash's sandbox image, `ghcr.io/imsid/mash-sandbox:<mashpy
 version>`, built from [`Dockerfile.sandbox`](https://github.com/imsid/mashpy/blob/main/Dockerfile.sandbox).
 It holds Python 3.12 with pip and uv, Node 22 with npm, SQLite, git, curl, jq
 and rg, and the two users a sandbox needs: `mash` runs the sandbox daemon, and
-`agent` runs the model's code. The host pulls it on first start. Data libraries
+`agent` runs the model's code. The host downloads it
+in the background on first start (see [Operating sandboxes](#operating-sandboxes)). Data libraries
 are not preinstalled; the model installs what it needs with
 `pip install --user`, which lands in the agent's folder and persists. To
 preinstall more, build on it and name your image in `MASH_SANDBOX_IMAGE`:
@@ -357,6 +358,14 @@ in particular need the companion running. A workflow step on an agent that is
 down fails that attempt.
 
 ## Operating sandboxes
+
+Each mashpy version has its own sandbox and browser images, so the first start
+after an upgrade downloads them. The host serves meanwhile: a sandbox or browser
+tool returns an error that says the image is still downloading, and a workflow
+step that uses one waits up to 15 minutes. A download that fails is tried again
+until it works. The host's log says when each is ready, and
+`GET /api/v1/health` reports `deployment.sandboxes` and `deployment.browsers`
+with a `status` of `preparing` or `ready`, the image, and the last error.
 
 These commands go through the host's API, `/api/v1/sandboxes`, so they work
 with whatever provider runs the sandboxes. They take the host's connection

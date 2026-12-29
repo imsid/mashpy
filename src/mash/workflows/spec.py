@@ -58,6 +58,9 @@ class StepContext:
             raise RuntimeError(
                 "ctx.browser() needs Playwright: pip install 'mashpy[browser]'"
             ) from exc
+        from mash.sandbox.containers import STEP_READY_WAIT_SECONDS
+
+        await self.browsers.wait_ready(STEP_READY_WAIT_SECONDS)
         async with self.browsers.hold(self.policy_id) as endpoint:
             url = endpoint.base_url.replace("http://", "ws://", 1) + "/cdp"
             async with async_playwright() as playwright:

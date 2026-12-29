@@ -91,7 +91,8 @@ logger = logging.getLogger("uvicorn.error")
 async def default_sandboxes(config: MashHostConfig) -> SandboxManager | None:
     """Docker sandboxes when a Docker daemon answers, otherwise none.
 
-    Without sandboxes the host runs and its agents get no sandbox tools.
+    Without sandboxes the host runs and its agents get no sandbox tools. The
+    image is downloaded once the host starts (``ContainerManager.start``).
     """
     host_secret = config.resolved_host_secret()
     if not host_secret:
@@ -103,8 +104,7 @@ async def default_sandboxes(config: MashHostConfig) -> SandboxManager | None:
     provider = DockerSandboxProvider(host_secret=host_secret, engine=engine)
     try:
         await engine.ping()
-        await provider.prepare()
-    except (DockerEngineError, RuntimeError) as exc:
+    except DockerEngineError as exc:
         await engine.close()
         logger.warning("running without sandboxes, agents get no sandbox tools: %s", exc)
         return None
@@ -123,7 +123,8 @@ async def default_sandboxes(config: MashHostConfig) -> SandboxManager | None:
 async def default_browsers(host: Host, config: MashHostConfig) -> BrowserManager | None:
     """Docker browsers when an agent lists sites and a Docker daemon answers.
 
-    Without browsers the host runs and its agents get no browser tools.
+    Without browsers the host runs and its agents get no browser tools. The
+    image is downloaded once the host starts (``ContainerManager.start``).
     """
     if not host.wants_browsers():
         return None
@@ -135,8 +136,7 @@ async def default_browsers(host: Host, config: MashHostConfig) -> BrowserManager
     provider = DockerBrowserProvider(host_secret=host_secret, engine=engine)
     try:
         await engine.ping()
-        await provider.prepare()
-    except (DockerEngineError, RuntimeError) as exc:
+    except DockerEngineError as exc:
         await engine.close()
         logger.warning("running without browsers, agents get no browser tools: %s", exc)
         return None

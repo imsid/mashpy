@@ -108,7 +108,7 @@ policy in its token.
   `prepare` removes those of sandboxes that are not running. A container made
   for another network is replaced like one made from another image.
   Sandboxes run `ghcr.io/imsid/mash-sandbox:<mashpy version>`
-  (`Dockerfile.sandbox`), pulled on first start, or `MASH_SANDBOX_IMAGE`. A
+  (`Dockerfile.sandbox`), pulled in the background on first start, or `MASH_SANDBOX_IMAGE`. A
   container whose `Config.Image` is another image, as after a mashpy upgrade,
   is removed and created again; the policy's files stay in the volume.
   `delete` removes the container, its network and its volume, for
@@ -129,8 +129,11 @@ policy in its token.
   waits for one. After a host restart, running sandboxes count as active from
   then.
 - `containers.py`: `ContainerManager`, that lifecycle on its own, shared with
-  the browsers' `BrowserManager` (`mash.browser`). `start()` calls the
-  provider's `prepare()`. `hold(policy_id)` keeps a
+  the browsers' `BrowserManager` (`mash.browser`). `start()` runs the
+  provider's `prepare()` in the background and tries again until it succeeds;
+  until then a call waits up to 10 seconds and gets `SandboxUnavailableError`,
+  a workflow step waits up to 15 minutes (`wait_ready`), and `status()` is
+  `preparing`. `hold(policy_id)` keeps a
   container counted as in use for the length of a block.
 - `docker_engine.py`: the minimal async Docker Engine API client over the Unix
   socket (`DOCKER_HOST`, `/var/run/docker.sock`, or Docker Desktop's
