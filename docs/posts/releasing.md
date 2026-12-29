@@ -21,8 +21,9 @@ CI). Those commits drive the release pipeline:
    `CHANGELOG.md` entry.
 3. A maintainer reviews and merges the release PR when ready to ship.
 4. On merge, release-please creates the **git tag** and **GitHub Release**.
-5. The `release-please.yml` workflow then **builds and publishes to PyPI**
-   automatically via trusted publishing.
+5. The `release-please.yml` workflow then builds and pushes the **sandbox and
+   browser images**, and once both are pushed **builds and publishes to PyPI**
+   via trusted publishing.
 
 Contributors never bump versions or edit `CHANGELOG.md` by hand.
 
@@ -88,8 +89,11 @@ in the changelog.
 After the merge:
 - The git tag (`vX.Y.Z`) is created by release-please.
 - The GitHub Release is created with the changelog as its body.
-- The `release-please.yml` `publish` job triggers and pushes to PyPI via
-  trusted publishing (environment: `pypi`, workflow: `release-please.yml`).
+- The `publish-sandbox-image` and `publish-browser-image` jobs push the images
+  hosts of that version pull.
+- The `publish` job then pushes to PyPI via trusted publishing (environment:
+  `pypi`, workflow: `release-please.yml`). If an image job fails, nothing goes
+  to PyPI: rerun the failed jobs from the workflow run.
 
 ## The sandbox and browser images
 
