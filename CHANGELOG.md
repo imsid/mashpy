@@ -9,6 +9,13 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.55.1](https://github.com/imsid/mashpy/compare/mashpy-v0.55.0...mashpy-v0.55.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **cortex:** let builds run on a schedule and finish within their steps ([#383](https://github.com/imsid/mashpy/issues/383)) ([3c7aaff](https://github.com/imsid/mashpy/commit/3c7aaff8b199fd5fb4dc8f6c51d8014df02b9ce1))
+
 ## [0.55.0](https://github.com/imsid/mashpy/compare/mashpy-v0.54.1...mashpy-v0.55.0) (2026-12-30)
 
 
