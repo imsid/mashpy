@@ -107,6 +107,4 @@ def build_llm(self):
 
 With either setup the rest of the agent is untouched: the tool the model calls, the durable loop that runs it, and the trace that records it are the same as on any frontier model.
 
-Every request an open-source model receives carries the full `tools` list too, serialized each time, the same as the frontier adapters. For a host with many instruction-heavy capabilities that payload grows, which is the problem skills exist to solve.
-
-*Next: [Skills: Instructions on Demand](skills-on-demand.md).*
+Every request an open-source model receives carries the full `tools` list too, serialized each time, the same as the frontier adapters. For a host with many instruction-heavy capabilities that payload grows, which is the problem [skills](skills-on-demand.md) exist to solve.

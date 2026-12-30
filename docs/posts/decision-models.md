@@ -269,8 +269,3 @@ The admin reads those fields:
 - Logs adds a Decision column to the session and trace tables.
 - The Overview chart splits LLM tokens from decision model tokens.
 - The board marks entries a decision agent wrote.
-
-The next post goes back to the LLM contract and its fourth adapter:
-open-source models served over Chat Completions.
-
-*Next: [Open-Source Models over Chat Completions](oss-models.md).*

@@ -98,6 +98,4 @@ Mash surfaces skills; storing and versioning them is the owning application's jo
 
 A tool invocation makes something happen in the world and returns a result. A `Skill` invocation changes only what the model knows for the rest of the request; the returned markdown is input, not effect. That's why a skill carries only a name, a description, and markdown, while approval gating, parameter schemas, and result types stay with tools. It's also why one executor can serve every skill: executing a skill is just a read.
 
-A workflow's agent step can name a skill to load before its work, as [the workflows post](workflows-as-step-pipelines.md) covered. Skills add instructions to an agent. Remote tools add capabilities from servers outside the agent's process, and that's the next post.
-
-*Next: [Remote Tools over MCP](remote-tools-mcp.md).*
+A workflow's agent step can name a skill to load before its work, which [Workflows](workflows-as-step-pipelines.md) covers.

@@ -73,8 +73,6 @@ Two consequences show up elsewhere in the series.
 
 First, the durable loop rebuilds context from its event log and replays earlier turns from it, which is possible because messages and content blocks are normalized types with stable shapes. `coerce_content_blocks` even normalizes legacy forms (`tool_use` → `tool_call`) so stored context from older runs keeps deserializing.
 
-Second, observability gets provider-uniform events for free. The runtime records every model call the same way whichever adapter made it: `chat.start` and `chat.end` around the call, with the provider, model and token counts as GenAI attributes on `chat.end`, so the trace analysis at the end of this series, and any OpenTelemetry backend it exports to, sees uniform fields across vendors.
+Second, observability gets provider-uniform events for free. The runtime records every model call the same way whichever adapter made it: `chat.start` and `chat.end` around the call, with the provider, model and token counts as GenAI attributes on `chat.end`, so the [trace analysis](reading-a-trace.md), and any OpenTelemetry backend it exports to, sees uniform fields across vendors.
 
-The same two types absorb more than three vendors. An open-source model served over a Chat Completions endpoint plugs into the identical `LLMRequest`/`LLMResponse` contract through a fourth adapter, so an agent can run on Qwen or Llama with the same one-line change in `build_llm()`. Models that answer typed questions with probabilities and write no text get a contract of their own, which the next post covers; open-source models come after it.
-
-*Next: [Decision Models](decision-models.md).*
+The same two types absorb more than three vendors. An open-source model served over a Chat Completions endpoint plugs into the identical `LLMRequest`/`LLMResponse` contract through a fourth adapter, so an agent can run on Qwen or Llama with the same one-line change in `build_llm()`. Models that answer typed questions with probabilities and write no text get [a contract of their own](decision-models.md). [Open-Source Models over Chat Completions](oss-models.md) covers the fourth adapter.

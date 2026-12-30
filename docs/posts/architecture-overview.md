@@ -385,7 +385,3 @@ launch, synthetic evals generate test scenarios from your host's agents and
 score how well it handles them, so you can compare changes on quality and
 cost. [Getting started](../index.md) covers installing it and sending your
 first event, and the [deployment guide](how-to-deploy.md) covers a server.
-
-The next post starts where the message enters: the event and its session.
-
-*Next: [Events and Sessions](events-and-sessions.md).*

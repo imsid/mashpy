@@ -10,11 +10,12 @@ tags:
 
 # Durable Agent Loop
 
-The analyst's request for Alice's churn question runs a query, waits for her
-approval, runs another query, and writes a chart. Halfway through, the host is
-redeployed and the analyst's process is killed. When it comes back, the
-request continues from the step it was on. The first query doesn't run again,
-and the approval Alice already gave still counts.
+An agent answers a request by running a loop. The model picks tool calls, the
+runtime runs them, and the results go back to the model until it has an answer.
+Mash writes each step to an event log in Postgres as it finishes. If the
+process dies partway through, the request continues from the last recorded step
+when the process comes back. Tool calls that finished don't run again, and an
+approval the user already gave still counts.
 
 This post covers the loop a request runs and the event log that makes it
 recoverable.
@@ -49,7 +50,7 @@ run alone.
 
 ## Accepted before it runs
 
-When the companion starts the analyst's request, the runtime appends
+When a request is submitted to an agent, the runtime appends
 `invoke_agent.start` to the log before execution begins, with the request's
 trace id already on it:
 
@@ -109,8 +110,8 @@ the request's only record in flight.
 
 ## Recovery
 
-When the analyst's process starts again, it rebuilds each running request's
-state from its events and continues it:
+When an agent's process starts again, it rebuilds each running request's state
+from its events and continues it:
 
 ```python
 # src/mash/runtime/engine/loop.py: RequestRun._run (trimmed)
@@ -143,11 +144,11 @@ flowchart TD
 
 Each box ends with an event, and a crash between two of them resumes at the
 boundary. Re-running a plan costs one extra model call. A tool call that has
-its `execute_tool.end` does not run again, so the analyst's first query, with
-its result in the log, is never sent to the replica twice. In a parallel batch
-each call has its own `execute_tool.end`, and only the calls without one run
-again. An open interaction is found again by its derived id, and an answer
-that arrived while the process was down is read from the log.
+its `execute_tool.end` does not run again, so a query whose result is in the
+log is never sent to the database twice. In a parallel batch each call has its
+own `execute_tool.end`, and only the calls without one run again. An open
+interaction is found again by its derived id, and an answer that arrived while
+the process was down is read from the log.
 
 When the loop finishes, the request writes its board entry, then
 `invoke_agent.end`. Nothing reaches `memory_turns` before that. A request recovered more than 10 times fails.
@@ -168,7 +169,8 @@ status on `invoke_agent.end`). Everything else arrives as `agent.trace` with
 the internal `event_type` in its data. Clients match on the public names, and
 the internal vocabulary can grow under them.
 
-The analyst's request for Alice, annotated:
+These are the frames of a request that runs one database query, with the user's
+approval, and then answers:
 
 ```text
 event: request.accepted        ← invoke_agent.start: the request exists
@@ -177,7 +179,7 @@ event: agent.trace             ← mash.context_load.end: board up_to 0, APP MEM
 event: agent.trace             ← chat.start, loop_index 0
 event: agent.trace             ← chat.end: the model calls run_query(sql=…)
 event: request.interaction.create  ← approval for run_query; the event is waiting
-event: request.interaction.ack     ← Alice approved
+event: request.interaction.ack     ← the user approved
 event: agent.trace             ← execute_tool.start, then execute_tool.end with rows
 event: agent.trace             ← mash.step.end: step 0 committed
 event: agent.trace             ← chat.start, chat.delta …, chat.end: the answer
@@ -233,7 +235,5 @@ implements one `send(LLMRequest) -> LLMResponse` contract, covered in
 model in its attributes.
 
 The loop pauses in three places: before an approval-gated tool, at `AskUser`,
-and at a browser handoff. All three are one mechanism, and that's the next
-post.
-
-*Next: [Human-in-the-Loop](human-in-the-loop.md).*
+and at a browser handoff. [Human-in-the-Loop](human-in-the-loop.md) covers all
+three.

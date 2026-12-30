@@ -10,24 +10,25 @@ tags:
 
 # Cortex
 
-Over a few weeks the `#growth` channel settles some things. Churn is reported
-monthly unless someone asks for weekly. The Team plan is the one under watch.
-"Active" means a user who ran a report in the last 28 days. Then Carol opens a
-new thread and asks `what drove the Team churn?`. Her session's board is
-empty, and the bot still answers with the channel's definitions.
+Cortex is Mash's memory across conversations. For each app it keeps a profile
+and a set of entries, built from the app's conversations in every session. The
+profile goes into the system prompt of each request, and agents can search the
+entries. A user who settles something in one conversation, such as how a metric
+is defined, doesn't have to repeat it in the next.
 
-The board covers one conversation. Memory across conversations belongs to the
-app, and in the team bot each channel is an app.
+This post covers how memory is scoped to an app, how agents search past
+conversations, how Cortex is built, and what the app can change in it.
 
 ## The app on every request
 
-Every event names the application that posted it with `app_id`. The bot posts
-`#growth` messages as `growth` and `#support` messages as `support`. The app
-isn't bound to the session: each event carries its own, and the session ids
-stay global.
+Every event names the application that posted it with `app_id`. Memory is kept
+apart by that id, so the application decides who shares it. A Slack bot, for
+example, could use one app id per channel, so each channel has its own memory.
+The app isn't bound to the session: each event carries its own, and the session
+ids stay global.
 
-The host is the trust boundary. The bot authenticates with the API key and
-asserts the app, and the host passes it to the companion's request
+The host is the trust boundary. The application authenticates with the API key
+and asserts the app, and the host passes it to the companion's request
 unchanged. It is stored on the request and on every turn the request writes,
 and it is never shown to the model. An application that wants separate memory
 for each of its users posts each user's events under an app id of their own.
@@ -68,10 +69,9 @@ app from the request, never from the model's arguments:
 - `get_full_turn_message(pairs)` expands hits, given as session and trace id
   pairs, into the full turns.
 
-A request with no app gets only scope `session`. In the team bot the analyst
-can search its own answers across every `#growth` thread, and never a
-`#support` thread. Previews are cheap to put in front of the model, so it
-reads those first and pays for full text only on the turns it picks.
+A request with no app gets only scope `session`. No scope reaches another app's
+sessions. Previews are cheap to put in front of the model, so it reads those
+first and pays for full text only on the turns it picks.
 
 ## Cortex
 
@@ -160,10 +160,10 @@ flowchart LR
 
 **collect** loads the app's Cortex and its turns since `built_through`, across
 every agent and session, oldest first. It leaves out workflow turns and failed
-requests. In a thread those are the board's entries, each with the user's own
-message and the reply of the agent that answered. For each turn it reads the
-tools the turn ran from the event log, arguments from `execute_tool.start` and
-results from `execute_tool.end`. It clips messages to 4000 characters,
+requests. In a conversation those are the board's entries, each with the user's
+own message and the reply of the agent that answered. For each turn it reads
+the tools the turn ran from the event log, arguments from `execute_tool.start`
+and results from `execute_tool.end`. It clips messages to 4000 characters,
 arguments to 500 and results to 1000, keeps 20 tool calls per turn, and stops
 adding turns at 60000 characters; the rest wait for the next run. Results of
 `search_cortex` itself are dropped, so memory is never built from memory.
@@ -194,8 +194,8 @@ fresh read. The `last_build` check covers a write retried after its
 transaction committed: it finds its own run id and returns the stored result.
 
 The result reports `turns_covered`, `entries_written`, `entries_deleted` and
-`remaining`. A caller reruns until `remaining` is 0. The team bot can run a
-build when a thread goes quiet, or once a night per channel.
+`remaining`. A caller reruns until `remaining` is 0. An application can run a
+build when a conversation goes quiet, or once a night for each app id.
 
 ## What the app controls
 
@@ -226,10 +226,10 @@ The app reads and changes its Cortex under `/api/v1/cortex/apps/{app_id}`:
 | `DELETE /cortex/apps/{app_id}/entries/{entry_id}` | Delete one entry |
 | `DELETE /cortex/apps/{app_id}` | Delete the app's whole Cortex |
 
-An entry the app creates or edits gets `origin: app` and is pinned. The
-curator sees pinned entries as fixed facts, and `apply_build` skips any upsert
-or delete that targets one. The team bot can write "Active = ran a report in
-the last 28 days" from its admin settings once, and no build changes it.
+An entry the app creates or edits gets `origin: app` and is pinned. The curator
+sees pinned entries as fixed facts, and `apply_build` skips any upsert or
+delete that targets one. An application can write a definition such as "Active
+= ran a report in the last 28 days" once, and no build changes it.
 
 The profile has no route. Builds write it from the turns and the entries,
 pinned ones included, so the app shapes it by editing entries and running a
@@ -240,8 +240,3 @@ and the next build starts from the app's first turn.
 
 `cortex-agent` picks its provider like masher's agents, and
 `CORTEX_AGENT_<PROVIDER>_MODEL` overrides the model.
-
-The app decides what agents remember. The policy decides what they can touch,
-and that's the next post.
-
-*Next: [Policies: Sandbox and Browser](policies-sandbox-browser.md).*

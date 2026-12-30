@@ -93,5 +93,3 @@ Prompts, completions, tool arguments and results, and error messages stay out of
 ## Wrapping up
 
 The event log from [the durable loop post](durable-agent-loop.md) is the record this post read: the same events that drive an event's stream drive the latency breakdown and the export. Synthetic evals run a host against generated scenarios and read the results through these same traces.
-
-*Next: [Synthetic Evals](synthetic-evals.md).*
