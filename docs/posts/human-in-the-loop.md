@@ -10,9 +10,9 @@ tags:
 
 # Human-in-the-Loop
 
-The analyst plans to run a query on the analytics replica, and its `run_query` tool needs approval. Then it has a question: does Alice want churn by logo or by revenue? Alice is in a meeting for the next three hours, and somewhere in that window the host is redeployed.
+An agent in Mash can stop and wait for a person. It can wait for approval before it runs a tool, for the answer to a question, or for the user to sign in to a site.
 
-Both pauses are durable. The request comes back after the restart still waiting, and when Alice answers in the thread, execution continues from where it paused, whether that takes seconds or a day. This post covers the ways an agent pauses for a person and the one mechanism underneath them.
+These waits are durable. If the host restarts while a request is waiting, the request comes back still waiting, and it continues from where it paused when the answer arrives. This post covers each kind of pause and the mechanism they share.
 
 ## The tool contract
 
@@ -29,7 +29,7 @@ class Tool(Protocol):
     async def execute(self, args: Dict[str, Any]) -> ToolResult: ...
 ```
 
-`requires_approval` is the human-in-the-loop entry point. A tool that touches a database or sends messages gets gated behind user consent with one flag:
+`requires_approval` is the human-in-the-loop entry point. A tool that touches a database or sends messages gets gated behind user consent with one flag. This one runs SQL queries:
 
 ```python
 tools.register(FunctionTool(
@@ -83,7 +83,7 @@ Every interaction is one of four types, each with a defined answer shape and a t
 | `choice` | `AskUser(question=..., options=[...])` | selected option(s) | `[]` |
 | `browser` | `browser_handoff`, for a sign-in | `"done"` | the handoff fails |
 
-An approval waits 300 seconds and an `AskUser` question 3600 seconds. A browser handoff has no timeout of its own. The request's policy caps all of them with `wait_max_seconds`, which [the policies post](policies-sandbox-browser.md) covers, so an unanswered approval is a denial at the earlier of the two.
+An approval waits 300 seconds and an `AskUser` question 3600 seconds. A browser handoff has no timeout of its own. The request's policy caps all of them with `wait_max_seconds`, which [Policies](policies-sandbox-browser.md#how-long-an-agent-waits) covers, so an unanswered approval is a denial at the earlier of the two.
 
 The workflow manager uses the same types: when a workflow's input is missing a required value, it asks with `AskUser`.
 
@@ -107,7 +107,7 @@ The answer is an event: the interaction's `mash.interaction.end`, keyed `interac
 
 The process can die and restart any number of times while the request waits. The recovered loop derives the same id and finds the interaction already open; its deadline is the stored open time plus its stored timeout. The loop reads the answer from the log if one arrived while it was down, and otherwise waits out the rest of that deadline.
 
-On the wire, the bot sees the pause as a pair of frames on the event's stream, as [the events post](events-and-sessions.md) covered:
+On the wire, the application sees the pause as a pair of frames on the [event's stream](events-and-sessions.md#following-an-event):
 
 ```text
 event: request.interaction.create   ← interaction_id, type, prompt, options, timeout
@@ -115,7 +115,7 @@ event: request.interaction.create   ← interaction_id, type, prompt, options, t
 event: request.interaction.ack      ← interaction_id, the response
 ```
 
-While the interaction is open, the event reports `waiting`. The stream is read from the event log, so a bot that connects while the request is paused still gets the `create` frame and can render the pending question.
+While the interaction is open, the event reports `waiting`. The stream is read from the event log, so an application that connects while the request is paused still gets the `create` frame and can render the pending question.
 
 ## Delivering the answer
 
@@ -150,7 +150,7 @@ sequenceDiagram
 
 For an approval, the answer steers the tool phase: `approve` lets execution proceed, while `deny` or `skip` produces the synthesized error results above, and the model reasons about the refusal on its next think.
 
-For `AskUser`, the answer comes back as the tool result:
+For `AskUser`, the answer comes back as the tool result. Here the agent asked whether to report churn by customer count or by revenue:
 
 ```json
 {
@@ -166,8 +166,4 @@ The `timed_out` flag is worth checking. A timed-out `info` interaction hands the
 
 Approval gating, `AskUser` and the browser handoff are one mechanism in the runtime: a `request.interaction.create` / `request.interaction.ack` pair in the log, a loop waiting on the interaction's id, and an answer posted to the event. They differ in who opens the pause: the runtime before a flagged tool, or the agent through a tool call.
 
-A Slack bot that can render a prompt with buttons and post the click back handles every pause Mash has.
-
-Everything so far runs in a conversation, one event at a time. Work that should run the same way every time is a workflow, and that's the next post.
-
-*Next: [Workflows](workflows-as-step-pipelines.md).*
+An application handles approvals and questions by showing the prompt and posting the user's answer back. For a browser handoff it also requests the sign-in link and shows it to the user.

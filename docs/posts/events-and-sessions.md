@@ -10,18 +10,20 @@ tags:
 
 # Events and Sessions
 
-Slack delivers each message to the team bot as a webhook, and it redelivers
-one when the bot is slow to acknowledge it. Alice asks for last week's churn,
-and Bob replies in the thread before the first answer arrives. A day later
-Alice comes back to the thread and approves a query she was asked about.
+An application sends work to Mash by posting events. An event is one input,
+such as a user's message, and it belongs to a session, which is one
+conversation. Events in a session run one at a time, in order. The application
+follows each event on a stream, and can reconnect to that stream if the
+connection drops.
 
-All of that reaches Mash through one endpoint. Every input to a host is an
-event, posted to a session, and the session decides when it runs.
+This post covers posting an event, how a session orders its events, following
+an event to its result, and answering or cancelling one.
 
 ## Posting an event
 
-The bot uses the Slack thread as the session and the message timestamp as
-the event id:
+The application chooses the session id and the event id. In this example the
+application is a Slack bot, which uses the thread as the session and the
+message timestamp as the event id:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/sessions/slack:C42:1731864100.0001/events \
@@ -43,14 +45,16 @@ curl -X POST http://127.0.0.1:8000/api/v1/sessions/slack:C42:1731864100.0001/eve
 }
 ```
 
-`event_id`, `app_id`, `policy_id` and `message` are required. Every event
-has a `source`, and the API takes only `user`, the default; the host posts
-the other kind itself, as covered below. Three optional fields shape the
-request: `context` is prompt text the model sees
-next to the message, `metadata` is opaque context for code that the model
-never sees, and `structured_output` is a JSON schema the answer must match.
-The response is trimmed above; it also carries open interactions, the
-response or error once the event ends, and timestamps.
+`event_id`, `app_id`, `policy_id` and `message` are required. `app_id` names
+the app whose memory the event uses, and `policy_id` names the
+[policy](policies-sandbox-browser.md) the session runs under. Every event has a
+`source`, and the API takes only `user`, the default; the host posts the other
+kind itself, as covered below. Three optional fields shape the request:
+`context` is prompt text the model sees next to the message, `metadata` is
+opaque context for code that the model never sees, and `structured_output` is a
+JSON schema the answer must match. The response is trimmed above; it also
+carries open interactions, the response or error once the event ends, and
+timestamps.
 
 The `request_id` is a UUID5 of the session and event ids:
 
@@ -61,15 +65,16 @@ def event_request_id(session_id: str, event_id: str) -> str:
     return str(uuid.uuid5(EVENTS_NS, f"{session_id}:{event_id}"))
 ```
 
-The bot knows the id before the event runs, and the host gets the same id if
-it submits the request twice after a restart.
+The application knows the id before the event runs, and the host gets the same
+id if it submits the request twice after a restart.
 
 ## Dedup on the event id
 
 A new `(session_id, event_id)` returns `202` and inserts a row in the `events`
 table. One the session already has returns `200` with the existing row and
-changes nothing, whatever the body says. A Slack redelivery runs once, and the
-bot needs no dedup table of its own.
+changes nothing, whatever the body says. Slack, for example, sends a message
+again when the first delivery isn't acknowledged in time. The bot can post both
+deliveries, and the message runs once.
 
 Session and event ids are 1 to 255 letters, digits, `.`, `_`, `:` or `-`.
 Session ids are global across the deployment, so an app that can't promise unique
@@ -78,15 +83,15 @@ ids prefixes them, as the `slack:` above does.
 ## What a session binds
 
 The first event creates the session and binds it to its `policy_id`. A later
-event naming another policy gets `409 SESSION_POLICY_MISMATCH`. The thread
-stays on the `growth` policy for its whole life.
+event naming another policy gets `409 SESSION_POLICY_MISMATCH`. A session stays
+on one policy for its whole life.
 
 `app_id` is not bound. Each event carries its own, and the request stores it
 for memory scoping, which [Cortex](cortex.md) covers.
 
-The session row also records `host_id`, the id of the host boot that took
-its first event. The bot never sends it. Each build of the host takes a new
-id and stamps it on what it writes, so the events of one thread can show two
+The session row also records `host_id`, the id of the host boot that took its
+first event. The application never sends it. Each build of the host takes a new
+id and stamps it on what it writes, so the events of one session can show two
 ids when a deploy landed in the middle of it. Nothing checks a later event
 against the session's id.
 
@@ -102,14 +107,15 @@ CREATE UNIQUE INDEX events_one_active
     WHERE status = 'started';
 ```
 
-Bob's reply arrives while Alice's event runs, so it waits `queued` with
-`seq` 2. When Alice's event ends, the host starts Bob's, and Bob's request
-reads the board that Alice's request just wrote to. Work that should run in
-parallel goes to another session: two threads in `#growth` run at once.
+A message that arrives while another event runs waits as `queued`. When the
+running event ends, the host starts the next one, and its request reads the
+[board](shared-board.md) the previous request just wrote to. Events in
+different sessions run in parallel.
 
 `EventService` runs the queues inside the host. Dequeue claims the session's
-oldest queued event when nothing in the session is started, then submits it to the host's companion under the derived request
-id. A watcher follows the request to its end, copies the outcome onto the row
+oldest queued event when nothing in the session is started, then submits it to the
+host's [companion](companion.md), the built-in agent every event starts on,
+under the derived request id. A watcher follows the request to its end, copies the outcome onto the row
 and dequeues the next event. Each step is idempotent, so on start the host
 watches every started event again and dequeues every session with queued
 events.
@@ -135,7 +141,7 @@ outlives retention of the request's events.
 
 ## Following an event
 
-The bot follows an event on its stream:
+An application follows an event on its stream:
 
 ```bash
 curl -N "http://127.0.0.1:8000/api/v1/sessions/slack:C42:1731864100.0001/events/1731864100.0001/stream" \
@@ -163,10 +169,10 @@ async for frame in self._pool.get_client(agent_id).stream_response(
     yield frame
 ```
 
-Every frame's `seq` is its SSE `id:`, so a bot that drops the connection
+Every frame's `seq` is its SSE `id:`, so a client that drops the connection
 reconnects with `?after=` set to the last one and gets the rest of the event,
-across both requests. The frames are read from the event log, so a late
-reader sees the same frames as one that was connected from the start.
+across both requests. The frames are read from the event log, so a late reader
+sees the same frames as one that was connected from the start.
 
 The other routes read state:
 
@@ -177,15 +183,17 @@ The other routes read state:
 | `GET /events` | the same across every session |
 | `GET /events/stream` | new events as they arrive, over SSE: every session's, or one's with `session_id` |
 
-`GET /events?status=running,waiting` is how a restarted bot
-finds the events it was following.
+`GET /events?status=running,waiting` is how a restarted application finds the
+events it was following.
 
 ## Events the host posts
 
-When Carol asks the bot to watch a competitor's price every hour, the
-companion schedules a workflow and the event ends. The schedule runs a check
-every hour, and when a check finds the price below $20 its `done` ends the
-schedule and the host posts an event to Carol's thread itself:
+The host posts an event itself when a
+[workflow](workflows-as-step-pipelines.md) has something to report to the
+session that started it. For example, a user can ask for a competitor's price
+to be checked every hour until it drops below $20. That event ends once the
+schedule is set up. When a later check finds a lower price, the schedule ends
+and the host posts this event to the same session:
 
 ```json
 {
@@ -197,30 +205,29 @@ schedule and the host posts an event to Carol's thread itself:
 }
 ```
 
-The event id is built from the schedule id, and a run's report from the run
-id (`run:<run_id>:exit`), so posting one twice is a no-op. It takes the
-schedule's app and policy, and its metadata holds the run and the schedule as
-they ended. It queues behind whatever runs in the thread and starts on the
-companion like any event. The companion reads its `source`, writes Carol a
-report instead of routing the message, and the report is the event's
-response.
-[Companion](companion.md#run-reports) covers the report.
+The event id is built from the schedule id, and a run's report from the run id
+(`run:<run_id>:exit`), so posting one twice is a no-op. It takes the schedule's
+app and policy, and its metadata holds the run and the schedule as they ended.
+It queues behind whatever runs in the session and starts on the companion like
+any event. The companion reads its `source`, hands it to the workflow manager
+to write a report instead of routing the message, and the report is the event's
+response. [Companion](companion.md#run-reports) covers the report.
 
-The bot didn't post this event, so it doesn't know the event id ahead of
-time. It follows `GET /events/stream`, which sends each new event in every
-session as an `event.posted` frame with the event's `seq` as its SSE `id:`.
-A frame whose `source` is `workflow` names the thread and the event, and the
-bot follows that event's stream to post the report in the thread. A bot that
-reconnects passes `?after_seq=` with the last `seq` it saw and misses
-nothing. A client that shows one conversation, like the `mash` REPL, passes
+The application didn't post this event, so it doesn't know the event id ahead
+of time. It follows `GET /events/stream`, which sends each new event in every
+session as an `event.posted` frame with the event's `seq` as its SSE `id:`. A
+frame whose `source` is `workflow` names the session and the event, and the
+application follows that event's stream to show the report. An application that
+reconnects passes `?after_seq=` with the last `seq` it saw and misses nothing.
+A client that shows one conversation, like the `mash` REPL, passes
 `?session_id=` and gets only that session's events.
 
 ## Answering and cancelling
 
-The analyst's `run_query` tool needs approval, so the stream sends a
-`request.interaction.create` frame with an `interaction_id`, and the event
-reports `waiting`. Alice's click comes back to the same endpoint, naming the
-waiting event:
+When an agent needs something from a person, such as approval for a tool call,
+the stream sends a `request.interaction.create` frame with an `interaction_id`,
+and the event reports `waiting`. The application posts the answer to the same
+endpoint, naming the waiting event:
 
 ```json
 {"event_id": "1731864100.0001", "interaction_id": "itr_a1b2c3d4e5f6", "response": "approve"}
@@ -234,9 +241,9 @@ have open gets `404 INTERACTION_NOT_FOUND`, one that doesn't fit its schema
 answer, a timeout or a cancel `409 INTERACTION_CLOSED`. Repeating the stored
 answer returns `200`.
 
-A message Alice sends while the event waits is a new event, and it queues
-behind the one that's waiting. [Human-in-the-loop](human-in-the-loop.md)
-covers how long a wait lasts and what the agent gets back.
+A message sent while the event waits is a new event, and it queues behind the
+one that's waiting. [Human-in-the-loop](human-in-the-loop.md) covers how long a
+wait lasts and what the agent gets back.
 
 `POST /sessions/{sid}/events/{eid}/cancel` cancels a queued event outright.
 For a started one it cancels the companion's request and the request it
@@ -253,7 +260,6 @@ session's queue. The agent read routes stay for inspection, such as
 session's requests filtered by `started_by` (`user`, or `companion` for the
 routed ones).
 
-The first request every event runs is the companion's, and the companion
-decides which agent the rest of the event belongs to. That's the next post.
-
-*Next: [Companion](companion.md).*
+The first request every event runs is the companion's.
+[Companion](companion.md) covers how it decides which agent the rest of the
+event goes to.

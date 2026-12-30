@@ -10,31 +10,29 @@ tags:
 
 # Workflows
 
-Every Monday the `#growth` channel gets a digest of last week's numbers:
-signups, churn, churn by plan, and a few lines on what moved. Pulling the
-numbers is a fixed query and should run exactly as written. Writing the
-summary needs a model. A schedule starts it every Monday at 9:00 UTC, and
-sometimes Alice asks for it in a thread for an older week.
+A workflow is an ordered pipeline of typed steps. A step is a Python function,
+a run of an agent, or a short program in the sandbox, and each step's output
+goes to the next one. Workflows are for work that should run the same steps
+every time, such as a weekly report.
 
-On Tuesday Carol asks the bot to watch a competitor's team plan price every
-hour today and tell her if it drops below $20. Nobody wrote code for that.
-The companion writes the workflow from the host's agents, starts it, and the
-run reports back to her thread when it ends.
-
-Both are workflows: an ordered pipeline of typed steps, run durably, once or
-on a schedule.
+A workflow runs once or on a cron schedule. The app registers workflows in
+code, and the built-in workflow manager can also write one when a user asks for
+something no registered workflow does. Mash stores the result of each step, so
+a run that is interrupted continues with the steps it has left.
 
 ## Steps
+
+This workflow writes a weekly digest of a product's metrics. The first step
+gets the numbers with a fixed query, in Python. The second has an agent called
+`analyst` write the summary:
 
 ```python
 from pydantic import BaseModel, Field
 
 from mash import AgentStep, CodeStep, StepContext, WorkflowSpec
 
-
 class WeeklyMetricsRequest(BaseModel):
     week_start: str = Field(description="The Monday the week starts on, as YYYY-MM-DD")
-
 
 class MetricsSnapshot(BaseModel):
     week_start: str
@@ -42,16 +40,13 @@ class MetricsSnapshot(BaseModel):
     churn_rate: float
     churn_by_plan: dict[str, float]
 
-
 class MetricsDigest(BaseModel):
     summary: str
     highlights: list[str]
 
-
 def pull_metrics(request: WeeklyMetricsRequest, _context: StepContext) -> MetricsSnapshot:
     row = weekly_metrics(request.week_start)
     return MetricsSnapshot(week_start=request.week_start, **row)
-
 
 WEEKLY_METRICS = WorkflowSpec(
     workflow_id="weekly-metrics",
@@ -126,7 +121,8 @@ host, code references, JSON schemas, adjacent steps fitting, and a `done` or
 
 ## Agent steps
 
-The analyst's request for the `digest` step gets a JSON message:
+The agent gets each step as a JSON message. This is the one for the `digest`
+step:
 
 ```json
 {
@@ -148,10 +144,11 @@ tools and may use the policy's sandbox.
 
 Nobody watches a run, so its agent steps run in auto mode: the request gets
 none of the tools that wait on a person. Approval-gated tools, `AskUser` and
-the browser handoff are removed before the loop starts. The analyst's
-`run_query` needs approval, so it isn't available in a step; the `pull` code
-step runs the query instead. A site that needs a sign-in is signed in to
-beforehand, in a conversation, and the run uses that browser profile.
+the browser handoff are removed before the loop starts. If the analyst's own
+query tool needs approval, for example, it isn't available in a step, and a
+code step like `pull` runs the query instead. A site that needs a sign-in is
+signed in to beforehand, in a conversation, and the run uses that browser
+profile.
 
 ## Sandbox steps
 
@@ -192,11 +189,11 @@ stateDiagram-v2
 
 ## Schedules
 
-A schedule repeats a workflow. It holds the workflow's definition and input,
-an app and policy, and a 5-field cron expression read in UTC. Each time it
-fires it starts a new run. The Monday digest's schedule is `0 9 * * 1`.
-Mash converts no time zones: a team that wants 9am Pacific sends
-`0 17 * * 1` and moves it for daylight saving if it cares.
+A schedule repeats a workflow. It holds the workflow's definition and input, an
+app and policy, and a 5-field cron expression read in UTC. Each time it fires
+it starts a new run. A schedule of `0 9 * * 1` runs the digest every Monday at
+9:00 UTC. Mash converts no time zones: a team that wants 9am Pacific sends `0
+17 * * 1` and moves it for daylight saving if it cares.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/workflow/weekly-metrics/schedules \
@@ -232,33 +229,35 @@ Cancel ends it for good and stops its run in flight at the next step.
 
 ## Composed workflows
 
-Carol's price watch has no registered workflow. The
-[companion](companion.md) hands her message to the workflow manager, which
-writes the workflow from the host's agents, its registered code steps and
-sandbox code and starts it with `compose_workflow`. For her message it writes two steps
-and a schedule:
+A user can ask for something no registered workflow does. The
+[companion](companion.md) hands the message to the workflow manager, which
+writes a workflow from the host's agents, its registered code steps and sandbox
+code and starts it with `compose_workflow`. Suppose a user asks it to check a
+competitor's team plan price every hour today and say if it drops below $20.
+The manager writes two steps and a schedule:
 
-- an agent step on `researcher`, with the instruction to find the team plan's
-  current price, and an output schema with `price`;
+- an agent step on `researcher`, an agent that can read websites, with the
+  instruction to find the team plan's current price, and an output schema with
+  `price`;
 - a sandbox step that compares `price` with 20 and outputs `done`;
 - cron `0 * * * *`, `run_now`, and `until_in_seconds` to the end of the day.
 
 The companion checks the definition with `validate_definition`, retries once
-with the error if it fails, asks Carol for any input it could not fill, and
-creates the schedule through the host relay under her event's app and policy. The
-workflow id is a slug such as `composed-team-price-watch`. A composed workflow
-runs without being registered, and the run and schedule reads, cancel and
-resume work for it as for a registered one. It never contains host code beyond references to
-code steps the app registered.
+with the error if it fails, asks the user for any input it could not fill, and
+creates the schedule through the host relay under the event's app and policy.
+The workflow id is a slug such as `composed-team-price-watch`. A composed
+workflow runs without being registered, and the run and schedule reads, cancel
+and resume work for it as for a registered one. It never contains host code
+beyond references to code steps the app registered.
 
 ## Reports
 
-A one-off run started with an `origin_session_id` reports back to that
-session when it ends. A schedule reports to the session that set it up: a
-run when its last step says `notify: true` or it fails, and the schedule once
-when it ends. The companion sets the session to the conversation the message
-came from. When Carol's watch sees $18 at the fourth check, its `done` ends
-the schedule and the host posts:
+A one-off run started with an `origin_session_id` reports back to that session
+when it ends. A schedule reports to the session that set it up: a run when its
+last step says `notify: true` or it fails, and the schedule once when it ends.
+The companion sets the session to the conversation the message came from. If
+the price check above finds $18 on its fourth run, its `done` ends the schedule
+and the host posts:
 
 ```json
 {
@@ -273,11 +272,11 @@ the schedule and the host posts:
 ```
 
 A run's report is `run:<run_id>:exit`. The event id makes a second post a
-no-op. The event queues behind whatever runs in the thread, and the companion
-writes Carol a report from it and the board. The report goes on the board, so
-her next message can follow up on it.
-[Events and sessions](events-and-sessions.md) covers how the bot sees an
-event it didn't post.
+no-op. The event queues behind whatever runs in the session, and the workflow
+manager writes the user a report from it and the board. The report goes on the
+board, so the user's next message can follow up on it. [Events and
+sessions](events-and-sessions.md#events-the-host-posts) covers how an
+application sees an event it didn't post.
 
 ## App and policy
 
@@ -289,11 +288,11 @@ curl -X POST http://127.0.0.1:8000/api/v1/workflow/weekly-metrics/run \
   -d '{"app_id": "growth", "policy_id": "growth", "input": {"week_start": "2026-11-16"}}'
 ```
 
-Both are required when the workflow submits agent requests or uses the
-sandbox. The run stores them with a snapshot of the policy, and every step
-runs under them. `StepContext.app_id`, `.policy_id` and `.policy` expose them
-to code steps. A run takes no session queue, so the Monday digest never waits
-behind a thread.
+Both are required when the workflow submits agent requests or uses the sandbox.
+The run stores them with a snapshot of the policy, and every step runs under
+them. `StepContext.app_id`, `.policy_id` and `.policy` expose them to code
+steps. A run takes no session queue, so a scheduled run never waits behind a
+conversation.
 
 ## Durability and resume
 
@@ -347,8 +346,3 @@ from `StepContext`. Masher's [experiment runner](synthetic-evals.md) works
 this way: its execution and judging steps fan out over a durable row ledger
 inside a code step. Masher's other built-in workflows, and
 [Cortex](cortex.md)'s `cortex-build`, are pipelines on the same layer.
-
-That ends the architecture series. The next posts cover what an agent is
-built from, starting with the contract every model provider speaks.
-
-*Next: [One LLM Contract](one-llm-contract.md).*

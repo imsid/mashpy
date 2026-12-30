@@ -11,28 +11,21 @@ tags:
 
 # Worklists
 
-A finance agent was asked to review 146 transactions with its user. The
-review ran over five turns. The user answered a few dozen rows at a time, and
-the agent wrote its decisions into its replies. On the last turn it had to
-save everything, so it rebuilt every decision from the earlier replies and
-tried to type all 146 into one save call. The first attempt hit the
-output-token limit. The next two came back as empty replies. Nothing was
-saved.
-
-The agent needed to write each decision down when it was made, and the save
-call needed to take those decisions as they were written. Worklists were added
-to Mash for this case.
+A worklist is a key/value log an agent keeps for one long job, such as a review
+that takes several turns. The agent writes down the goal, the steps and each
+decision as it goes. A later turn or a new conversation can read the log and
+continue the job. When another tool needs the recorded values, the agent passes
+a reference to them and Mash fills them in.
 
 This post covers what a worklist is, the jobs it fits, how an agent uses one,
-and what the tools do underneath. The running example is the Slack bot from
-the [architecture overview](architecture-overview.md): Alice asks the
-`analyst` agent in `#growth` to tag last month's 40 churned accounts with a
-reason, ten at a time.
+and what the tools do underneath.
 
 ## What a worklist is
 
-A worklist is a key/value log an agent keeps for one job. It is a folder in
-the agent's sandbox folder, under the policy's sandbox:
+A worklist is a folder in the agent's sandbox folder, under the policy's
+sandbox. The examples in this post come from one job: an agent called `analyst`
+tags the 40 accounts that cancelled in October with a reason, and the user
+reviews them ten at a time. Its worklist looks like this:
 
 ```
 /home/agent/workspaces/analyst/worklists/
@@ -47,7 +40,7 @@ name and a one-line goal, and Mash fills in the rest from the request:
 ```json
 {
   "name": "oct-churn-review",
-  "goal": "Tag October's 40 churned accounts with a churn reason, with Alice",
+  "goal": "Tag October's 40 churned accounts with a churn reason, ten at a time",
   "agent_id": "analyst",
   "app_id": "growth",
   "policy_id": "growth",
@@ -81,24 +74,24 @@ The agent works with the log through five tools:
 | `worklist_list()` | Returns each worklist's name, goal, times and number of keys. |
 | `worklist_remove(name)` | Deletes the folder. |
 
-An agent gets these tools on any request that has a sandbox. The
-[policies post](policies-sandbox-browser.md) covers when a request has one.
+An agent gets these tools on any request that has a sandbox.
+[Policies](policies-sandbox-browser.md) covers when a request has one.
 
 ## Where worklists fit
 
 A worklist fits a job that runs longer than one reply, where something has to
 be written down along the way:
 
-- A review the user works through in batches, like Alice's 40 accounts or the
-  146 transactions. Each batch's decisions are written as they are made.
+- A review the user works through in batches, like the 40 accounts. Each
+  batch's decisions are written as they are made.
 - A job that outlives its conversation. A worklist belongs to the policy's
-  sandbox, so a new Slack thread under policy `growth` can find a job started
-  in another thread and carry on.
-- A build or migration with many steps. Steps that are done and steps that
-  are left both live in the log, and a failed turn resumes from the last one
+  sandbox, so a new session under the same policy can find a job started in
+  another session and carry on.
+- A build or migration with many steps. Steps that are done and steps that are
+  left both live in the log, and a failed turn resumes from the last one
   written.
-- Values gathered over many turns that one tool call needs at the end, such
-  as all 40 tags going to a `save_tags` tool.
+- Values gathered over many turns that one tool call needs at the end, such as
+  all 40 tags going to a `save_tags` tool.
 
 Other kinds of context live elsewhere in Mash. What was said in the
 conversation is on the [shared board](shared-board.md), and every agent in
@@ -120,16 +113,17 @@ WORKLIST_PROMPT = (
 )
 ```
 
-On Alice's first message, the analyst checks `worklist_list`, finds nothing
-for this job, and creates `oct-churn-review` with the goal and a plan. It
-shows her the first ten accounts. When she answers, it writes the ten tags in
-one `worklist_put`. Each put is on disk when it returns, so a turn that fails
-later loses nothing already written.
+On the user's first message, the analyst checks `worklist_list`, finds nothing
+for this job, and creates `oct-churn-review` with the goal and a plan. It shows
+the user the first ten accounts. When the user answers, it writes the ten tags
+in one `worklist_put`. Each put is on disk when it returns, so a turn that
+fails later loses nothing already written.
 
-Two turns later Alice opens a new thread and writes "let's finish the churn
-tags". The analyst's request in that thread runs under the same policy, so
-`worklist_list` shows `oct-churn-review` with 20 keys. The analyst reads the
-plan and the batch number with `worklist_get` and starts on batch three.
+Say the user stops after two batches, then opens a new conversation and asks to
+finish the churn tags. The analyst's request in that session runs under the
+same policy, so `worklist_list` shows `oct-churn-review` with 20 keys. The
+analyst reads the plan and the batch number with `worklist_get` and starts on
+batch three.
 
 The key names are up to the model. The analyst uses `tag:<account_id>` for
 the tags and plain keys for the plan and the batch number. A different job
@@ -138,8 +132,8 @@ descriptions say that a value can be any JSON and that null removes a key.
 They also say how to store items that another tool will take: one key per
 item under a shared prefix, so a reference can pass them (next section).
 
-The files are ordinary files in the agent's folder, so `run_code` can read
-them like any others. If Alice wants a count of reasons before saving, the
+The files are ordinary files in the agent's folder, so `run_code` can read them
+like any others. If the user wants a count of reasons before saving, the
 analyst can read `log.jsonl` in Python and answer from the result, without
 pulling all 40 tags into its context.
 
@@ -163,7 +157,11 @@ takes for one tag. A value that holds many tags would reach `save_tags` as a
 list of lists.
 
 The model writes a few dozen tokens no matter how many values the reference
-fills in, and the values come from the log exactly as they were written.
+fills in, and the values come from the log exactly as they were written. Typing
+the values out can fail on a large job. Before Mash had worklists, an agent
+reviewing 146 transactions tried to type every decision into one save call. The
+first attempt hit the output-token limit, the next two came back as empty
+replies, and nothing was saved.
 
 The same step takes a file. If the analyst builds the 40 tags with code, it
 writes them to `tags.jsonl`, one tag per line, and calls
@@ -181,12 +179,11 @@ script in the request's policy sandbox, as the agent's uid, in its folder
 `/home/agent/workspaces/<agent_id>`. The sandbox daemon and image have no
 code of their own for worklists.
 
-Two requests under the same policy can write to the same worklist, for
-example from two Slack threads. A put holds a `flock` on the worklist's
-`.lock` file while it appends, and syncs the log before it returns, so puts
-never interleave. After a put, if the log has at least 100 lines and more
-than four times as many lines as live keys, the script rewrites it with only
-the live keys.
+Two requests under the same policy can write to the same worklist, for example
+from two sessions. A put holds a `flock` on the worklist's `.lock` file while
+it appends, and syncs the log before it returns, so puts never interleave.
+After a put, if the log has at least 100 lines and more than four times as many
+lines as live keys, the script rewrites it with only the live keys.
 
 The runtime fills in `$worklist` references in the engine
 (`runtime/engine/steps.py`) when the model returns tool calls, before it
@@ -197,13 +194,13 @@ sequenceDiagram
     participant M as Model
     participant E as Engine
     participant S as Sandbox
-    participant A as Alice
+    participant U as User
     M->>E: save_tags(tags = $worklist oct-churn-review, tag:)
     E->>S: read current values under tag:
     S-->>E: 40 values, sorted by key
     E->>E: record the step on chat.end, with the values
-    E->>A: approval for save_tags, showing the 40 tags
-    A-->>E: approve
+    E->>U: approval for save_tags, showing the 40 tags
+    U-->>E: approve
     E->>E: execute_tool.start with the values
 ```
 
@@ -222,9 +219,3 @@ the error on its next step.
 Worklists that sit unused are cleaned up. Every worklist call first deletes
 the agent's worklists whose `updated_ts` is older than the spec's
 `worklist_retention_days()`, 30 by default.
-
-Each put in a worklist is durable on its own. The next post covers how the
-request around those calls is durable too: the event log every step is
-written to, and how a request resumes from it.
-
-*Next: [Durable Agent Loop](durable-agent-loop.md).*

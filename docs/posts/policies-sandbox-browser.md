@@ -11,19 +11,20 @@ tags:
 
 # Policies: Sandbox and Browser
 
-Alice asks the analyst for a chart of churn by plan over the last six months.
-The analyst writes Python that queries the numbers, plots them, saves an HTML
-page, and hands Alice a link. Later the researcher needs the pricing page of a
-competitor's analytics product, which sits behind a sign-in. It opens the page
-in a browser, hands the browser to Alice to sign in, and carries on once she
-has.
+A policy controls what agents can use while they work on a request. It sets
+whether they get a sandbox to run code in, which sites they can open in a
+browser, and how long they can wait for a person to answer. The sandbox and the
+browser belong to the policy, and every session on the policy uses the same
+ones.
 
-Both computers belong to the `growth` policy, and so does the rule for how
-long the bot may wait for Alice.
+This post covers the policy resource, how the sandbox and the browser work, how
+a user signs in to a site for an agent, and how long an agent waits.
 
 ## The policy resource
 
-A policy is a named, durable resource. The bot creates one per channel:
+A policy is a named, durable resource that the application creates. It can make
+one for each user, one for each team, or one for everyone. This one is for a
+team called `growth`:
 
 ```bash
 curl -X PUT http://127.0.0.1:8000/api/v1/policies/growth \
@@ -52,11 +53,11 @@ class Policy(BaseModel):
 - `wait_max_seconds` (default 86400, at least 60, `null` for no cap): caps
   every interaction's deadline.
 
-`PUT` replaces the whole policy and `GET` reads it. Many sessions share one
-policy: every thread in `#growth` names `growth`. A session binds to its
-policy on its first event, as [the events post](events-and-sessions.md)
-covered, and each request takes a snapshot of the policy when its event
-starts. A policy change affects events that start after it.
+`PUT` replaces the whole policy and `GET` reads it. Many sessions can share one
+policy. A session [binds to its
+policy](events-and-sessions.md#what-a-session-binds) on its first event, and
+each request takes a snapshot of the policy when its event starts. A policy
+change affects events that start after it.
 
 `DELETE /api/v1/policies/growth` removes the policy's sandbox with its files
 and its browser with its profile, then the policy. It returns
@@ -65,6 +66,9 @@ event. The sessions stay, and a later event naming the policy gets `404
 POLICY_NOT_FOUND`.
 
 ## Requests reach both through the host
+
+The diagram shows two agents on one host: an analyst that runs code in the
+sandbox, and a researcher that uses the browser.
 
 ```mermaid
 flowchart LR
@@ -106,16 +110,17 @@ persist on the sandbox's volume across requests and restarts; variables and
 shell state do not.
 
 Inside, a daemon runs each call as a uid of the agent's own, from 20000 up,
-with a clean environment, in a folder only that uid can open. The analyst's
-code cannot read the researcher's files or their processes' environment. An
-agent whose spec declares `sandbox_env()` sends those variables with each of
-its calls, so the analyst's code can get a read-only replica URL that the
-researcher's code never sees.
+with a clean environment, in a folder only that uid can open. One agent's code
+cannot read another agent's files or its processes' environment. An agent whose
+spec declares `sandbox_env()` sends those variables with each of its calls, so
+one agent's code can get a read-only database URL that the other agents' code
+never sees.
 
-The analyst hands Alice the chart through a link the host serves. A file at
-`<path>` in the agent's folder opens at `$MASH_FILES_URL/<path>`, and a server
-the code started on port `n` at `$MASH_PORTS_URL/<n>/`. The link carries a
-token that names the policy, so it opens only that policy's files.
+An agent shares what it made, such as a chart or a page, through a link the
+host serves. A file at `<path>` in the agent's folder opens at
+`$MASH_FILES_URL/<path>`, and a server the code started on port `n` at
+`$MASH_PORTS_URL/<n>/`. The link carries a token that names the policy, so it
+opens only that policy's files.
 
 Output comes back whole up to 10 MB. A result longer than the agent's
 `tool_result_context_chars` (20,000 by default) is saved to
@@ -136,11 +141,11 @@ sandbox tools.
 ## Worklists
 
 A request with a sandbox also gets five worklist tools. A worklist is a
-key/value log an agent keeps in its sandbox folder, at
-`worklists/<name>/`, for one long-running or goal-oriented job. It belongs to
-the policy's sandbox, so a later turn or a new thread on the same policy picks
-the job up. [Worklists](worklists.md) covers the tools, `$worklist`
-references, locking and retention.
+key/value log an agent keeps in its sandbox folder, at `worklists/<name>/`, for
+one long-running or goal-oriented job. It belongs to the policy's sandbox, so a
+later turn or a new session on the same policy picks the job up.
+[Worklists](worklists.md) covers the tools, `$worklist` references, locking and
+retention.
 
 ## Where sandboxes run
 
@@ -199,8 +204,8 @@ over HTTPS.
 
 Operators use the same path. `mash sandbox ls` lists a host's sandboxes with
 the calls in flight in each, and `mash sandbox stop growth` stops one unless a
-call is in flight. `mash sandbox shell growth --agent analyst` opens a
-terminal as the analyst's uid in its folder, on a host started with
+call is in flight. `mash sandbox shell growth --agent analyst` opens a terminal
+as that agent's uid in its folder, on a host started with
 `MASH_SANDBOX_SHELL=1`.
 
 ## The browser
@@ -211,9 +216,8 @@ volume, keeps the sites a user signed in to, and every agent and session under
 the policy shares it.
 
 An agent gets the browser tools when its spec lists sites with
-`browser_sites()`. The researcher's spec lists the competitor sites it reads,
-and the policy's `browser_sites` narrows that list further. The tools are a
-subset of Playwright MCP's (`browser_navigate`, `browser_snapshot`,
+`browser_sites()`. The policy's `browser_sites` narrows that list further. The
+tools are a subset of Playwright MCP's (`browser_navigate`, `browser_snapshot`,
 `browser_click` and the rest) plus three of Mash's: `browser_save`,
 `browser_upload` and `browser_handoff`.
 
@@ -232,20 +236,21 @@ browser: it isn't on the browsers' network and holds no browser token.
 
 ## Sign-in
 
-The researcher reaches a sign-in page and calls `browser_handoff`. The runtime
-turns the call into a durable interaction of type `browser`, which carries no
-link. When Alice is ready, the bot asks for one:
+When an agent reaches a sign-in page, it calls `browser_handoff` to hand the
+browser to the user. The runtime turns the call into a durable interaction of
+type `browser`, which carries no link. When the user is ready, the application
+asks for one:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/sessions/slack:C42:1731864100.0001/events/1731864100.0007/interactions/itr_…/handoff
 ```
 
 The host mints a live-view link valid for `MASH_BROWSER_HANDOFF_SECONDS`
-(default 900) that opens noVNC on the request's tab in Alice's own browser.
-She signs in, the bot answers the interaction with `done`, and the request
-continues with the session in the profile. Mash never sees the password.
-Every link minted for the interaction stops working when it closes. Apps list
-and clear a policy's signed-in sites under
+(default 900) that opens noVNC on the request's tab in the user's own browser.
+The user signs in, the application answers the interaction with `done`, and the
+request continues with the session in the profile. Mash never sees the
+password. Every link minted for the interaction stops working when it closes.
+Apps list and clear a policy's signed-in sites under
 `/api/v1/browser/policies/{policy_id}`.
 
 ## How long an agent waits
@@ -257,9 +262,5 @@ no cap until it is answered or cancelled. At the deadline the agent gets the
 timed-out answer (an approval denied, the question's default, a failed
 handoff) and finishes its turn.
 
-Every pause in this post is the same mechanism underneath: a durable
-interaction in the request's event log, covered two posts on. The next post
-covers worklists, the log an agent keeps in its sandbox for a job that spans
-turns.
-
-*Next: [Worklists](worklists.md).*
+All of these waits are durable interactions in the request's event log.
+[Human-in-the-Loop](human-in-the-loop.md) covers how they work.

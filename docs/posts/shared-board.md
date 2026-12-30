@@ -10,14 +10,14 @@ tags:
 
 # Shared Board
 
-In the `#growth` thread, the analyst answers Alice's churn question. Bob asks
-for the breakdown by plan, and the analyst answers again. Then Alice asks
-`how does our Team plan price compare to competitors?`, and the companion
-routes it to the researcher. The researcher has never run in this thread, and
-it still knows the Team plan's churn is 3.4%.
+The shared board is the record of a conversation that every agent in it reads.
+It has one entry per request, with the user's message, the final reply and the
+agent that wrote it. An agent that takes a message reads the board first, so it
+knows what was said before, including what other agents answered.
 
-Each of those requests ran in a different agent process, and none of them
-read another's tool calls. They share the conversation's board.
+This post covers what an entry holds, what a request reads from the board, how
+agents look up older entries, and how the board is summarized when it gets
+long.
 
 ## Entries
 
@@ -30,9 +30,9 @@ line as the message. When the companion answers a message itself, its answer
 is an entry authored by `companion`.
 
 Tool calls, tool results and thinking stay in each request's event log. The
-board holds what was said. When the researcher needs the numbers behind the
-analyst's reply, it has the reply, and the query the analyst ran stays in the
-analyst's log.
+board holds what was said. If one agent runs a query and replies with the
+result, the other agents can read the reply, and the query stays in the first
+agent's log.
 
 A request that fails leaves an entry too. It has the user's message, no
 reply, and the error code and message in its metadata. The next request sees
@@ -60,14 +60,15 @@ CREATE UNIQUE INDEX idx_memory_turns_session_seq
     ON memory_turns (session_id, seq);
 ```
 
-The unique index holds because one event runs at a time per session, as
-[the events post](events-and-sessions.md) covered.
+The unique index holds because [one event runs at a time per
+session](events-and-sessions.md#one-event-at-a-time).
 
 ## What a routed request reads
 
-When a routed request loads its context, it reads the latest summary entry
-and every entry after it, in full. There is no turn window. Each entry goes
-in as a user message headed by its number and author, followed by the reply:
+When a routed request loads its context, it reads the latest summary entry and
+every entry after it, in full. There is no turn window. Each entry goes in as a
+user message headed by its number and author, followed by the reply. Here an
+agent called `analyst` has answered two questions about a product's churn:
 
 ```text
 [entry 1 · analyst]
@@ -80,8 +81,8 @@ analyst: Pro 1.2%, Team 3.4%.
 ```
 
 Labels go only in user messages, so the model does not copy them into its own
-replies. The researcher's request for Alice's pricing question starts from
-its system prompt, these entries, and her message.
+replies. If the next message goes to a different agent, its request starts from
+its own system prompt, these entries, and the new message.
 
 ```mermaid
 flowchart LR
@@ -175,11 +176,8 @@ definitions: { "tokens.total": {...}, "tools.invocations": {...}, ... }
 turns: [ { "turn_id": "…", "created_at": …, "signals": {"tokens.total": 8412, ...} } ]
 ```
 
-Signals answer questions across sessions, such as which threads used the most
-tokens, with a query over rows.
+Signals answer questions across sessions, such as which conversations used the
+most tokens, with a query over rows.
 
-The board ends with the thread. Carol's new thread next week starts with an
-empty board, and what the channel learned before reaches her through the app.
-That's the next post.
-
-*Next: [Cortex](cortex.md).*
+A board covers one session, and a new session starts with an empty one.
+[Cortex](cortex.md) covers memory across sessions.
