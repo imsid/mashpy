@@ -159,18 +159,21 @@ flowchart LR
 ```
 
 **collect** loads the app's Cortex and its turns since `built_through`, across
-every agent and session, oldest first. It leaves out workflow turns and failed
-requests. In a conversation those are the board's entries, each with the user's
-own message and the reply of the agent that answered. For each turn it reads
-the tools the turn ran from the event log, arguments from `execute_tool.start`
-and results from `execute_tool.end`. It clips messages to 4000 characters,
-arguments to 500 and results to 1000, keeps 20 tool calls per turn, and stops
-adding turns at 60000 characters; the rest wait for the next run. Results of
-`search_cortex` itself are dropped, so memory is never built from memory.
+every agent and session, oldest first. It leaves out workflow turns, failed
+requests and turns that report a run's exit. In a conversation those are the board's entries, each with the user's
+own message and the reply of the agent that answered. For each turn it reads the
+event log for the user's answers to `AskUser` and the names of the other tools
+the turn ran. Tool arguments and results stay out, because they crowd out what
+the user said. It clips user messages and answers to 4000 characters and agent
+replies to 1000, and stops adding turns at 60000 characters; the rest wait for
+the next run. It also adds the user's latest messages that earlier builds
+covered, up to 40000 characters, so a build can see a request that keeps
+coming back.
 
 **curate** sends the bundle to `cortex-agent`, a tool-less agent whose
 structured output is a new `profile`, a list of `upserts` and a list of
-`deletes`. Its prompt tells it to keep facts the user stated or confirmed,
+`deletes`. Its prompt tells it to keep facts the user stated or confirmed, corrections
+and habits,
 merge duplicates, delete build entries the new turns contradict, and cite each
 entry's sources. With no new turns the step passes the bundle through and the
 model never runs. Curate is a code step that submits one agent request, so it

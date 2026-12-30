@@ -593,7 +593,7 @@ class PostgresStore(MemoryStore):
         app_id = %s
         AND workflow_id IS NULL
         AND metadata ->> 'type' IS DISTINCT FROM 'failed_request'
-        AND created_at > %s
+        AND metadata ->> 'source' IS DISTINCT FROM 'workflow'
     """
 
     async def list_app_turns(
@@ -607,7 +607,7 @@ class PostgresStore(MemoryStore):
         sql = f"""
             SELECT trace_id, session_id, agent_id, user_message, agent_response, created_at
             FROM memory_turns
-            WHERE {self._APP_TURNS_FILTER}
+            WHERE {self._APP_TURNS_FILTER} AND created_at > %s
             ORDER BY created_at ASC, trace_id ASC
             LIMIT %s
         """
@@ -625,9 +625,36 @@ class PostgresStore(MemoryStore):
             for row in rows
         ]
 
+    async def list_app_messages(
+        self, app_id: str, *, through: float, limit: int = 200
+    ) -> List[Dict[str, Any]]:
+        await self.open()
+        sql = f"""
+            SELECT trace_id, session_id, agent_id, user_message, created_at
+            FROM memory_turns
+            WHERE {self._APP_TURNS_FILTER} AND created_at <= %s
+            ORDER BY created_at DESC, trace_id DESC
+            LIMIT %s
+        """
+        async with self._pool.connection() as conn:
+            rows = await self._fetchall(conn, sql, [app_id, float(through), int(limit)])
+        return [
+            {
+                "trace_id": str(row["trace_id"]),
+                "session_id": str(row["session_id"]),
+                "agent_id": str(row["agent_id"]),
+                "user_message": str(row["user_message"] or ""),
+                "created_at": float(row["created_at"]),
+            }
+            for row in reversed(rows)
+        ]
+
     async def count_app_turns(self, app_id: str, *, after: float = 0.0) -> int:
         await self.open()
-        sql = f"SELECT COUNT(*) AS n FROM memory_turns WHERE {self._APP_TURNS_FILTER}"
+        sql = f"""
+            SELECT COUNT(*) AS n FROM memory_turns
+            WHERE {self._APP_TURNS_FILTER} AND created_at > %s
+        """
         async with self._pool.connection() as conn:
             rows = await self._fetchall(conn, sql, [app_id, float(after)])
         return int(rows[0]["n"]) if rows else 0

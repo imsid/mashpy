@@ -172,9 +172,21 @@ class MemoryStore(Protocol):
     ) -> List[Dict[str, Any]]:
         """The app's turns after ``after``, oldest first, across agents and sessions.
 
-        Leaves out workflow turns and turns of failed requests:
-        these are the turns where the app spoke to the host and got a reply. Each row has ``trace_id``, ``session_id``,
+        Leaves out workflow turns, turns of failed requests, and turns that
+        report a run's exit: these are the turns where the app spoke to the
+        host and got a reply. Each row has ``trace_id``, ``session_id``,
         ``agent_id``, ``user_message``, ``agent_response`` and ``created_at``.
+        """
+        ...
+
+    async def list_app_messages(
+        self, app_id: str, *, through: float, limit: int = 200
+    ) -> List[Dict[str, Any]]:
+        """The user messages of the app's last ``limit`` turns up to ``through``.
+
+        The same turns as ``list_app_turns``, oldest first. Each row has
+        ``trace_id``, ``session_id``, ``agent_id``, ``user_message`` and
+        ``created_at``.
         """
         ...
 
