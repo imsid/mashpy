@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import unittest
 import uuid
@@ -214,6 +215,15 @@ class CortexBuildTests(_CortexBuildFixture):
         self.assertLess(len(earlier[1]["user_message"]), 600)
         self.assertIn("what is the cutoff?", self.curator.requests[1]["message"])
 
+    async def test_the_curator_reads_dates(self) -> None:
+        await self._turn("t-1", created_at=1_798_300_800.0)
+        with patch.object(cortex_workflows.time, "time", return_value=1_799_000_000.0):
+            await self._run()
+
+        request = json.loads(self.curator.requests[0]["message"])
+        self.assertEqual(request["turns"][0]["created_at"], "2026-12-26T16:00Z")
+        self.assertEqual(request["built_at"], "2027-01-03T18:13Z")
+
     async def test_earlier_messages_keep_the_latest_that_fit(self) -> None:
         for index in range(5):
             await self._turn(f"t-{index}", created_at=float(index + 1))
@@ -242,7 +252,7 @@ class CortexBuildTests(_CortexBuildFixture):
         self.assertEqual(self.curator.requests, [])
         self.assertEqual(result, {
             "app_id": "app-1", "turns_covered": 0, "entries_written": 0,
-            "entries_deleted": 0, "remaining": 0,
+            "entries_deleted": 0, "remaining": 0, "notify": False,
         })
         self.assertEqual((await self.store.load("app-1")).version, 0)
 
@@ -411,6 +421,12 @@ class CortexBuildSpecTests(unittest.TestCase):
         self.assertNotIn(CORTEX_BUILD_WORKFLOW_ID, workflow_ids(disabled))
         spec = enabled.get_registered_agent_spec(CORTEX_AGENT_ID)
         self.assertIs(spec.runtime_context.host, enabled)
+        self.assertFalse(spec.enable_sandbox())
+
+    def test_a_build_can_be_scheduled(self) -> None:
+        host = HostBuilder().agent(build_spec(agent_id="assistant")).enable_cortex().build()
+        last = host.get_workflow_registry().get(CORTEX_BUILD_WORKFLOW_ID).steps[-1]
+        self.assertIn("notify", last.output.model_fields)
 
 
 def _postgres_url() -> str:

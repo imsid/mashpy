@@ -69,6 +69,8 @@ on demand: `POST /api/v1/workflow/cortex-build/run` with
   The bundle also has `earlier_messages`, the user's latest messages up to `built_through`
   from `MemoryStore.list_app_messages`: at most 300, clipped to 500 characters, 40000
   characters in all. They let a build see a request that keeps coming back.
+  The curator gets the time of the build (`built_at`) and of each message as UTC dates, so
+  it can tell a current trip or plan from a past one.
 - **curate** passes through without calling the model when there are no new
   turns. Otherwise it submits one `cortex-agent` request with a fixed request
   id (run and task), so a replay reattaches to it, and validates its
@@ -82,9 +84,11 @@ on demand: `POST /api/v1/workflow/cortex-build/run` with
   result.
 
 The result reports `turns_covered`, `entries_written`, `entries_deleted` and
-`remaining`. Rerun while `remaining` is above 0.
+`remaining`. Rerun while `remaining` is above 0. It also has `notify: false`, so a build can
+run on a schedule: `POST /api/v1/workflow/cortex-build/schedules` with a `cron` and the
+same `app_id` and `policy_id`, one schedule per app.
 
-`cortex-agent` has no tools of its own and `max_steps=4`. Its output limit is
+`cortex-agent` has no tools, not even the sandbox's, and `max_steps=4`. Its output limit is
 32,768 tokens per call, which covers the model's thinking and its answer; the
 model it runs on must allow that many. It selects its
 provider like masher's agents, with `CORTEX_AGENT_<PROVIDER>_MODEL`

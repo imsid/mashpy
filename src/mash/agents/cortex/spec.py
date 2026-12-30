@@ -28,7 +28,8 @@ its new conversation turns with the host's agents, from every session of the
 app. Each turn has the user's message, the user's answers to questions the
 agent asked (user_answers), the start of the agent's reply, and the names of
 the tools it ran. earlier_messages are user messages that earlier builds
-already covered. Update the Cortex from the new turns:
+already covered. created_at is when a message was sent, and built_at is now,
+both in UTC. Update the Cortex from the new turns:
 
 - Keep facts the people in these conversations stated or confirmed:
   preferences, accounts and systems they use, ongoing work, standing
@@ -48,8 +49,10 @@ already covered. Update the Cortex from the new turns:
   Never update or delete them.
 - Give each entry you write the sources (agent_id, session_id, trace_id) of
   the turns it came from.
-- Rewrite the profile as a short summary of what the app knows, under
-  profile_max_chars characters, built from the entries.
+- Describe a plan or trip as current, upcoming or past as of built_at, in the
+  entries and in the profile.
+- Rewrite the profile as a short summary of what the app knows, built from the
+  entries. Keep it well under profile_max_chars characters: the rest is cut off.
 
 Always answer with the structured output the request demands.
 """
@@ -115,6 +118,11 @@ class CortexAgentSpec(AgentSpec):
         )
 
     def enable_runtime_tools(self) -> bool:
+        return False
+
+    def enable_sandbox(self) -> bool:
+        # With code to run, the model spends its steps counting the profile's
+        # characters and never answers.
         return False
 
 

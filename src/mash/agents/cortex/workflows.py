@@ -15,6 +15,8 @@ in one transaction, as a compare-and-set on the version ``collect`` read.
 from __future__ import annotations
 
 import json
+import time
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -129,6 +131,19 @@ class CortexBuildResult(BaseModel):
     entries_written: int
     entries_deleted: int
     remaining: int
+    # A scheduled workflow's last step must output it. A build has nothing to
+    # report to a conversation.
+    notify: bool = False
+
+
+def _iso(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _dated(record: BaseModel) -> dict[str, Any]:
+    """A turn or message for the curator, with a date it can read."""
+    data = record.model_dump()
+    return {**data, "created_at": _iso(data["created_at"])}
 
 
 def _clip(value: Any, limit: int) -> str:
@@ -279,11 +294,12 @@ def _build_curate(context: CortexRuntimeContext):
         host = context.require_host()
         message = json.dumps(
             {
+                "built_at": _iso(time.time()),
                 "profile_max_chars": context.settings.profile_max_chars,
                 "profile": inp.profile,
                 "entries": [entry.model_dump() for entry in inp.entries],
-                "earlier_messages": [m.model_dump() for m in inp.earlier_messages],
-                "turns": [turn.model_dump() for turn in inp.turns],
+                "earlier_messages": [_dated(m) for m in inp.earlier_messages],
+                "turns": [_dated(turn) for turn in inp.turns],
             },
             ensure_ascii=True,
         )
