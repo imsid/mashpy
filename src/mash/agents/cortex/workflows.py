@@ -15,6 +15,8 @@ in one transaction, as a compare-and-set on the version ``collect`` read.
 from __future__ import annotations
 
 import json
+import time
+from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -60,6 +62,7 @@ class BundleEntry(BaseModel):
     topic: str
     content: str
     origin: str
+    updated_at: float
 
 
 class BundleAnswer(BaseModel):
@@ -129,6 +132,19 @@ class CortexBuildResult(BaseModel):
     entries_written: int
     entries_deleted: int
     remaining: int
+    # A scheduled workflow's last step must output it. A build has nothing to
+    # report to a conversation.
+    notify: bool = False
+
+
+def _iso(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _dated(record: BaseModel, field: str) -> dict[str, Any]:
+    """A record for the curator, with the timestamp in ``field`` as a UTC date."""
+    data = record.model_dump()
+    return {**data, field: _iso(data[field])}
 
 
 def _clip(value: Any, limit: int) -> str:
@@ -249,6 +265,7 @@ def _build_collect(context: CortexRuntimeContext):
                     topic=entry.topic,
                     content=entry.content,
                     origin=entry.origin,
+                    updated_at=entry.updated_at,
                 )
                 for entry in snapshot.entries
             ],
@@ -279,11 +296,12 @@ def _build_curate(context: CortexRuntimeContext):
         host = context.require_host()
         message = json.dumps(
             {
+                "built_at": _iso(time.time()),
                 "profile_max_chars": context.settings.profile_max_chars,
                 "profile": inp.profile,
-                "entries": [entry.model_dump() for entry in inp.entries],
-                "earlier_messages": [m.model_dump() for m in inp.earlier_messages],
-                "turns": [turn.model_dump() for turn in inp.turns],
+                "entries": [_dated(entry, "updated_at") for entry in inp.entries],
+                "earlier_messages": [_dated(m, "created_at") for m in inp.earlier_messages],
+                "turns": [_dated(turn, "created_at") for turn in inp.turns],
             },
             ensure_ascii=True,
         )
