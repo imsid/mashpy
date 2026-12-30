@@ -62,6 +62,7 @@ class BundleEntry(BaseModel):
     topic: str
     content: str
     origin: str
+    updated_at: float
 
 
 class BundleAnswer(BaseModel):
@@ -140,10 +141,10 @@ def _iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
 
 
-def _dated(record: BaseModel) -> dict[str, Any]:
-    """A turn or message for the curator, with a date it can read."""
+def _dated(record: BaseModel, field: str) -> dict[str, Any]:
+    """A record for the curator, with the timestamp in ``field`` as a UTC date."""
     data = record.model_dump()
-    return {**data, "created_at": _iso(data["created_at"])}
+    return {**data, field: _iso(data[field])}
 
 
 def _clip(value: Any, limit: int) -> str:
@@ -264,6 +265,7 @@ def _build_collect(context: CortexRuntimeContext):
                     topic=entry.topic,
                     content=entry.content,
                     origin=entry.origin,
+                    updated_at=entry.updated_at,
                 )
                 for entry in snapshot.entries
             ],
@@ -297,9 +299,9 @@ def _build_curate(context: CortexRuntimeContext):
                 "built_at": _iso(time.time()),
                 "profile_max_chars": context.settings.profile_max_chars,
                 "profile": inp.profile,
-                "entries": [entry.model_dump() for entry in inp.entries],
-                "earlier_messages": [_dated(m) for m in inp.earlier_messages],
-                "turns": [_dated(turn) for turn in inp.turns],
+                "entries": [_dated(entry, "updated_at") for entry in inp.entries],
+                "earlier_messages": [_dated(m, "created_at") for m in inp.earlier_messages],
+                "turns": [_dated(turn, "created_at") for turn in inp.turns],
             },
             ensure_ascii=True,
         )

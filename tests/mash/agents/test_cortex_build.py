@@ -217,11 +217,18 @@ class CortexBuildTests(_CortexBuildFixture):
 
     async def test_the_curator_reads_dates(self) -> None:
         await self._turn("t-1", created_at=1_798_300_800.0)
+        self.store._mem.profiles["app-1"] = "old"
+        self.store._mem.apps["app-1"] = {"built_through": 0.0, "version": 1}
+        self.store._mem.entries["e-1"] = CortexEntry(
+            entry_id="e-1", app_id="app-1", topic="t", content="c", origin="build",
+            updated_at=1_798_300_800.0 - 86_400,
+        )
         with patch.object(cortex_workflows.time, "time", return_value=1_799_000_000.0):
             await self._run()
 
         request = json.loads(self.curator.requests[0]["message"])
         self.assertEqual(request["turns"][0]["created_at"], "2026-12-26T16:00Z")
+        self.assertEqual(request["entries"][0]["updated_at"], "2026-12-25T16:00Z")
         self.assertEqual(request["built_at"], "2027-01-03T18:13Z")
 
     async def test_earlier_messages_keep_the_latest_that_fit(self) -> None:
