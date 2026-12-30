@@ -861,13 +861,14 @@ class _TestMemoryStore:
                 }
         return None
 
-    def _app_turns(self, app_id: str, after: float) -> list[dict[str, Any]]:
+    def _app_turns(self, app_id: str, after: float = 0.0) -> list[dict[str, Any]]:
         rows = [
             t
             for t in self._turns
             if t.get("app_id") == app_id
             and t.get("workflow_id") is None
             and (t.get("metadata") or {}).get("type") != "failed_request"
+            and (t.get("metadata") or {}).get("source") != "workflow"
             and float(t.get("created_at") or 0.0) > after
         ]
         return sorted(rows, key=lambda t: (float(t.get("created_at") or 0.0), t["trace_id"]))
@@ -886,6 +887,13 @@ class _TestMemoryStore:
             }
             for t in self._app_turns(app_id, after)[:limit]
         ]
+
+    async def list_app_messages(
+        self, app_id: str, *, through: float, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        rows = [t for t in self._app_turns(app_id) if float(t["created_at"]) <= through]
+        keys = ("trace_id", "session_id", "agent_id", "user_message", "created_at")
+        return [{key: t[key] for key in keys} for t in rows[-limit:]]
 
     async def count_app_turns(self, app_id: str, *, after: float = 0.0) -> int:
         return len(self._app_turns(app_id, after))

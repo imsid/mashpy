@@ -6,7 +6,8 @@ collect (code) -> curate (code, orchestrates cortex-agent) -> write (code)
 
 A run builds the Cortex of the app it acts for (``POST /workflow/cortex-build/run``
 with ``app_id``). ``collect`` reads the app's Cortex and its new non-workflow
-turns with the tools each turn ran. ``curate`` sends them to ``cortex-agent``,
+turns, with the user's answers to AskUser and the names of the tools each turn
+ran, and the user messages earlier builds covered. ``curate`` sends them to ``cortex-agent``,
 or skips the model when there are no new turns. ``write`` applies the result
 in one transaction, as a compare-and-set on the version ``collect`` read.
 """
@@ -22,22 +23,27 @@ from mash.otel import semconv
 from mash.runtime.events import RuntimeEventType
 from mash.runtime.events.types import event_attributes
 from mash.runtime.structured_output import serialize_structured_output
+from mash.tools.ask_user import AskUserTool
 from mash.workflows import CodeStep, StepContext, WorkflowSpec
 from mash.workflows.agents import collect_terminal_payload, post_inline_agent_request
 
 from .context import CortexRuntimeContext
 from .models import EntryChange
 from .spec import CORTEX_AGENT_ID
-from .tools import SEARCH_CORTEX_TOOL_NAME
 
 CORTEX_BUILD_WORKFLOW_ID = "cortex-build"
 
 _MESSAGE_MAX_CHARS = 4_000
-_TOOL_ARGUMENTS_MAX_CHARS = 500
-_TOOL_RESULT_MAX_CHARS = 1_000
-_TOOL_CALLS_PER_TURN = 20
-# The whole bundle sent to the curator. Turns past it wait for the next run.
+_RESPONSE_MAX_CHARS = 1_000
+_QUESTION_MAX_CHARS = 1_000
+# The new turns sent to the curator. Turns past it wait for the next run.
 _BUNDLE_MAX_CHARS = 60_000
+# User messages earlier builds covered, sent again so a build can see a request
+# that keeps coming back.
+_EARLIER_MESSAGES = 300
+_EARLIER_MESSAGE_MAX_CHARS = 500
+_EARLIER_MAX_CHARS = 40_000
+
 
 class CortexBuildInput(BaseModel):
     limit: int = Field(default=200, ge=1, le=1000)
@@ -56,10 +62,17 @@ class BundleEntry(BaseModel):
     origin: str
 
 
-class BundleToolCall(BaseModel):
-    tool_name: str
-    arguments: str
-    result: str
+class BundleAnswer(BaseModel):
+    question: str
+    answer: str
+
+
+class BundleMessage(BaseModel):
+    agent_id: str
+    session_id: str
+    trace_id: str
+    created_at: float
+    user_message: str
 
 
 class BundleTurn(BaseModel):
@@ -69,7 +82,8 @@ class BundleTurn(BaseModel):
     created_at: float
     user_message: str
     agent_response: str
-    tool_calls: list[BundleToolCall] = Field(default_factory=list)
+    user_answers: list[BundleAnswer] = Field(default_factory=list)
+    tools: list[str] = Field(default_factory=list)
 
 
 class CortexBundle(BaseModel):
@@ -80,6 +94,7 @@ class CortexBundle(BaseModel):
     remaining: int
     profile: str
     entries: list[BundleEntry]
+    earlier_messages: list[BundleMessage] = Field(default_factory=list)
     turns: list[BundleTurn]
 
 
@@ -121,32 +136,67 @@ def _clip(value: Any, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "...[truncated]"
 
 
-async def _tool_calls(runtime_store: Any, turn: dict[str, Any]) -> list[BundleToolCall]:
+async def _tools_and_answers(
+    runtime_store: Any, turn: dict[str, Any]
+) -> tuple[list[str], list[BundleAnswer]]:
+    """The names of the tools a turn ran, and what the user answered to AskUser.
+
+    An answer is the user's own words, so it is kept however many tools the
+    turn ran. Other tools' arguments and results are left out: they are what
+    an agent looked up, and they would crowd out what the user said.
+    """
     events = await runtime_store.list_events(turn["agent_id"], trace_id=turn["trace_id"])
-    arguments: dict[str, Any] = {}
-    calls: list[BundleToolCall] = []
+    questions: dict[str, str] = {}
+    names: dict[str, None] = {}
+    answers: list[BundleAnswer] = []
     for event in events:
         if event.workflow_id is not None:
             continue
         payload = event.payload or {}
         attributes = event_attributes(payload)
+        name = str(attributes.get(semconv.GEN_AI_TOOL_NAME) or "")
         call_id = str(attributes.get(semconv.GEN_AI_TOOL_CALL_ID) or "")
         if event.event_type == RuntimeEventType.EXECUTE_TOOL_START.value:
-            arguments[call_id] = payload.get("arguments") or {}
+            if name == AskUserTool.name:
+                arguments = payload.get("arguments") or {}
+                questions[call_id] = str(arguments.get("question") or "")
         elif event.event_type == RuntimeEventType.EXECUTE_TOOL_END.value:
-            name = str(attributes.get(semconv.GEN_AI_TOOL_NAME) or "")
-            # Cortex's own reads would feed memory back into itself.
-            if name == SEARCH_CORTEX_TOOL_NAME or len(calls) >= _TOOL_CALLS_PER_TURN:
+            if name != AskUserTool.name:
+                names[name] = None
                 continue
             result = payload.get("result") or {}
-            calls.append(
-                BundleToolCall(
-                    tool_name=name,
-                    arguments=_clip(arguments.get(call_id, {}), _TOOL_ARGUMENTS_MAX_CHARS),
-                    result=_clip(result.get("content") or "", _TOOL_RESULT_MAX_CHARS),
+            answer = str(result.get("content") or "").strip()
+            timed_out = (result.get("metadata") or {}).get("timed_out")
+            if answer and not timed_out and not result.get("is_error"):
+                answers.append(
+                    BundleAnswer(
+                        question=_clip(questions.get(call_id, ""), _QUESTION_MAX_CHARS),
+                        answer=_clip(answer, _MESSAGE_MAX_CHARS),
+                    )
                 )
-            )
-    return calls
+    return list(names), answers
+
+
+async def _earlier_messages(
+    memory_store: Any, app_id: str, through: float
+) -> list[BundleMessage]:
+    """The user's latest messages that earlier builds covered, oldest first."""
+    if through <= 0:
+        return []
+    rows = await memory_store.list_app_messages(
+        app_id, through=through, limit=_EARLIER_MESSAGES
+    )
+    kept: list[BundleMessage] = []
+    used = 0
+    for row in reversed(rows):
+        message = BundleMessage(
+            **{**row, "user_message": _clip(row["user_message"], _EARLIER_MESSAGE_MAX_CHARS)}
+        )
+        used += len(message.model_dump_json())
+        if used > _EARLIER_MAX_CHARS:
+            break
+        kept.append(message)
+    return kept[::-1]
 
 
 def _build_collect(context: CortexRuntimeContext):
@@ -170,14 +220,16 @@ def _build_collect(context: CortexRuntimeContext):
         bundle_turns: list[BundleTurn] = []
         used = 0
         for turn in turns:
+            tools, answers = await _tools_and_answers(runtime_store, turn)
             bundle_turn = BundleTurn(
                 agent_id=turn["agent_id"],
                 session_id=turn["session_id"],
                 trace_id=turn["trace_id"],
                 created_at=turn["created_at"],
                 user_message=_clip(turn["user_message"], _MESSAGE_MAX_CHARS),
-                agent_response=_clip(turn["agent_response"], _MESSAGE_MAX_CHARS),
-                tool_calls=await _tool_calls(runtime_store, turn),
+                agent_response=_clip(turn["agent_response"], _RESPONSE_MAX_CHARS),
+                user_answers=answers,
+                tools=tools,
             )
             size = len(bundle_turn.model_dump_json())
             if bundle_turns and used + size > _BUNDLE_MAX_CHARS:
@@ -200,6 +252,11 @@ def _build_collect(context: CortexRuntimeContext):
                 )
                 for entry in snapshot.entries
             ],
+            earlier_messages=(
+                await _earlier_messages(memory_store, app_id, snapshot.built_through)
+                if bundle_turns
+                else []
+            ),
             turns=bundle_turns,
         )
 
@@ -225,6 +282,7 @@ def _build_curate(context: CortexRuntimeContext):
                 "profile_max_chars": context.settings.profile_max_chars,
                 "profile": inp.profile,
                 "entries": [entry.model_dump() for entry in inp.entries],
+                "earlier_messages": [m.model_dump() for m in inp.earlier_messages],
                 "turns": [turn.model_dump() for turn in inp.turns],
             },
             ensure_ascii=True,

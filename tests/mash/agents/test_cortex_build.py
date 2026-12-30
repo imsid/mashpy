@@ -139,43 +139,92 @@ class _CortexBuildFixture(unittest.IsolatedAsyncioTestCase):
         return prev
 
 class CortexBuildTests(_CortexBuildFixture):
-    async def test_collect_takes_the_apps_own_turns_and_their_tools(self) -> None:
+    async def _tool(
+        self, trace_id: str, name: str, call_id: str, arguments: dict[str, Any], **result: Any
+    ) -> None:
+        attributes = {"gen_ai.tool.name": name, "gen_ai.tool.call.id": call_id}
+        await self._event(
+            trace_id,
+            RuntimeEventType.EXECUTE_TOOL_START.value,
+            {"arguments": arguments, "attributes": attributes},
+        )
+        await self._event(
+            trace_id,
+            RuntimeEventType.EXECUTE_TOOL_END.value,
+            {"status": "ok", "attributes": attributes, "result": result},
+        )
+
+    async def test_collect_takes_the_apps_own_turns_and_tool_names(self) -> None:
         await self._turn("t-1", created_at=1.0, message="I use metric")
         await self._turn("t-2", created_at=2.0, message="I work at Acme")
         await self._turn("t-wf", created_at=3.0, workflow_id="wf")
+        await self._turn("t-exit", created_at=4.0, metadata={"source": "workflow"})
         await self._turn("t-other", app_id="app-2", created_at=5.0)
-        convert = {"gen_ai.tool.name": "convert", "gen_ai.tool.call.id": "c1"}
-        search = {"gen_ai.tool.name": "search_cortex", "gen_ai.tool.call.id": "c2"}
-        await self._event(
-            "t-1",
-            RuntimeEventType.EXECUTE_TOOL_START.value,
-            {"arguments": {"to": "km"}, "attributes": convert},
-        )
-        await self._event(
-            "t-1",
-            RuntimeEventType.EXECUTE_TOOL_END.value,
-            {"status": "ok", "attributes": convert, "result": {"content": "12 km"}},
-        )
-        await self._event(
-            "t-1",
-            RuntimeEventType.EXECUTE_TOOL_END.value,
-            {"status": "ok", "attributes": search, "result": {"content": "x"}},
-        )
+        for call_id in ("c1", "c2"):
+            await self._tool("t-1", "convert", call_id, {"to": "km"}, content="12 km")
 
         await self._run()
 
         bundle = self.outputs["collect"]
         self.assertEqual([t["trace_id"] for t in bundle["turns"]], ["t-1", "t-2"])
-        self.assertEqual(
-            bundle["turns"][0]["tool_calls"],
-            [{"tool_name": "convert", "arguments": '{"to": "km"}', "result": "12 km"}],
-        )
+        self.assertEqual(bundle["turns"][0]["tools"], ["convert"])
         self.assertEqual((bundle["base_version"], bundle["through"], bundle["remaining"]), (0, 2.0, 0))
         [request] = self.curator.requests
         self.assertEqual(request["agent_id"], CORTEX_AGENT_ID)
         self.assertEqual(request["workflow_id"], CORTEX_BUILD_WORKFLOW_ID)
         self.assertIn("I work at Acme", request["message"])
+        self.assertNotIn("12 km", request["message"])
         self.assertNotIn("t-other", request["message"])
+
+    async def test_collect_keeps_every_answer_the_user_gave(self) -> None:
+        await self._turn("t-1", created_at=1.0)
+        for index in range(25):
+            await self._tool("t-1", "query", f"q{index}", {}, content="rows")
+        await self._tool(
+            "t-1", "AskUser", "a1", {"question": "Which category?"}, content="Put it under travel"
+        )
+        await self._tool(
+            "t-1", "AskUser", "a2", {"question": "Still there?"},
+            content="", metadata={"timed_out": True},
+        )
+
+        await self._run()
+
+        [turn] = self.outputs["collect"]["turns"]
+        self.assertEqual(
+            turn["user_answers"],
+            [{"question": "Which category?", "answer": "Put it under travel"}],
+        )
+        self.assertEqual(turn["tools"], ["query"])
+        self.assertIn("Put it under travel", self.curator.requests[0]["message"])
+
+    async def test_later_builds_see_the_messages_earlier_ones_covered(self) -> None:
+        await self._turn("t-1", created_at=1.0, message="what is the cutoff?")
+        await self._turn("t-2", created_at=2.0, message="x" * 2_000)
+        await self._run()
+        self.assertEqual(self.outputs["collect"]["earlier_messages"], [])
+        await self._turn("t-3", created_at=3.0, message="cutoff again?")
+
+        await self._run(run_id="run-2")
+
+        bundle = self.outputs["collect"]
+        self.assertEqual([t["trace_id"] for t in bundle["turns"]], ["t-3"])
+        earlier = bundle["earlier_messages"]
+        self.assertEqual([m["trace_id"] for m in earlier], ["t-1", "t-2"])
+        self.assertLess(len(earlier[1]["user_message"]), 600)
+        self.assertIn("what is the cutoff?", self.curator.requests[1]["message"])
+
+    async def test_earlier_messages_keep_the_latest_that_fit(self) -> None:
+        for index in range(5):
+            await self._turn(f"t-{index}", created_at=float(index + 1))
+        await self._run()
+        await self._turn("t-new", created_at=9.0)
+
+        with patch.object(cortex_workflows, "_EARLIER_MAX_CHARS", 250):
+            await self._run(run_id="run-2")
+
+        earlier = [m["trace_id"] for m in self.outputs["collect"]["earlier_messages"]]
+        self.assertEqual(earlier, ["t-3", "t-4"])
 
     async def test_limit_leaves_the_rest_for_the_next_run(self) -> None:
         for index in range(3):
@@ -445,6 +494,7 @@ class PostgresCortexBuildTests(unittest.IsolatedAsyncioTestCase):
                 ("own", {}),
                 ("wf", {"workflow_id": "wf"}),
                 ("failed", {"metadata": failed_turn_metadata({"error": "boom"})}),
+                ("exit", {"metadata": {"source": "workflow"}}),
             ):
                 await memory_store.append_entry(
                     trace_id=f"{self.app_id}-{trace}", session_id="s", agent_id="assistant",
@@ -456,6 +506,12 @@ class PostgresCortexBuildTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await memory_store.count_app_turns(self.app_id), 1)
             later = await memory_store.list_app_turns(self.app_id, after=turns[0]["created_at"])
             self.assertEqual(later, [])
+            now = turns[0]["created_at"]
+            earlier = await memory_store.list_app_messages(self.app_id, through=now)
+            self.assertEqual([m["user_message"] for m in earlier], ["hi"])
+            self.assertEqual(
+                await memory_store.list_app_messages(self.app_id, through=now - 1), []
+            )
         finally:
             await memory_store.close()
 

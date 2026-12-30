@@ -61,10 +61,14 @@ on demand: `POST /api/v1/workflow/cortex-build/run` with
 
 - **collect** loads the app's Cortex and its turns after `built_through`
   from `MemoryStore.list_app_turns`: across agents and sessions, oldest first, without
-  workflow, child or failed-request turns. Each turn carries the tools it ran (arguments
-  from `execute_tool.start`, results from `execute_tool.end`); `search_cortex` results are left out. Messages are
-  clipped to 4000 characters, arguments to 500, results to 1000, 20 tool
-  calls per turn, and turns stop at 60000 characters of bundle.
+  workflow, child or failed-request turns, or turns that report a run's exit. Each turn
+  carries the user's answers to `AskUser` with their questions, however many tools the turn
+  ran, and the names of its other tools. Tool arguments and results are left out: they
+  crowd out what the user said. User messages and answers are clipped to 4000 characters,
+  agent replies and questions to 1000, and turns stop at 60000 characters of bundle.
+  The bundle also has `earlier_messages`, the user's latest messages up to `built_through`
+  from `MemoryStore.list_app_messages`: at most 300, clipped to 500 characters, 40000
+  characters in all. They let a build see a request that keeps coming back.
 - **curate** passes through without calling the model when there are no new
   turns. Otherwise it submits one `cortex-agent` request with a fixed request
   id (run and task), so a replay reattaches to it, and validates its
