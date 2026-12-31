@@ -114,7 +114,8 @@ session id, so an agent reads only its own conversation's board:
 - `read_board(after=, before=, limit=)` returns entries by number, in full,
   including those before the latest summary. It returns 20 by default and at
   most 50.
-- `search_board(query)` returns matching entries with their number, author
+- `search_board(query)` returns the entries with any word of the query, those
+  with the most first, with their number, author
   and a snippet, from the full-text indexes on the message columns.
 
 The summary names entries by number, so an agent that needs the detail behind

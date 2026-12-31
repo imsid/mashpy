@@ -7,6 +7,7 @@ import time
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from mash.storage.pool import acquire_pool, release_pool
+from mash.storage.text_search import MATCH_CTE, MATCH_ORDER, match_join, tsv
 
 from .....logging.events import inflate_logged_event
 from ....search.types import SearchColumn
@@ -413,19 +414,18 @@ class PostgresStore(MemoryStore):
         user_tsv = self._search_tsv_expression("user_message")
         reply_tsv = self._search_tsv_expression("agent_response")
         sql = f"""
-            WITH q AS (SELECT plainto_tsquery('simple', %s) AS query)
+            WITH {MATCH_CTE}
             SELECT trace_id, session_id, seq, agent_id, metadata, created_at,
                    ts_headline(
-                       'simple',
+                       'english',
                        COALESCE(user_message, '') || E'\\n' || COALESCE(agent_response, ''),
                        q.query,
                        'MaxWords=40, MinWords=15, MaxFragments=2'
-                   ) AS snippet,
-                   ts_rank_cd({user_tsv}, q.query) + ts_rank_cd({reply_tsv}, q.query) AS rank_score
-            FROM memory_turns, q
+                   ) AS snippet
+            FROM memory_turns {match_join(f"{user_tsv} || {reply_tsv}")}
             WHERE session_id = %s
               AND ({user_tsv} @@ q.query OR {reply_tsv} @@ q.query)
-            ORDER BY rank_score DESC, seq DESC
+            ORDER BY {MATCH_ORDER}, seq DESC
             LIMIT %s
         """
         await self.open()
@@ -1059,8 +1059,8 @@ class PostgresStore(MemoryStore):
 
         column_name = self._validated_search_column(column)
         tsv_expression = self._search_tsv_expression(column_name)
-        params: List[Any] = [normalized_query, normalized_query]
-        filters = [f"{tsv_expression} @@ plainto_tsquery('simple', %s)"]
+        params: List[Any] = [normalized_query]
+        filters = [f"{tsv_expression} @@ q.query"]
         if session_id is not None:
             filters.append("session_id = %s")
             params.append(session_id)
@@ -1072,15 +1072,14 @@ class PostgresStore(MemoryStore):
             params.append(app_id)
 
         sql = f"""
+            WITH {MATCH_CTE}
             SELECT
                 trace_id,
                 session_id,
-                {column_name} AS preview,
-                ts_rank_cd({tsv_expression}, plainto_tsquery('simple', %s)) AS rank_score,
-                created_at
-            FROM memory_turns
+                {column_name} AS preview
+            FROM memory_turns {match_join(tsv_expression)}
             WHERE {' AND '.join(filters)}
-            ORDER BY rank_score DESC, created_at DESC, trace_id ASC
+            ORDER BY {MATCH_ORDER}, created_at DESC, trace_id ASC
             LIMIT %s
         """
         params.append(normalized_limit)
@@ -1178,4 +1177,4 @@ class PostgresStore(MemoryStore):
 
     @staticmethod
     def _search_tsv_expression(column_name: str) -> str:
-        return f"to_tsvector('simple', COALESCE({column_name}, ''))"
+        return tsv(f"COALESCE({column_name}, '')")

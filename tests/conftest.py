@@ -790,9 +790,10 @@ class _TestMemoryStore:
             if t["session_id"] != session_id:
                 continue
             text = f"{t.get('user_message', '')}\n{t.get('agent_response', '')}"
-            if all(w in text.lower() for w in words):
+            matched = sum(w in text.lower() for w in set(words))
+            if matched:
                 hits.append(
-                    {
+                    (matched, {
                         "trace_id": t["trace_id"],
                         "session_id": session_id,
                         "seq": t["seq"],
@@ -800,9 +801,11 @@ class _TestMemoryStore:
                         "snippet": text[:200],
                         "metadata": t.get("metadata") or {},
                         "created_at": float(t.get("created_at") or 0.0),
-                    }
+                    })
                 )
-        return hits[:limit]
+        # The sort is stable, so equal matches stay newest first.
+        hits.sort(key=lambda hit: -hit[0])
+        return [hit for _, hit in hits[:limit]]
 
     async def last_entry(self, session_id: str) -> dict[str, Any] | None:
         rows = [t for t in self._turns if t["session_id"] == session_id]

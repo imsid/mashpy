@@ -621,7 +621,7 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
             user_message="hello world",
             agent_response="irrelevant response",
         )
-        await self._save_turn(
+        one_word_hit = await self._save_turn(
             session_id="s1",
             agent_id=self.agent_id,
             user_message="hello only",
@@ -655,7 +655,7 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
             agent_id=self.agent_id,
         )
 
-        self.assertEqual([hit["trace_id"] for hit in user_results], [user_hit])
+        self.assertEqual([hit["trace_id"] for hit in user_results], [user_hit, one_word_hit])
         self.assertEqual(user_results[0]["preview"], "hello world")
         self.assertEqual(
             {hit["trace_id"] for hit in agent_results},
@@ -763,6 +763,19 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_seq[2]["agent_id"], self.other_agent_id)
         self.assertIn("lisbon", by_seq[1]["snippet"])
         self.assertEqual(await self.store.search_entries(session_id, "  "), [])
+
+    async def test_search_entries_puts_entries_with_more_words_first(self) -> None:
+        session_id = f"board-{uuid.uuid4().hex}"
+        # Both words, one in the message and one in the reply.
+        await self._entry(
+            session_id, "e1", user_message="my coffee", agent_response="the usual order"
+        )
+        await self._entry(session_id, "e2", user_message="coffee coffee coffee coffee")
+        await self._entry(session_id, "e3", user_message="the and of")
+
+        results = await self.store.search_entries(session_id, "the coffee orders")
+
+        self.assertEqual([r["seq"] for r in results], [1, 2])
 
     async def test_read_board_starts_at_the_latest_summary(self) -> None:
         session_id = f"board-{uuid.uuid4().hex}"

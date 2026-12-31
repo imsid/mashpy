@@ -116,8 +116,9 @@ Every entry read has `trace_id`, `session_id`, `seq`, `agent_id`,
   before it. One scan of the `(session_id, seq)` index.
 
 `search_entries(session_id, query, *, limit=10) -> list[dict]`
-- The session's entries whose message or reply match `query` on the full-text
-  indexes, best first, each with `seq`, `agent_id` and a `snippet`.
+- The session's entries whose message or reply has any word of `query`, those
+  with the most of its words first, each with `seq`, `agent_id` and a
+  `snippet`. Words match by their English stem, and stop words are ignored.
 
 `last_entry(session_id) -> dict | None`
 - The entry with the highest `seq`. The board compaction check reads its
@@ -198,7 +199,8 @@ Behavior:
 ### Search Methods
 
 `keyword_search(column, query_term, limit, session_id=None, agent_id=None) -> list[dict]`
-- Searches one text column by keyword.
+- Turns with any word of `query_term` in one text column, those with the most
+  of its words first. Words match as in `search_entries`.
 - Inputs:
   - `column`: currently expected to be `user_message` or `agent_response`
   - `query_term`
