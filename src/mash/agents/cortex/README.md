@@ -66,7 +66,7 @@ on demand: `POST /api/v1/workflow/cortex-build/run` with
 
 - **collect** loads the app's Cortex and its turns after `built_through`
   from `MemoryStore.list_app_turns`: across agents and sessions, oldest first, without
-  workflow, child or failed-request turns, or turns that report a run's exit. Each turn
+  workflow, child, failed-request or cancelled-request turns, or turns that report a run's exit. Each turn
   carries the user's answers to `AskUser` with their questions, however many tools the turn
   ran, and the names of its other tools. Tool arguments and results are left out: they
   crowd out what the user said. User messages and answers are clipped to 4000 characters,

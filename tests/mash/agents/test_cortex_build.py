@@ -507,7 +507,7 @@ class PostgresCortexBuildTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pinned.content, "Acme")
 
     async def test_list_user_turns_skips_workflow_failed_and_other_users(self) -> None:
-        from mash.memory.failed_turns import failed_turn_metadata
+        from mash.memory.failed_turns import cancelled_turn_metadata, failed_turn_metadata
         from mash.memory.store import PostgresStore
 
         memory_store = PostgresStore(self.url)
@@ -517,6 +517,7 @@ class PostgresCortexBuildTests(unittest.IsolatedAsyncioTestCase):
                 ("own", {}),
                 ("wf", {"workflow_id": "wf"}),
                 ("failed", {"metadata": failed_turn_metadata({"error": "boom"})}),
+                ("cancelled", {"metadata": cancelled_turn_metadata()}),
                 ("exit", {"metadata": {"source": "workflow"}}),
             ):
                 await memory_store.append_entry(

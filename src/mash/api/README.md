@@ -429,7 +429,7 @@ after retention deletes the requests. `request_id` stays the companion's.
 `GET /api/v1/sessions/{session_id}/board/entries`
 - The conversation's entries with `after < seq < before`, in `seq` order,
   each with `seq`, `trace_id`, `agent_id`, `author`, `kind` (`turn`,
-  `failed` or `summary`), `created_at`, `tokens`
+  `failed`, `cancelled` or `summary`), `created_at`, `tokens`
   (what it added), `board_tokens` (the board's size after it),
   `user_message` and `agent_response`; a summary adds `covers` and `reason`,
   a failed entry its `error`.
@@ -439,8 +439,9 @@ after retention deletes the requests. `request_id` stays the companion's.
 
 `POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`
 - A queued event becomes `cancelled`. A running one has the companion's
-  request cancelled, with the routed request and their open interactions
-  acked as cancelled; the event closes when the request it follows ends.
+  request cancelled, or the routed request once there is one, and its open
+  interactions acked as cancelled. The message stays on the board as a
+  `cancelled` entry. The event closes when the request it follows ends.
 - Returns the event. `409 EVENT_TERMINAL` once it has ended.
 
 `POST /api/v1/sessions/{session_id}/events/{event_id}/interactions/{interaction_id}/handoff`

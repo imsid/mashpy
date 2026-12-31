@@ -592,7 +592,7 @@ class PostgresStore(MemoryStore):
     _APP_TURNS_FILTER = """
         app_id = %s
         AND workflow_id IS NULL
-        AND metadata ->> 'type' IS DISTINCT FROM 'failed_request'
+        AND COALESCE(metadata ->> 'type', '') NOT IN ('failed_request', 'cancelled_request')
         AND metadata ->> 'source' IS DISTINCT FROM 'workflow'
     """
 

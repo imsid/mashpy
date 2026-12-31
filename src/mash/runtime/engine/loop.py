@@ -36,7 +36,7 @@ from ..errors import classify_error, retry_transient
 from ..events import RuntimeEventType
 from ..requests import (
     caller_metadata_from_request_metadata,
-    is_conversation_request,
+    saves_unanswered_turn,
 )
 from ..factory import is_companion
 from .rebuild import rebuild_request_state
@@ -75,6 +75,9 @@ log = logging.getLogger(__name__)
 
 class RequestCancelled(Exception):
     """Raised at a step boundary once the request has been cancelled."""
+
+    # ``retry_transient`` lets it through at once.
+    retryable = False
 
 
 _CANCELLED = object()
@@ -124,6 +127,10 @@ class RequestRun:
         self.trace_id: str | None = None
         self.cancelled = asyncio.Event()
         self._interaction_waiters: dict[str, asyncio.Event] = {}
+        # Held while the companion posts the routed request, so a cancel sees
+        # either no routed request, and none starts after it, or the one there
+        # is (``RequestEngine.cancel_request``).
+        self.handoff = asyncio.Lock()
         # The agent's running-request slots (MASH_AGENT_MAX_RUNNING). The loop
         # holds one while it works and gives it back while it waits on the
         # user.
@@ -626,8 +633,7 @@ class RequestRun:
         one it routed, which puts the failure on the board. A workflow task's
         failure reaches its run.
         """
-        parent = self.request_metadata.get("parent")
-        if parent and not is_conversation_request(self.request_metadata):
+        if not saves_unanswered_turn(self.request_metadata):
             return
         try:
             await persist_failed_turn(
@@ -697,6 +703,8 @@ class RequestRun:
                 state = await finalize_structured_output(
                     runtime, request_id, session_id, trace_id, state, structured_output_request
                 )
+            # A cancel saves the turn as cancelled; the reply doesn't follow it.
+            self._check_cancelled()
             # Saving a turn twice stores it once, so a recovered request that
             # saved it already gets the stored turn back.
             turn_payload = await persist_completed_turn(
@@ -708,6 +716,7 @@ class RequestRun:
                 state,
                 self.request_metadata,
             )
+            self._check_cancelled()
             await complete_request(runtime, request_id, session_id, trace_id, turn_payload)
 
 

@@ -76,7 +76,7 @@ Current backend status:
   - `context_tokens`: the size of the turn's context, the input and output
     tokens of its last model call
   - `metadata`: `type` is `summary` for a board summary, `failed_request` for
-    a failed request
+    a failed request, `cancelled_request` for a cancelled one
   - `tokens`: the entry's size on the board
 - Sets:
   - `seq`: the session's next number, 1 for its first entry. The unique index

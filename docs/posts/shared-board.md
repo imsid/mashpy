@@ -39,6 +39,11 @@ reply, and the error code and message in its metadata. The next request sees
 it in a `<failed_request>` block before the new message, so a user's
 `try again` refers to something.
 
+So does a request the user cancels. The next request sees the message in a
+`<cancelled_request>` block, which says that the user stopped it, that some of
+its work may be done, and not to go on with it unless asked. An event
+cancelled while still queued leaves no entry, since no agent saw it.
+
 Each entry records two sizes:
 
 - `tokens`: the request's context size, as its provider reported it for its

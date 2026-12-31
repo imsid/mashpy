@@ -18,7 +18,12 @@ from typing import Any, Dict, List, Optional
 from ..core.llm import LLMProvider
 from ..core.llm.types import LLMContentBlock, LLMMessage, LLMRequest
 from ..logging import bound_session_id, bound_trace_id
-from .failed_turns import format_failed_request, is_failed_turn
+from .failed_turns import (
+    format_unanswered_request,
+    is_cancelled_turn,
+    is_failed_turn,
+    is_unanswered_turn,
+)
 from .store import BOARD_SUMMARY, MemoryStore
 
 BOARD_COMPACTION_PROMPT = """You summarize a conversation board for the agents that read it next.
@@ -40,7 +45,7 @@ Requirements:
 
 
 # Board sizes are estimated from text, so every entry is measured the same way
-# whatever wrote it: an agent, a failed request or a summary.
+# whatever wrote it: an agent, a failed or cancelled request, or a summary.
 CHARS_PER_TOKEN = 4
 
 
@@ -78,6 +83,8 @@ def board_label(entry: Dict[str, Any]) -> str:
         tags.append("workflow exit")
     if is_failed_turn(entry):
         tags.append("failed")
+    if is_cancelled_turn(entry):
+        tags.append("cancelled")
     return "[" + " · ".join([f"entry {seq}", str(author), *tags]) + "]"
 
 
@@ -93,8 +100,8 @@ def render_board(entries: List[Dict[str, Any]]) -> str:
         meta = entry.get("metadata") or {}
         lines = [board_label(entry)]
         user_text = str(entry.get("user_message") or "")
-        if is_failed_turn(entry):
-            lines.append(format_failed_request(user_text, meta))
+        if is_unanswered_turn(entry):
+            lines.append(format_unanswered_request(entry))
         elif user_text and meta.get("type") != BOARD_SUMMARY:
             speaker = "Workflow" if is_workflow_exit(entry) else "User"
             lines.append(f"{speaker}: {user_text}")
@@ -107,11 +114,13 @@ def render_board(entries: List[Dict[str, Any]]) -> str:
 
 
 def entry_kind(entry: Dict[str, Any]) -> str:
-    """``summary``, ``failed`` or ``turn``."""
+    """``summary``, ``failed``, ``cancelled`` or ``turn``."""
     if (entry.get("metadata") or {}).get("type") == BOARD_SUMMARY:
         return "summary"
     if is_failed_turn(entry):
         return "failed"
+    if is_cancelled_turn(entry):
+        return "cancelled"
     return "turn"
 
 

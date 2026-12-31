@@ -163,6 +163,7 @@ class DecisionRun:
         response.metadata["trace_id"] = str(run.trace_id)
         response.metadata["token_usage"] = dict(payload.get("token_usage") or {})
         response.metadata["structured_output"] = dict(output.get("response") or {})
+        run._check_cancelled()
         turn_payload = await _persist_turn_payload(
             self.runtime,
             message=run.message,
@@ -172,6 +173,7 @@ class DecisionRun:
             context_tokens=int(payload.get("context_tokens") or 0),
             extra_metadata=run.request_metadata,
         )
+        run._check_cancelled()
         await complete_request(
             self.runtime, run.request_id, run.session_id, str(run.trace_id), turn_payload
         )

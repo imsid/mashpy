@@ -128,6 +128,8 @@ def show_entry(renderer: Any, entry: dict[str, Any]) -> None:
     if kind == "failed":
         error = entry.get("error") or {}
         renderer.error(str(error.get("error") or error.get("error_code") or "failed"))
+    if kind == "cancelled":
+        renderer.muted("cancelled before a reply")
     reply = str(entry.get("agent_response") or "")
     if reply:
         renderer.info("Summary" if kind == "summary" else str(entry.get("agent_id") or ""))

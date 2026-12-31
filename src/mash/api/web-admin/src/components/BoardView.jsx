@@ -296,6 +296,9 @@ function EntryDrawer({ entry, models, onClose }) {
         {entry.kind === 'failed' ? (
           <p className="text-sm text-rose-600">{entry.error?.error || entry.error?.error_code || 'failed'}</p>
         ) : null}
+        {entry.kind === 'cancelled' ? (
+          <p className="text-sm text-slate-500">Cancelled before a reply</p>
+        ) : null}
         {entry.agent_response ? (
           <section>
             <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-slate-400">

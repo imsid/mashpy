@@ -270,7 +270,8 @@ starting the analyst's request and ending the companion's starts nothing
 twice. The manager's runs and schedules start under a dedup key made from its
 request id, the model step and the call's arguments, so a recovered manager
 request that makes the same call gets back the run it started. Cancelling the
-event cancels the companion's request and the request it routed to.
+event cancels the companion's request, or the request it routed to once there
+is one.
 
 ## Your own companion
 
