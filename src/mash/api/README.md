@@ -1017,6 +1017,26 @@ messages, which can quote inputs; without it a failed span keeps its
 - Errors:
   - `404 TRACE_NOT_FOUND`: no events found for the given trace
 
+`GET /api/v1/telemetry/messages`
+- A session's latest messages, newest first, each with every request it took:
+  the companion's decisions and the agents they routed to.
+- Query params:
+  - `session_id` required
+  - `limit` optional, counts messages, default `5`, clamped to `1..100`
+- Returns:
+  - `messages`: list of `{ request_id, message, status, started_at, duration_ms, tokens, requests }`.
+    `request_id` is the first companion request's, the event's `request_id`.
+    `status` is `in_progress`, `completed`, `error` or `cancelled`. `duration_ms`
+    is from the first request's start to the last one's end.
+  - `requests`, in order: `{ request_id, agent_id, trace_id, status, started_at, duration_ms, step_count, tool_call_count, tool_error_count, tokens }`.
+    Pass `agent_id` and `trace_id` to `/telemetry/trace/analysis` for one's breakdown.
+  - `tokens`: `{ input_tokens, output_tokens, cache_read_tokens, cache_write_tokens }`.
+    `input_tokens` counts cached input for every provider here. Elsewhere it is
+    as the provider reports it, and Anthropic leaves cached input out.
+  - `session_id`
+- Errors:
+  - `400 INVALID_REQUEST`: `session_id` is blank
+
 `GET /api/v1/telemetry/memory/search`
 - Searches observability memory records.
 - Query params:

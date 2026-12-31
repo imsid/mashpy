@@ -1001,6 +1001,148 @@ async def list_recent_traces(
     return [trace_row_to_summary(row) for row in rows]
 
 
+async def list_recent_messages(
+    pool: Any, session_id: str, *, limit: int = 5
+) -> list[dict[str, Any]]:
+    """The session's latest messages, newest first, each with every request it
+    took, in order (``group_messages``).
+
+    A message is a request with no parent: the companion's first, whose loop's
+    other requests are its children. Its status is its event's when it has one.
+    """
+    async with pool.connection() as conn:
+        async with conn.cursor() as cursor:
+            await cursor.execute(
+                f"""
+                WITH roots AS (
+                    SELECT request_id, started_at FROM runtime_request
+                    WHERE session_id = %s AND parent_request_id IS NULL
+                      AND trace_id IS NOT NULL
+                    ORDER BY started_at DESC NULLS LAST, request_id DESC
+                    LIMIT %s
+                )
+                SELECT roots.request_id AS root_request_id,
+                       (
+                           SELECT e.status FROM events AS e
+                           WHERE e.request_id = roots.request_id LIMIT 1
+                       ) AS event_status,
+                       r.request_id, r.agent_id, r.trace_id, r.started_at,
+                       {_TRACE_STATUS_SQL} AS status,
+                       log.*
+                FROM roots
+                JOIN runtime_request AS r
+                  ON r.request_id = roots.request_id OR r.parent_request_id = roots.request_id
+                CROSS JOIN LATERAL (
+                    SELECT MAX(payload ->> 'message') FILTER (WHERE event_type = %s) AS message,
+                           MAX(created_at) FILTER (WHERE event_type = %s) AS ended_at,
+                           MAX(created_at) AS latest_event_at,
+                           COUNT(*) FILTER (WHERE event_type = %s) AS step_count,
+                           COUNT(*) FILTER (WHERE event_type = %s) AS tool_call_count,
+                           COUNT(*) FILTER (
+                               WHERE event_type = %s AND payload ->> 'status' = 'error'
+                           ) AS tool_error_count,
+                           COALESCE(SUM(GREATEST(call.context - call.output, call.input)), 0)
+                               AS input_tokens,
+                           COALESCE(SUM(call.output), 0) AS output_tokens,
+                           COALESCE(SUM(call.cache_read), 0) AS cache_read_tokens,
+                           COALESCE(SUM(call.cache_write), 0) AS cache_write_tokens
+                    FROM runtime_event_log
+                    -- Some providers leave cached input out of a call's input
+                    -- tokens. Its context size counts it for all of them.
+                    LEFT JOIN LATERAL (
+                        SELECT COALESCE((payload ->> 'context_tokens')::bigint, 0) AS context,
+                               COALESCE((usage ->> 'gen_ai.usage.input_tokens')::bigint, 0)
+                                   AS input,
+                               COALESCE((usage ->> 'gen_ai.usage.output_tokens')::bigint, 0)
+                                   AS output,
+                               (usage ->> 'gen_ai.usage.cache_read.input_tokens')::bigint
+                                   AS cache_read,
+                               (usage ->> 'gen_ai.usage.cache_creation.input_tokens')::bigint
+                                   AS cache_write
+                        FROM (SELECT payload -> 'attributes' AS usage) AS attributes
+                    ) AS call ON event_type = %s
+                    WHERE runtime_event_log.request_id = r.request_id
+                ) AS log
+                ORDER BY roots.started_at DESC NULLS LAST, roots.request_id DESC,
+                         r.started_at, r.request_id
+                """,
+                (
+                    session_id,
+                    max(1, int(limit)),
+                    RuntimeEventType.INVOKE_AGENT_START.value,
+                    RuntimeEventType.INVOKE_AGENT_END.value,
+                    RuntimeEventType.STEP_END.value,
+                    RuntimeEventType.EXECUTE_TOOL_END.value,
+                    RuntimeEventType.EXECUTE_TOOL_END.value,
+                    RuntimeEventType.CHAT_END.value,
+                ),
+            )
+            rows = await cursor.fetchall()
+    return group_messages(rows)
+
+
+_TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+_MESSAGE_STATUS_BY_EVENT_STATUS = {
+    "started": "in_progress",
+    "completed": "completed",
+    "failed": "error",
+    "cancelled": "cancelled",
+}
+
+
+def group_messages(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One record per message from one row per request, both in the rows' order.
+
+    ``input_tokens`` counts cached input, whichever the provider. A request
+    still running lasts until its latest event. A message lasts from its first
+    request's start to its last one's end, the time between requests included.
+    """
+    messages: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        root = str(row["root_request_id"])
+        started_at = float(row["started_at"] or 0.0)
+        ended_at = float(row["ended_at"] or row["latest_event_at"] or started_at)
+        message = messages.setdefault(
+            root,
+            {
+                "request_id": root,
+                "message": "",
+                "status": "completed",
+                "started_at": started_at,
+                "duration_ms": 0.0,
+                "tokens": dict.fromkeys(_TOKEN_KEYS, 0),
+                "requests": [],
+            },
+        )
+        if str(row["request_id"]) == root:
+            message["message"] = str(row["message"] or "")
+        tokens = {key: int(row[key] or 0) for key in _TOKEN_KEYS}
+        for key, value in tokens.items():
+            message["tokens"][key] += value
+        message["duration_ms"] = max(
+            message["duration_ms"], round((ended_at - message["started_at"]) * 1000.0, 3)
+        )
+        # The last request's, unless the event says how the message ended.
+        message["status"] = _MESSAGE_STATUS_BY_EVENT_STATUS.get(
+            str(row["event_status"]), str(row["status"])
+        )
+        message["requests"].append(
+            {
+                "request_id": str(row["request_id"]),
+                "agent_id": str(row["agent_id"] or ""),
+                "trace_id": str(row["trace_id"] or ""),
+                "status": str(row["status"]),
+                "started_at": started_at,
+                "duration_ms": round(max(0.0, ended_at - started_at) * 1000.0, 3),
+                "step_count": int(row["step_count"] or 0),
+                "tool_call_count": int(row["tool_call_count"] or 0),
+                "tool_error_count": int(row["tool_error_count"] or 0),
+                "tokens": tokens,
+            }
+        )
+    return list(messages.values())
+
+
 async def list_thought_traces(
     pool: Any, agent_id: str | None = None, *, limit: int = 50, trace_id: str | None = None,
 ) -> list[dict[str, Any]]:

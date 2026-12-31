@@ -138,6 +138,97 @@ class RequestRollupTests(unittest.IsolatedAsyncioTestCase):
                 request, END, created_at=at + 2, dedupe="request.completed", status="ok", **common
             )
 
+    async def test_messages_hold_every_request_they_took(self) -> None:
+        async def loop(root: str, at: float, agents: list[str]) -> None:
+            for step, agent in enumerate(agents):
+                name = root if step == 0 else f"{root}-{step}"
+                parent = {} if step == 0 else {"parent_request_id": f"{self.tag}-{root}"}
+                common = {"agent": agent}
+                start = at + 10 * step
+                await self._event(
+                    name, ACCEPTED, created_at=start, dedupe="request.accepted",
+                    payload={"message": f"ask {root}", **parent}, **common,
+                )
+                # Two calls: one whose input leaves cached tokens out, as
+                # Anthropic counts it, and one whose input has them.
+                await self._event(
+                    name, CHAT_END, created_at=start + 1, dedupe="c0",
+                    payload={**_usage(10, 5, read=70, write=20), "context_tokens": 105}, **common,
+                )
+                await self._event(
+                    name, CHAT_END, created_at=start + 2, dedupe="c1",
+                    payload={**_usage(100, 5, read=80), "context_tokens": 105}, **common,
+                )
+                for index, status in enumerate(("ok", "error")):
+                    await self._event(
+                        name, RuntimeEventType.EXECUTE_TOOL_END.value, created_at=start + 3,
+                        dedupe=f"t{index}", status=status, **common,
+                    )
+                await self._event(
+                    name, RuntimeEventType.STEP_END.value, created_at=start + 3, dedupe="s0",
+                    status="ok", **common,
+                )
+                if agent != "running":
+                    await self._event(
+                        name, END, created_at=start + 4, dedupe="end", status="ok", **common
+                    )
+
+        await loop("old", 1000.0, ["companion"])
+        await loop("new", 2000.0, ["companion", "inbox", "companion", "journal"])
+        session = f"{self.tag}-s1"
+
+        new, old = await self.store.list_recent_messages(session, limit=5)
+
+        self.assertEqual((new["message"], old["message"]), ("ask new", "ask old"))
+        self.assertEqual(
+            [r["agent_id"] for r in new["requests"]],
+            [self._agent(a) for a in ("companion", "inbox", "companion", "journal")],
+        )
+        self.assertEqual((new["status"], new["duration_ms"]), ("completed", 34_000.0))
+        [only] = old["requests"]
+        self.assertEqual(only["trace_id"], f"trace-{self.tag}-old")
+        self.assertEqual(
+            (only["duration_ms"], only["step_count"], only["tool_call_count"], only["tool_error_count"]),
+            (4000.0, 1, 2, 1),
+        )
+        # Input counts cached tokens for both calls.
+        tokens = {
+            "input_tokens": 200, "output_tokens": 10,
+            "cache_read_tokens": 150, "cache_write_tokens": 20,
+        }
+        self.assertEqual(only["tokens"], tokens)
+        self.assertEqual(new["tokens"], {key: 4 * value for key, value in tokens.items()})
+        # The limit counts messages, not requests.
+        self.assertEqual(
+            [m["request_id"] for m in await self.store.list_recent_messages(session, limit=1)],
+            [f"{self.tag}-new"],
+        )
+        await loop("live", 3000.0, ["companion", "running"])
+        live = (await self.store.list_recent_messages(session, limit=1))[0]
+        self.assertEqual((live["status"], live["duration_ms"]), ("in_progress", 13_000.0))
+
+        # An event says how its message ended, whatever its last request did.
+        with psycopg.connect(self.url, autocommit=True) as conn:
+            conn.execute(
+                "INSERT INTO sessions (session_id, host_id, policy_id) VALUES (%s, 'h', 'p')",
+                (session,),
+            )
+            conn.execute(
+                "INSERT INTO events (session_id, event_id, status, request_id, body) "
+                "VALUES (%s, 'e', 'cancelled', %s, '{}'::jsonb)",
+                (session, f"{self.tag}-old"),
+            )
+        try:
+            messages = await self.store.list_recent_messages(session)
+            self.assertEqual(
+                [m["status"] for m in messages], ["in_progress", "completed", "cancelled"]
+            )
+        finally:
+            with psycopg.connect(self.url, autocommit=True) as conn:
+                conn.execute("DELETE FROM events WHERE session_id = %s", (session,))
+                conn.execute("DELETE FROM sessions WHERE session_id = %s", (session,))
+        self.assertEqual(await self.store.list_recent_messages(f"{self.tag}-none"), [])
+
     async def test_decision_calls_roll_up_their_input_tokens_apart(self) -> None:
         await self._request("llm", at=100.0, tokens=(30, 5))
         await self._event("dec", ACCEPTED, created_at=200.0, dedupe="request.accepted")

@@ -172,6 +172,26 @@ def build_telemetry_router() -> APIRouter:
             }
         )
 
+    @router.get("/telemetry/messages")
+    async def list_messages(
+        request: Request,
+        session_id: str,
+        limit: int = Query(default=5),
+    ) -> dict[str, Any]:
+        """A session's latest messages, each with every request it took."""
+        store = state_from_request(request).host.get_runtime_store()
+        if store is None:
+            raise APIError(code="RUNTIME_UNAVAILABLE", message="host is not started", status_code=503)
+        resolved_session_id = normalize_optional_text(session_id)
+        if resolved_session_id is None:
+            raise APIError(
+                code="INVALID_REQUEST", message="session_id is required", status_code=400
+            )
+        messages = await store.list_recent_messages(
+            resolved_session_id, limit=max(1, min(limit, 100))
+        )
+        return success({"messages": messages, "session_id": resolved_session_id})
+
     @router.get("/telemetry/usage")
     async def get_usage(
         request: Request,

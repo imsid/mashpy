@@ -247,6 +247,12 @@ class PostgresRuntimeStore(RuntimeStore):
             limit=limit,
         )
 
+    async def list_recent_messages(
+        self, session_id: str, *, limit: int = 5
+    ) -> list[dict[str, Any]]:
+        await self.open()
+        return await loaders.list_recent_messages(self._pool, session_id, limit=limit)
+
     async def list_thought_traces(
         self, agent_id: str | None = None, *, limit: int = 50, trace_id: str | None = None,
     ) -> list[dict[str, Any]]:
