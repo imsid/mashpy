@@ -29,6 +29,7 @@ from ...workflows.agents import (
     collect_terminal_payload,
     post_inline_agent_request,
 )
+from ...sessions.loop import finish_loop
 from ...evals.metrics import METRIC_EVENT_TYPES, compute_row_metrics
 from .context import MasherRuntimeContext
 from .judge import EVAL_JUDGE_STRUCTURED_OUTPUT, build_judge_message, parse_judge_output
@@ -242,17 +243,10 @@ def _response_text(payload: dict[str, Any]) -> str | None:
 
 
 async def _host_answer(host: Any, request_id: str) -> dict[str, Any]:
-    """The row's answer: the companion's completed payload, or, when it routed
-    the message to an agent, that request's."""
-    payload = await collect_terminal_payload(host, COMPANION_AGENT_ID, request_id)
-    response = payload.get("response")
-    metadata = response.get("metadata") if isinstance(response, dict) else None
-    routed = metadata.get("routed") if isinstance(metadata, dict) else None
-    if isinstance(routed, dict) and routed.get("agent_id") and routed.get("request_id"):
-        return await collect_terminal_payload(
-            host, str(routed["agent_id"]), str(routed["request_id"])
-        )
-    return payload
+    """The row's answer: the completed payload of the request that ended the
+    message's loop, an agent's or the companion's."""
+    last = await finish_loop(host, request_id)
+    return await collect_terminal_payload(host, last.agent_id, last.request_id)
 
 
 def _response_json_text(payload: dict[str, Any]) -> str:
@@ -296,10 +290,10 @@ async def _collect_experiment_metrics(
     *,
     request_id: str | None,
 ) -> dict[str, Any] | None:
-    """The row's metrics: the companion's request and the request it routed to.
+    """The row's metrics: every request of the message's loop.
 
-    The routed request is a child of the companion's, so its events are read
-    by request, from the children the companion's request started.
+    Each is a child of the first companion request, so the events are read by
+    request, from that request's children.
     """
     if request_id is None:
         return None

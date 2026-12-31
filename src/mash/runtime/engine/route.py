@@ -1,7 +1,11 @@
 """The companion's request: route one message, or answer it, then stop.
 
-The companion runs no agent loop and has no tools. For each message its
-request does one of:
+The companion runs no agent loop and has no tools. It decides which agent
+works on a message next; each decision is one request that ends without
+waiting for the agent. A decision that isn't ``final`` gets the agent's result
+back: the host starts the next one when the agent's request ends
+(``mash.sessions.loop``), and it reads the loop's board entries as the steps
+so far. A decision does one of:
 
 - a named agent (``route_to`` in the request metadata, from an event posted
   with ``agent_id`` or a CLI ``@agent``): hand the message to that agent, with
@@ -14,7 +18,7 @@ request does one of:
   choose (by default one structured output call). Its input
   is the system prompt built from the spec's instructions, the host's
   visible members and the app's Cortex profile, the board as messages and the new message; its decision
-  is recorded as ``{"route", "answer"}``, with each route's ``probabilities``
+  is recorded as ``{"route", "task", "final", "answer"}``, with each route's ``probabilities``
   when a decision model chose. A visible member agent id hands the message to
   that agent (``picked_by`` ``companion``); ``companion`` writes the
   companion's board entry and ends with the answer as its text.
@@ -52,9 +56,17 @@ from typing import TYPE_CHECKING, Any
 
 from ...core.context import Message, MessageRole
 from ...logging import bound_trace_id
-from ...memory.board import entry_tokens
+from ...memory.board import entry_task, entry_tokens, split_open_request
 from ...otel import semconv
-from ..context import _blocks, board_messages, decision_board
+from ..context import (
+    DECIDE_LAST,
+    DECIDE_NEXT,
+    _blocks,
+    board_messages,
+    decision_board,
+    open_request_text,
+    step_result,
+)
 from ..errors import retry_transient
 from ..events import RuntimeEvent, RuntimeEventType
 from ..events.types import EndStatus
@@ -76,6 +88,13 @@ ROUTE_KEY = "route"
 def routed_request_id(request_id: str) -> str:
     """The id of the agent request the companion's ``request_id`` routes to."""
     return str(uuid.uuid5(ROUTE_NAMESPACE, f"{request_id}:route"))
+
+
+def decision_request_id(root_request_id: str, step: int) -> str:
+    """The id of a loop's companion request ``step``; the first is the root."""
+    if step == 1:
+        return root_request_id
+    return str(uuid.uuid5(ROUTE_NAMESPACE, f"{root_request_id}:decision:{step}"))
 
 
 def _recorded(events: list[RuntimeEvent], dedupe_key: str) -> RuntimeEvent | None:
@@ -106,6 +125,17 @@ def _llm_attributes(llm: Any) -> dict[str, Any]:
         semconv.GEN_AI_PROVIDER_NAME: str(getattr(llm, "provider_name", "unknown")),
         semconv.GEN_AI_REQUEST_MODEL: str(llm.model),
     }
+
+
+def _loop_step(step_type: Any, entry: dict[str, Any]) -> Any:
+    text, failed = step_result(entry)
+    return step_type(
+        agent_id=str(entry.get("agent_id") or ""),
+        entry=int(entry.get("seq") or 0),
+        text=text,
+        task=entry_task(entry),
+        failed=failed,
+    )
 
 
 class _Calls:
@@ -235,6 +265,8 @@ class Router:
         self.run = run
         self.runtime = run.runtime
         self.metadata = run.request_metadata
+        self.root_request_id = str(self.metadata.get("root_request_id") or run.request_id)
+        self.step = int(self.metadata.get("step") or 1)
         self.access = self.runtime.get_host_access()
         # The host's members, from the host this process built: every agent
         # the app added and the workflow manager, and the workflows it runs.
@@ -308,7 +340,12 @@ class Router:
             self.run._check_cancelled()
             await self._complete(answer)
             return
-        await self._hand_off(choice, "companion")
+        await self._hand_off(
+            choice,
+            "companion",
+            task=str(output.get("task") or ""),
+            final=bool(output.get("final", True)),
+        )
 
     async def _load_board(self) -> list[dict[str, Any]]:
         """Read the board and record the position read."""
@@ -357,7 +394,7 @@ class Router:
         the new message. A recovered request reads the recorded output and
         doesn't call ``decide`` again.
         """
-        from mash.agents.companion import Answer, DecideContext, Route
+        from mash.agents.companion import Answer, DecideContext, LoopStep, Route
         from mash.agents.companion.routing import (
             COMPANION,
             ROUTE_QUESTION,
@@ -372,23 +409,31 @@ class Router:
         if done is not None:
             return dict((done.payload or {}).get("output") or {})
         entries = await self._load_board()
-        messages, pending = board_messages(entries)
-        messages.append(Message(role=MessageRole.USER, content=_blocks(pending, self.run.message)))
         spec = self.runtime.definition
+        # Step n decides after n - 1 agent requests.
+        last = self.step > spec.max_agent_runs()
+        finished, step_entries = split_open_request(entries, self.root_request_id)
+        message = open_request_text(
+            self.run.message, step_entries, ask=DECIDE_LAST if last else DECIDE_NEXT
+        )
+        steps = tuple(_loop_step(LoopStep, entry) for entry in step_entries)
+        messages, pending = board_messages(finished)
+        messages.append(Message(role=MessageRole.USER, content=_blocks(pending, message)))
         decider = self.runtime.decider
         calls = _Calls(self)
         agents = [(a, self.access.get_agent_metadata(a)) for a in self.agent_ids]
-        routes = route_choices(a for a, _ in visible(agents))
+        offered = [] if last else agents
+        routes = route_choices(a for a, _ in visible(offered))
         route_request = None
         if decider is not None:
-            board = decision_board(entries, spec.decision_board_messages())
-            board.append(Message(role=MessageRole.USER, content=self.run.message))
+            board = decision_board(finished, spec.decision_board_messages())
+            board.append(Message(role=MessageRole.USER, content=message))
             route_request = DecisionRequest(
                 input=board,
                 questions={
                     ROUTE_QUESTION: route_question(
                         spec.instructions(),
-                        agents,
+                        offered,
                         self._workflows(),
                         manager_id=self.manager_id,
                     )
@@ -404,13 +449,22 @@ class Router:
                 config=self.runtime.agent.config,
                 decider=_RecordedDecider(decider, calls) if decider is not None else None,
                 route_request=route_request,
-                companion_reply=companion_reply(agents),
+                # A decision model writes no text: once an agent has replied,
+                # that reply is the answer.
+                companion_reply=next(
+                    (s.text for s in reversed(steps) if not s.failed), companion_reply(agents)
+                ),
+                steps=steps,
             )
         )
         if isinstance(decision, Answer):
-            output = {"route": COMPANION, "answer": decision.text}
+            output = {"route": COMPANION, "task": "", "final": True, "answer": decision.text}
         elif isinstance(decision, Route):
-            output = {"route": decision.agent_id, "answer": ""}
+            # A structured output is one agent's reply, so its route ends the loop.
+            final = decision.final or bool(self.metadata.get("structured_output_request"))
+            # An agent with the whole message gets it unchanged.
+            task = "" if final and self.step == 1 else decision.task.strip()
+            output = {"route": decision.agent_id, "task": task, "final": final, "answer": ""}
         else:
             raise RuntimeError("the companion's decide must return a Route or an Answer")
         if decision.probabilities is not None:
@@ -429,7 +483,7 @@ class Router:
         run = self.run
         done = _recorded(self.events, f"{ROUTE_KEY}.completed")
         context = int(((done.payload if done else None) or {}).get("context_tokens") or 0)
-        metadata: dict[str, Any] = {}
+        metadata: dict[str, Any] = {"root_request_id": self.root_request_id, "step": self.step}
         if self.metadata.get("source"):
             metadata["source"] = self.metadata["source"]
         await self.runtime.store.append_entry(
@@ -450,19 +504,27 @@ class Router:
             app_id=app_id_from_request_metadata(self.metadata),
         )
 
-    async def _hand_off(self, agent_id: str, picked_by: str) -> None:
-        """Start ``agent_id``'s request with the message unchanged, and end with ``routed``."""
+    async def _hand_off(
+        self, agent_id: str, picked_by: str, *, task: str = "", final: bool = True
+    ) -> None:
+        """Start ``agent_id``'s request with the message unchanged, and end with
+        ``routed``. The agent's part and whether its result comes back go on
+        the request's ``route``."""
         run = self.run
         metadata = self.metadata
         request_id = routed_request_id(run.request_id)
-        route = {"choice": agent_id, "picked_by": picked_by}
+        route: dict[str, Any] = {"choice": agent_id, "picked_by": picked_by, "final": final}
+        if task:
+            route["task"] = task
         parent: dict[str, Any] = {
             "kind": "conversation",
             "request_id": run.request_id,
             "agent_id": self.companion_id,
             "session_id": run.session_id,
             "started_by": self.companion_id,
-            "parent_request_id": run.request_id,
+            "parent_request_id": self.root_request_id,
+            "root_request_id": self.root_request_id,
+            "step": self.step,
             "route": route,
         }
         if metadata.get("event_session_id"):
@@ -488,7 +550,15 @@ class Router:
 
         await retry_transient(post)
         await self._complete(
-            "", {"routed": {"agent_id": agent_id, "request_id": request_id, "picked_by": picked_by}}
+            "",
+            {
+                "routed": {
+                    "agent_id": agent_id,
+                    "request_id": request_id,
+                    "picked_by": picked_by,
+                    "final": final,
+                }
+            },
         )
 
 
@@ -501,4 +571,4 @@ async def run_route(run: "RequestRun") -> None:
         await Router(run).route()
 
 
-__all__ = ["Router", "routed_request_id", "run_route"]
+__all__ = ["Router", "decision_request_id", "routed_request_id", "run_route"]

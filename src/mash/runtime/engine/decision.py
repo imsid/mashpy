@@ -24,8 +24,9 @@ from typing import TYPE_CHECKING, Any
 from ...core.context import Context, Response
 from ...core.llm.decisions import DecisionRequest, DecisionResponse, render_answers
 from ...logging import bound_trace_id
+from ...memory.board import split_open_request
 from ...otel import semconv
-from ..context import decision_board
+from ..context import decision_board, open_request_text, request_loop
 from ..errors import retry_transient
 from ..events import RuntimeEvent, RuntimeEventType
 from ..events.types import EndStatus
@@ -108,8 +109,12 @@ class DecisionRun:
         spec = self.runtime.definition
         decider = self.runtime.decider
         entries = await self._load_board()
-        board = decision_board(entries, spec.decision_board_messages())
-        request = spec.build_decision_request(self.run.message, board)
+        root_request_id, task = request_loop(self.run.request_metadata)
+        finished, steps = split_open_request(entries, root_request_id)
+        board = decision_board(finished, spec.decision_board_messages())
+        request = spec.build_decision_request(
+            open_request_text(self.run.message, steps, task=task), board
+        )
         if not isinstance(request, DecisionRequest):
             raise RuntimeError("build_decision_request() must return a DecisionRequest")
         if not request.questions:

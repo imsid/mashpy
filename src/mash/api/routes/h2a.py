@@ -130,6 +130,11 @@ def build_h2a_router() -> APIRouter:
                 403, "FORBIDDEN", f"agent '{agent_id}' is not one of the host's agents"
             )
         stored = await _stored_metadata(store, parent_request_id)
+        if (
+            parent.get("root_request_id") or parent_request_id,
+            parent.get("step", 1),
+        ) != (stored.get("root_request_id") or parent_request_id, stored.get("step", 1)):
+            return h2a_error(403, "FORBIDDEN", "the routed request must stay in its parent's loop")
         if identity.app_id is None or identity.policy_id is None or identity.policy is None:
             return h2a_error(400, "INVALID_PARENT", "parent request has no app or policy")
         for key in ("app_id", "policy_id", "policy"):

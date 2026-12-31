@@ -31,6 +31,7 @@ from ..events import RequestStatus, RuntimeEventType
 from ..factory import is_companion
 from ..requests import pending_interactions, saves_unanswered_turn
 from .loop import RequestRun
+from .route import routed_request_id
 from .steps import (
     emit_interaction_ack,
     emit_request_cancelled,
@@ -181,7 +182,7 @@ class RequestEngine:
         if is_companion(self._runtime):
             # A handoff being posted finishes first; none starts after this.
             async with run.handoff if run is not None else contextlib.nullcontext():
-                if await self._store.list_child_requests(request_id):
+                if await self._store.has_request(routed_request_id(request_id)):
                     # The routed request answers the message now, and writes its
                     # one board entry. The companion's request only has to end
                     # with ``routed``, which is how the event finds that request.

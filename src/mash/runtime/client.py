@@ -60,6 +60,7 @@ class AgentClientLike(Protocol):
         tracestate: Optional[str] = None,
         source: Optional[str] = None,
         route_to: Optional[str] = None,
+        loop: Optional[Dict[str, Any]] = None,
         timeout: float = 30.0,
     ) -> str: ...
 
@@ -320,13 +321,15 @@ class AgentClient:
         tracestate: Optional[str] = None,
         source: Optional[str] = None,
         route_to: Optional[str] = None,
+        loop: Optional[Dict[str, Any]] = None,
         timeout: float = 30.0,
     ) -> str:
         """Submit a request. Resubmitting a known ``request_id`` returns it again.
 
         ``source`` is who posted the event an event's request runs for:
         ``user`` or ``workflow``. ``route_to`` is the member agent the
-        companion's request routes to without classifying the message.
+        companion's request routes to without classifying the message. ``loop``
+        is a later companion decision's ``root_request_id`` and ``step``.
         """
         payload: Dict[str, Any] = {
             "message": message,
@@ -348,6 +351,8 @@ class AgentClient:
             payload["source"] = source
         if route_to is not None:
             payload["route_to"] = route_to
+        if loop is not None:
+            payload["loop"] = dict(loop)
         for key, value in (("app_id", app_id), ("policy_id", policy_id), ("policy", policy)):
             if value is not None:
                 payload[key] = value

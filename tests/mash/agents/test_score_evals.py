@@ -16,6 +16,7 @@ from mash.agents.masher.workflows import (
 )
 from mash.evals.postgres.store import PostgresEvalStore
 from mash.evals.service import EvalService, diff_agent_specs
+from mash.sessions.loop import LoopRequest
 from mash.workflows import CodeStep, StepContext
 
 _RUBRIC = {
@@ -202,28 +203,19 @@ class RunExperimentWorkflowTests(unittest.TestCase):
             ) -> dict[str, Any]:
                 _, phase, row_id = request_id.split(":")
                 if phase == "execute":
-                    if row_id in (host_failures or set()):
-                        raise RuntimeError(f"host failed {row_id}")
-                    if _agent_id == "companion":
-                        # The companion routes the row to pilot and ends.
-                        return {
-                            "response": {
-                                "text": "",
-                                "metadata": {
-                                    "routed": {
-                                        "agent_id": "pilot",
-                                        "request_id": f"{request_id}-child",
-                                    }
-                                },
-                            }
-                        }
+                    if row_id.removesuffix("-child") in (host_failures or set()):
+                        raise RuntimeError(f"host failed {row_id.removesuffix('-child')}")
                     return _host_payload(f"out-{row_id.removesuffix('-child')}")
                 scores = judge_map.get(row_id)
                 if scores is None:
                     return {"response": {"structured_output": {"json_text": "bad"}}}
                 return _judge_payload(scores)
 
-            with patch(
+            async def fake_finish(_host: Any, request_id: str) -> LoopRequest:
+                # The companion routed the row to pilot, whose reply ended it.
+                return LoopRequest("pilot", f"{request_id}-child", 1)
+
+            with patch("mash.agents.masher.workflows.finish_loop", fake_finish), patch(
                 "mash.agents.masher.workflows.post_inline_agent_request", fake_post
             ), patch(
                 "mash.agents.masher.workflows.collect_terminal_payload", fake_collect

@@ -34,6 +34,7 @@ from rich.theme import Theme
 from mash.tools.preview import default_preview
 
 from .views import (
+    AgentEnd,
     CANCELLED,
     COMPLETED,
     FAILED,
@@ -675,6 +676,11 @@ class OutputPrinter:
             self._renderer.markdown(output.markdown)
         elif isinstance(output, Routed):
             self._print(f"  [muted]→ {escape(output.agent_id)}[/muted]")
+        elif isinstance(output, AgentEnd):
+            if output.markdown:
+                self._renderer.markdown(output.markdown)
+            if output.error:
+                self._renderer.error(f"✗ {output.agent_id}: {output.error}")
         elif isinstance(output, Step):
             self._step(output)
         elif isinstance(output, Tool):

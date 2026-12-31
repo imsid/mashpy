@@ -20,6 +20,7 @@ from ..otel.context import normalize_trace_context
 from .requests import (
     EVENT_SOURCES,
     RequestIdConflictError,
+    loop_metadata,
     parent_request_metadata,
     validate_app_id,
     validate_policy_snapshot,
@@ -241,6 +242,15 @@ class AgentServer:
                 "route_to must be an agent id, on a request with no parent",
             )
 
+        loop = payload.get("loop")
+        if loop is not None:
+            try:
+                loop = loop_metadata(loop)
+            except ValueError as exc:
+                return _json_error(400, "INVALID_REQUEST", str(exc))
+            if parent is not None:
+                return _json_error(400, "INVALID_REQUEST", "loop is not for a routed request")
+
         app_id = payload.get("app_id")
         policy_id = payload.get("policy_id")
         policy = payload.get("policy")
@@ -288,6 +298,7 @@ class AgentServer:
                 tracestate=tracestate,
                 source=source,
                 route_to=route_to,
+                loop=loop,
             )
         except RequestIdConflictError as exc:
             return _json_error(409, "REQUEST_ID_CONFLICT", str(exc))

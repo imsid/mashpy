@@ -274,7 +274,10 @@ class AgentRouteTests(RouteTestCase):
             (entry["agent_id"], entry["user_message"], entry["agent_response"]),
             ("builder", "build it", "built it"),
         )
-        self.assertEqual(entry["metadata"]["route"], {"choice": "builder", "picked_by": "companion"})
+        self.assertEqual(
+            entry["metadata"]["route"],
+            {"choice": "builder", "picked_by": "companion", "final": True},
+        )
 
     async def test_the_call_is_the_host_prompt_then_the_board_then_the_message(self) -> None:
         await self._host(
@@ -364,7 +367,10 @@ class NamedAgentTests(RouteTestCase):
             (entry["agent_id"], entry["user_message"], entry["agent_response"]),
             ("pilot", "fly it", "flew it"),
         )
-        self.assertEqual(entry["metadata"]["route"], {"choice": "pilot", "picked_by": "caller"})
+        self.assertEqual(
+            entry["metadata"]["route"],
+            {"choice": "pilot", "picked_by": "caller", "final": True},
+        )
 
     async def test_the_workflow_manager_can_be_named(self) -> None:
         manager = ScriptedManagerLLM(lambda message, results: ("text", "Nothing is running."))
@@ -570,7 +576,9 @@ class CustomCompanionTests(RouteTestCase):
         self.assertTrue(ctx.system_prompt.startswith("You route for the rule host.\n\n"))
         events = await self.store.list_request_events(request_id)
         end = next(e for e in events if e.dedupe_key == "route.completed")
-        self.assertEqual(end.payload["output"], {"route": "builder", "answer": ""})
+        self.assertEqual(
+            end.payload["output"], {"route": "builder", "task": "", "final": True, "answer": ""}
+        )
         self.assertEqual(end.payload["context_tokens"], 0)
 
     async def test_a_custom_answer_is_the_companions_entry(self) -> None:
@@ -790,7 +798,7 @@ class RelayTests(RouteTestCase):
         request_id, _, _ = await self._route("build it")
         relay_url = await self.host._agent_provider._ensure_relay()
 
-        async def submit(caller: str, session_id: str) -> int:
+        async def submit(caller: str, session_id: str, **loop: Any) -> int:
             token = derive_agent_token(DEFAULT_LOCAL_SECRET, caller)
             parent = {
                 "kind": "conversation",
@@ -799,6 +807,7 @@ class RelayTests(RouteTestCase):
                 "session_id": "s-1",
                 "started_by": caller,
                 "parent_request_id": request_id,
+                **loop,
             }
             async with httpx.AsyncClient(base_url=f"{relay_url}/h2a") as http:
                 response = await http.post(
@@ -810,6 +819,14 @@ class RelayTests(RouteTestCase):
 
         self.assertEqual(await submit("builder", "s-1"), 403)
         self.assertEqual(await submit(COMPANION_AGENT_ID, "elsewhere"), 403)
+        # Nor into another message's loop.
+        self.assertEqual(await submit(COMPANION_AGENT_ID, "s-1", step=2), 403)
+        self.assertEqual(
+            await submit(
+                COMPANION_AGENT_ID, "s-1", root_request_id="other", parent_request_id="other"
+            ),
+            403,
+        )
 
     async def test_no_agent_but_the_workflow_manager_acts_on_workflows(self) -> None:
         await self._host(RoutingLLMProvider("builder"), workflows=True)

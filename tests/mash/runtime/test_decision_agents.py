@@ -160,7 +160,10 @@ class DecisionAgentTests(DecisionTestCase):
             (entry["agent_id"], entry["user_message"], entry["agent_response"]),
             ("triage", "my card was charged twice", "- team: billing (0.92)\n- urgent: yes (0.97)"),
         )
-        self.assertEqual(entry["metadata"]["route"], {"choice": "triage", "picked_by": "companion"})
+        self.assertEqual(
+            entry["metadata"]["route"],
+            {"choice": "triage", "picked_by": "companion", "final": True},
+        )
 
         events = await self.store.list_request_events(route["request_id"])
         end = next(e for e in events if e.dedupe_key == "decision.completed")
@@ -350,7 +353,13 @@ class CompanionDeciderTests(DecisionTestCase):
         self.assertEqual(end.event_type, RuntimeEventType.STEP_END.value)
         self.assertEqual(
             end.payload["output"],
-            {"route": "builder", "answer": "", "probabilities": {"builder": 0.91}},
+            {
+                "route": "builder",
+                "task": "",
+                "final": True,
+                "answer": "",
+                "probabilities": {"builder": 0.91},
+            },
         )
         self.assertEqual(end.payload["context_tokens"], 11)
         [call] = [e for e in events if e.event_type == RuntimeEventType.CHAT_END.value]

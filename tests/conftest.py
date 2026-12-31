@@ -888,6 +888,7 @@ class _TestMemoryStore:
                 "user_message": t.get("user_message", ""),
                 "agent_response": t.get("agent_response", ""),
                 "created_at": float(t.get("created_at") or 0.0),
+                "root_request_id": (t.get("metadata") or {}).get("root_request_id"),
             }
             for t in self._app_turns(app_id, after)[:limit]
         ]
@@ -897,7 +898,13 @@ class _TestMemoryStore:
     ) -> list[dict[str, Any]]:
         rows = [t for t in self._app_turns(app_id) if float(t["created_at"]) <= through]
         keys = ("trace_id", "session_id", "agent_id", "user_message", "created_at")
-        return [{key: t[key] for key in keys} for t in rows[-limit:]]
+        return [
+            {
+                **{key: t[key] for key in keys},
+                "root_request_id": (t.get("metadata") or {}).get("root_request_id"),
+            }
+            for t in rows[-limit:]
+        ]
 
     async def count_app_turns(self, app_id: str, *, after: float = 0.0) -> int:
         return len(self._app_turns(app_id, after))

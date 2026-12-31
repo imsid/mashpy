@@ -147,6 +147,12 @@ class RetentionPurgeTests(unittest.IsolatedAsyncioTestCase):
         )
         watched = self._request("watched", "completed", OLD)
         closed = self._request("closed", "completed", OLD)
+        # An earlier agent of the started event's loop: the watcher reads on from it.
+        step = self._request("step", "completed", OLD)
+        self._sql(
+            "UPDATE runtime_request SET parent_request_id = %s WHERE request_id = %s",
+            (watched, step),
+        )
         for event_id, request_id, status in (("e-1", closed, "completed"), ("e-2", watched, "started")):
             self._sql(
                 "INSERT INTO events (session_id, event_id, status, request_id, body, response) "
@@ -158,6 +164,7 @@ class RetentionPurgeTests(unittest.IsolatedAsyncioTestCase):
 
         # The watcher of the started event has not copied its outcome yet.
         self.assertTrue(self._exists("runtime_request", "request_id", watched))
+        self.assertTrue(self._exists("runtime_request", "request_id", step))
         self.assertFalse(self._exists("runtime_request", "request_id", closed))
         # The ledger outlives the request.
         [(status, response)] = self._sql(

@@ -14,6 +14,7 @@ from mash.cli.views import (
     End,
     Interaction,
     RequestView,
+    AgentEnd,
     Routed,
     Step,
     Text,
@@ -286,6 +287,23 @@ def test_after_the_answer_the_request_is_finishing() -> None:
     assert view.phase == "tool"
     reduce(view, chat_end("response", text="Done."), 2.0)
     assert view.phase == "finishing"
+
+
+def test_an_agents_end_mid_loop_keeps_the_request_running() -> None:
+    v = RequestView(agent_id="companion", request_id="r-1", started_at=100.0)
+    accepted = [{"event": "request.accepted", "data": {"agent_id": a}} for a in ("inbox", "companion", "journal")]
+    [_, end] = apply(
+        v, accepted[0], {"event": "agent.completed", "data": {"response": {"text": "Three emails."}}}
+    )
+    assert (type(end), end.agent_id, end.markdown, end.error) == (AgentEnd, "inbox", "Three emails.", "")
+    assert not v.ended and v.routed_agent is None
+    [routed] = apply(v, accepted[1], accepted[2])
+    assert (type(routed), routed.agent_id) == (Routed, "journal")
+    # A reply that streamed is on screen already.
+    v.response_streamed = "Working on it."
+    [failed] = apply(v, {"event": "agent.error", "data": {"error": "no access"}})
+    assert (failed.agent_id, failed.markdown, failed.error) == ("journal", "", "no access")
+    assert v.response_streamed == ""
 
 
 def test_the_routed_agents_start_names_the_agent_once() -> None:

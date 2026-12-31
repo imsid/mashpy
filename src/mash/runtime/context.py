@@ -15,8 +15,14 @@ from ..core.context import (
     ToolCall,
 )
 from ..core.context import ToolResult as ContextToolResult
-from ..memory.failed_turns import format_unanswered_request, is_unanswered_turn
-from ..memory.board import board_label, compact_board
+from ..memory.failed_turns import format_unanswered_request, is_failed_turn, is_unanswered_turn
+from ..memory.board import (
+    board_label,
+    compact_board,
+    entry_request,
+    entry_task,
+    split_open_request,
+)
 from ..memory.store import BOARD_SUMMARY
 from ..otel import semconv
 from ..tools.tool_results import context_content
@@ -194,11 +200,11 @@ def board_messages(entries: list[dict[str, Any]]) -> tuple[list[Message], str]:
     for entry in entries:
         meta = entry.get("metadata") or {}
         label = board_label(entry)
-        user_text = str(entry.get("user_message") or "")
+        user_text = entry_request(entry)
         reply = str(entry.get("agent_response") or "")
         source = {"source": "board", "seq": entry.get("seq"), "trace_id": entry.get("trace_id")}
         if is_unanswered_turn(entry):
-            pending = _blocks(pending, label, format_unanswered_request(entry))
+            pending = _blocks(pending, label, format_unanswered_request({**entry, "user_message": user_text}))
             continue
         if meta.get("type") == BOARD_SUMMARY:
             user_text = ""
@@ -221,6 +227,52 @@ def board_messages(entries: list[dict[str, Any]]) -> tuple[list[Message], str]:
     return messages, pending
 
 
+DECIDE_NEXT = "Decide the next step."
+DECIDE_LAST = "No more agents can work on this message. Reply to the user now, with what you have."
+
+
+def step_result(entry: dict[str, Any]) -> tuple[str, bool]:
+    """A step's reply and False, or its error and True when it failed."""
+    if not is_failed_turn(entry):
+        return str(entry.get("agent_response") or ""), False
+    error = (entry.get("metadata") or {}).get("error") or {}
+    return str(error.get("error") or error.get("error_code") or "unknown error"), True
+
+
+def open_request_text(
+    message: str, steps: list[dict[str, Any]], *, task: str = "", ask: str = ""
+) -> str:
+    """The message a request answers, with what its loop did so far.
+
+    ``steps`` are the loop's board entries. ``task`` is the agent's part, and
+    ``ask`` what a companion decision is asked once there are steps. With no
+    step and no task it is the user's message unchanged.
+    """
+    parts = [message]
+    if steps:
+        lines = ["Steps so far:"]
+        for number, entry in enumerate(steps, 1):
+            head = f"{number}. {entry.get('agent_id')} (entry {entry.get('seq')})"
+            if entry_task(entry):
+                head += f", task: {entry_task(entry)}"
+            text, failed = step_result(entry)
+            lines += [head, f"{'Failed' if failed else 'Result'}: {text}"]
+        parts.append("\n".join(lines))
+        if ask:
+            parts.append(ask)
+    if task:
+        parts.append(f"Your part: {task}")
+    return _blocks(*parts)
+
+
+def request_loop(request_metadata: dict[str, Any] | None) -> tuple[str | None, str]:
+    """A routed request's loop and its agent's part: ``(root_request_id, task)``."""
+    metadata = request_metadata or {}
+    route = metadata.get("route")
+    task = str(route.get("task") or "") if isinstance(route, dict) else ""
+    return metadata.get("root_request_id"), task
+
+
 async def build_board_context(
     self: "AgentRuntime",
     session_id: str,
@@ -228,22 +280,26 @@ async def build_board_context(
     *,
     system_prompt: Any = None,
     up_to: int | None = None,
+    request_metadata: dict[str, Any] | None = None,
 ) -> tuple[Context, int]:
     """The context of a request the companion routed, and the board position it read.
 
     The board is the latest summary and every entry after it, in full, each
     labelled with its number and author; there is no turn window. The
     position is the number of the last entry read, 0 for an empty board.
-    With ``up_to``, the board as it was at that position: a recovered request
+    The entries of the request's own loop are not history: they go with the
+    message, as its steps so far. With ``up_to``, the board as it was at that position: a recovered request
     rebuilds the context its context load recorded.
     """
     context = Context(
         system_prompt=system_prompt if system_prompt is not None else self.system_prompt
     )
     entries = await self.store.read_board(session_id, up_to=up_to)
-    messages, pending = board_messages(entries)
+    root_request_id, task = request_loop(request_metadata)
+    finished, steps = split_open_request(entries, root_request_id)
+    messages, pending = board_messages(finished)
     context.messages.extend(messages)
-    context.add_user_message(_blocks(pending, message))
+    context.add_user_message(_blocks(pending, open_request_text(message, steps, task=task)))
     position = up_to if up_to is not None else max((e["seq"] for e in entries), default=0)
     return context, int(position)
 
@@ -255,6 +311,7 @@ async def build_context_payload(
     message: str,
     system_prompt: Any = None,
     conversation: bool = False,
+    request_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The request's context and what its context load records.
 
@@ -264,7 +321,11 @@ async def build_context_payload(
     """
     if conversation:
         context, position = await build_board_context(
-            self, session_id, message, system_prompt=system_prompt
+            self,
+            session_id,
+            message,
+            system_prompt=system_prompt,
+            request_metadata=request_metadata,
         )
         return {"context": serialize_context(context), "board": {"up_to": position}}
     context = build_request_context(self, message, system_prompt=system_prompt)
