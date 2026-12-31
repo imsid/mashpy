@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import patch
 
 from mash.agents.companion import COMPANION_AGENT_ID, Answer, CompanionSpec, DecideContext, Route
+from mash.agents.cortex import CortexReader, CortexSettings, CortexStore
 from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 from mash.core.context import Message, MessageRole
 from mash.core.llm.decisions import (
@@ -315,6 +316,19 @@ class _FallbackCompanion(_DecidingCompanion):
 
 
 class CompanionDeciderTests(DecisionTestCase):
+    async def test_the_decision_request_leaves_out_the_apps_profile(self) -> None:
+        decider = ScriptedDecisionProvider(route_answer("builder", 0.91))
+        await self._host(RoutingLLMProvider("pilot"), companion=_DecidingCompanion(decider))
+        store = CortexStore("postgresql://test/runtime")
+        store._mem.profiles["app-1"] = "Prefers metric units."
+        runtime = self.host._agent_provider.agent_servers[COMPANION_AGENT_ID].runtime
+        runtime.enable_cortex(CortexReader(store, CortexSettings()))
+
+        await self._route("build it")
+
+        [request] = decider.requests
+        self.assertNotIn("Prefers metric units.", repr(request))
+
     async def test_the_companion_routes_with_its_decider_and_no_llm_call(self) -> None:
         decider = ScriptedDecisionProvider(route_answer("builder", 0.91))
         await self._host(RoutingLLMProvider("pilot"), companion=_DecidingCompanion(decider))

@@ -127,6 +127,12 @@ if cortex is not None and app_id:
 The block opens with `APP MEMORY` and is capped at `profile_max_chars`, with a
 `[profile truncated]` marker past it. An empty profile adds nothing.
 
+The companion gets the profile too, at the end of its system prompt, so it can
+answer "what do you remember about me?" itself. It has no tools, so it knows
+only what the profile says. With a decision model and the default `decide`, the
+companion doesn't use the profile: when `companion` wins, its reply is fixed
+text.
+
 Each request also gets `search_cortex`, a read-only tool over the app's
 entries. It returns the entries with any word of the query, those with the
 most first. An `app_id` the model puts in the arguments is ignored, and the

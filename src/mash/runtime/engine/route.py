@@ -12,8 +12,8 @@ request does one of:
 - anything else: read the board and record the position read
   (``mash.context_load.end``), then have the companion spec's ``decide``
   choose (by default one structured output call). Its input
-  is the system prompt built from the spec's instructions and the host's
-  visible members, the board as messages and the new message; its decision
+  is the system prompt built from the spec's instructions, the host's
+  visible members and the app's Cortex profile, the board as messages and the new message; its decision
   is recorded as ``{"route", "answer"}``, with each route's ``probabilities``
   when a decision model chose. A visible member agent id hands the message to
   that agent (``picked_by`` ``companion``); ``companion`` writes the
@@ -58,6 +58,7 @@ from ..context import _blocks, board_messages, decision_board
 from ..errors import retry_transient
 from ..events import RuntimeEvent, RuntimeEventType
 from ..events.types import EndStatus
+from ..host.directory import append_context_block
 from ..requests import SOURCE_WORKFLOW, app_id_from_request_metadata, append_runtime_event
 from .decision import decision_attributes
 from .steps import complete_request, start_request_trace
@@ -332,10 +333,19 @@ class Router:
             workflows.append(workflow)
         return workflows
 
-    def _system_prompt(self, instructions: str, agents: list[tuple[str, Any]]) -> str:
+    async def _system_prompt(self, instructions: str, agents: list[tuple[str, Any]]) -> str:
+        """The host's prompt, then the app's Cortex profile when it has one.
+
+        The profile goes last: the text before it is the same for every app.
+        """
         from mash.agents.companion.routing import system_prompt
 
-        return system_prompt(instructions, agents, self._workflows(), manager_id=self.manager_id)
+        prompt = system_prompt(instructions, agents, self._workflows(), manager_id=self.manager_id)
+        cortex = self.runtime.get_cortex()
+        app_id = app_id_from_request_metadata(self.metadata)
+        if cortex is None or not app_id:
+            return prompt
+        return append_context_block(prompt, await cortex.profile_block(app_id, search=False))
 
     async def _decide(self) -> dict[str, Any]:
         """The companion's decision, recorded on ``route.completed``: ``{"route", "answer"}``.
@@ -385,7 +395,7 @@ class Router:
             DecideContext(
                 message=self.run.message,
                 board=messages,
-                system_prompt=self._system_prompt(spec.instructions(), agents),
+                system_prompt=await self._system_prompt(spec.instructions(), agents),
                 routes=routes,
                 llm=_RecordedLLM(self.runtime.agent.llm, calls),
                 config=self.runtime.agent.config,

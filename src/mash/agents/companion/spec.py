@@ -89,8 +89,9 @@ class DecideContext:
 
     ``board`` is the conversation's board as messages, ending with the new
     message as a user message; ``message`` is the new message's text.
-    ``system_prompt`` is ``instructions()``, the output paragraph, and the
-    host's visible agents with the workflows under the manager. ``routes`` is
+    ``system_prompt`` is ``instructions()``, the output paragraph, the host's
+    visible agents with the workflows under the manager, and the app's Cortex
+    profile when it has one. ``route_request`` leaves the profile out. ``routes`` is
     the visible member agent ids, then ``companion``.
 
     With a decider, ``route_request`` is its request: the board's latest
@@ -165,7 +166,8 @@ class CompanionSpec(AgentSpec):
     def instructions(self) -> str:
         """How the companion decides: the first part of its system prompt.
 
-        The runtime adds the output paragraph and the host's agents after it.
+        The runtime adds the output paragraph, the host's agents and the app's
+        Cortex profile after it.
         """
         return INSTRUCTIONS
 

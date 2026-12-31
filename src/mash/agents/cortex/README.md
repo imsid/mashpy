@@ -39,6 +39,10 @@ On every request, for the request's app:
 - `context.load` appends an `APP MEMORY` block with the profile, capped
   at `profile_max_chars` with a `[profile truncated]` marker. It reads inside
   the checkpointed step, so a replay sees the profile the request saw.
+- The companion's system prompt ends with the same block, without the pointer
+  to `search_cortex`, since it has no tools. A companion with a decider leaves
+  the profile out of its decision request, so with the default `decide` the
+  profile changes nothing there.
 - The turn agent gets `search_cortex(query, limit)`, which returns the app's
   entries with any word of the query, those with the most of its words first.
   Words match by their English stem, and stop words are ignored. The app comes from the request; an

@@ -18,18 +18,21 @@ SEARCH_CORTEX_TOOL_NAME = "search_cortex"
 _TRUNCATION_MARKER = "\n[profile truncated]"
 
 
-def profile_block(profile: str, max_chars: int) -> str:
-    """The system prompt block for an app's profile, or '' when it is empty."""
+def profile_block(profile: str, max_chars: int, *, search: bool = True) -> str:
+    """The system prompt block for an app's profile, or '' when it is empty.
+
+    ``search`` points to ``search_cortex``; off for the companion, which has
+    no tools.
+    """
     text = str(profile or "").strip()
     if not text:
         return ""
     if len(text) > max_chars:
         text = text[:max_chars].rstrip() + _TRUNCATION_MARKER
-    return (
-        "APP MEMORY\n"
-        "What you know from earlier conversations in this app. Use "
-        f"{SEARCH_CORTEX_TOOL_NAME} for details.\n\n{text}"
-    )
+    intro = "What you know from earlier conversations in this app."
+    if search:
+        intro += f" Use {SEARCH_CORTEX_TOOL_NAME} for details."
+    return f"APP MEMORY\n{intro}\n\n{text}"
 
 
 class CortexReader:
@@ -45,9 +48,9 @@ class CortexReader:
     async def close(self) -> None:
         await self.store.close()
 
-    async def profile_block(self, app_id: str) -> str:
+    async def profile_block(self, app_id: str, *, search: bool = True) -> str:
         profile = await self.store.get_profile(app_id)
-        return profile_block(profile or "", self.settings.profile_max_chars)
+        return profile_block(profile or "", self.settings.profile_max_chars, search=search)
 
     def search_tool(self, app_id: str) -> Tool:
         store = self.store
