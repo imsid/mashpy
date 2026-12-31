@@ -9,6 +9,23 @@ Mash follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While
 Mash is pre-1.0, breaking changes (`feat!:` / `fix!:` / a `BREAKING CHANGE:`
 footer) bump the **minor** version; once 1.0.0 ships they bump the major.
 
+## [0.56.0](https://github.com/imsid/mashpy/compare/mashpy-v0.55.1...mashpy-v0.56.0) (2026-12-31)
+
+
+### Features
+
+* **companion:** give the companion the app's Cortex profile ([#392](https://github.com/imsid/mashpy/issues/392)) ([61a0a06](https://github.com/imsid/mashpy/commit/61a0a06e61926cac330fdac684d8fd5126f38929))
+* **companion:** let several agents take turns on one message ([#395](https://github.com/imsid/mashpy/issues/395)) ([9da3119](https://github.com/imsid/mashpy/commit/9da3119ab68a5ecb4688277090e724712829ca23))
+* **companion:** send a message to several agents in turn when it needs them ([#396](https://github.com/imsid/mashpy/issues/396)) ([5e318e0](https://github.com/imsid/mashpy/commit/5e318e02077f24483a02327018f669be4a751d17))
+
+
+### Bug Fixes
+
+* **cli:** show every agent of a message in /trace ([#398](https://github.com/imsid/mashpy/issues/398)) ([5685e08](https://github.com/imsid/mashpy/commit/5685e08326dc2d2f5aadd3058b254588ec9463d1))
+* **memory:** match any word in the searches agents write ([#390](https://github.com/imsid/mashpy/issues/390)) ([addc809](https://github.com/imsid/mashpy/commit/addc809612101b5c1e9763ad6fefe7f6bd1b81c1))
+* **runtime:** keep a cancelled request's message in the conversation ([#393](https://github.com/imsid/mashpy/issues/393)) ([e630075](https://github.com/imsid/mashpy/commit/e63007520537684a11f31abd26cf766d4eb54792))
+* **runtime:** stop on shutdown even when a cancel is lost in a query ([#397](https://github.com/imsid/mashpy/issues/397)) ([10ce4b3](https://github.com/imsid/mashpy/commit/10ce4b3fb4bbf62793f3df67ae75f996fca795aa))
+
 ## [0.55.1](https://github.com/imsid/mashpy/compare/mashpy-v0.55.0...mashpy-v0.55.1) (2026-12-30)
 
 
