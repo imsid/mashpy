@@ -25,6 +25,7 @@ from mash.agents.companion import (
 )
 from mash.agents.companion.routing import INSTRUCTIONS, OUTPUT_INSTRUCTIONS
 from mash.agents.companion.spec import _UnconfiguredLLM
+from mash.agents.cortex import CortexReader, CortexSettings, CortexStore
 from mash.agents.workflow_manager import WORKFLOW_MANAGER_AGENT_ID
 from mash.core.config import AgentConfig
 from mash.core.context import ToolCall
@@ -419,6 +420,42 @@ class AnswerTests(RouteTestCase):
                 ("user", "build it"),
             ],
         )
+
+
+class AppMemoryTests(RouteTestCase):
+    async def _cortex_host(self, profiles: dict[str, str], **kw: Any) -> None:
+        await self._host(RoutingLLMProvider("companion", answer="Metric."), **kw)
+        store = CortexStore("postgresql://test/runtime")
+        store._mem.profiles.update(profiles)
+        self.companion.enable_cortex(CortexReader(store, CortexSettings()))
+
+    async def test_the_apps_profile_ends_the_system_prompt(self) -> None:
+        await self._cortex_host({"app-1": "Prefers metric units.", "app-2": "Not this one."})
+
+        await self._end(COMPANION_AGENT_ID, await self._submit("what do you know about me?"))
+
+        [request] = self.provider.requests
+        host_prompt, _, memory = request.system.partition("\n\nAPP MEMORY\n")
+        self.assertTrue(host_prompt.startswith(INSTRUCTIONS.rstrip()))
+        self.assertIn("  Workflows it runs:", host_prompt)
+        self.assertTrue(memory.endswith("Prefers metric units."))
+        self.assertNotIn("search_cortex", request.system)
+        self.assertNotIn("Not this one.", request.system)
+
+    async def test_an_app_with_no_profile_gets_the_host_prompt(self) -> None:
+        await self._cortex_host({"app-2": "Not this one."})
+
+        await self._end(COMPANION_AGENT_ID, await self._submit("hi"))
+
+        self.assertNotIn("\nAPP MEMORY\n", self.provider.requests[0].system)
+
+    async def test_a_custom_decide_gets_the_profile(self) -> None:
+        companion = _RuleCompanion()
+        await self._cortex_host({"app-1": "Prefers metric units."}, companion=companion)
+
+        await self._end(COMPANION_AGENT_ID, await self._submit("hi"))
+
+        self.assertIn("Prefers metric units.", companion.contexts[0].system_prompt)
 
 
 def _hidden(display_name: str = "Pilot") -> AgentMetadata:

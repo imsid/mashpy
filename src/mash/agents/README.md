@@ -21,7 +21,8 @@
   default one structured output call (`routing.py` holds the prompt and
   schema): the system prompt is `instructions()`, the output paragraph, then
   the host's visible member agents with their examples and the host's
-  workflows under the workflow manager, and the board follows as messages.
+  workflows under the workflow manager, then the app's Cortex profile when it
+  has one, and the board follows as messages.
   A subclass can override `instructions()`, `decide()`,
   `compaction_prompt()`, `build_llm()`, `build_agent_config()`,
   `build_decider()` and `decision_board_messages()`. The output is a member
@@ -31,7 +32,7 @@
   the board. With `build_decider()`, `decide` makes one decision call instead
   of the LLM call: a `Choice` over the same routes (`routing.route_question`),
   and when `companion` wins the answer is a fixed reply listing the agents
-  (`routing.companion_reply`). The flow itself is
+  (`routing.companion_reply`). The decision call doesn't get the profile. The flow itself is
   `mash.runtime.engine.route`.
   Its `AgentConfig.compaction_token_threshold` (100k) is the board's: it
   writes a conversation's board summary with its own model once the last

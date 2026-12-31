@@ -107,6 +107,13 @@ class ProfileBlockTests(unittest.TestCase):
         self.assertIn("Prefers metric units.", block)
         self.assertIn("search_cortex", block)
 
+    def test_without_search_the_block_names_no_tool(self) -> None:
+        block = profile_block("Prefers metric units.", 100, search=False)
+
+        self.assertTrue(block.startswith("APP MEMORY"))
+        self.assertIn("Prefers metric units.", block)
+        self.assertNotIn("search_cortex", block)
+
     def test_long_profile_is_truncated_with_a_marker(self) -> None:
         block = profile_block("x" * 50, 10)
 

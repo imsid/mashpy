@@ -106,8 +106,8 @@ so a rerun appends nothing twice.
 
 The companion's requests take another path through `RequestRun`: `route.py`
 records the board position, then makes one structured output call
-(`chat.end` 0) whose input is the system prompt built from the host's members,
-the board as messages and the new message. Its output names a member agent,
+(`chat.end` 0) whose input is the system prompt built from the host's members
+and the app's Cortex profile, the board as messages and the new message. Its output names a member agent,
 and the companion starts that agent's routed request, or `answer`, and the
 companion writes its own board entry and ends with the answer. A request that
 names an agent (`route_to`) and a workflow run's exit event (`source`

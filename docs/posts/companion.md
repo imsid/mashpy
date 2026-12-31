@@ -94,16 +94,18 @@ The call has three parts, in this order:
    per visible member agent with its display name, description,
    capabilities, usage guidance and examples. The workflow manager's entry
    lists the host's workflows under it, each with its `display_name` and
-   `description`.
+   `description`. On a host with [Cortex](cortex.md), the app's profile
+   comes last, under `APP MEMORY`.
 2. The conversation's board, as messages: each entry's message headed with
    `[entry N · author]`, then its reply.
 3. The new message.
 
-The system prompt is built from the host's members, so it is the same for
-every message in every conversation on the host. The board only grows: a
+The system prompt is built from the host's members and the app's profile, so
+it is the same for every message in every conversation of the app until a
+Cortex build changes the profile. The board only grows: a
 turn adds its entry at the end. So each call's input starts with the
 previous call's, and the provider's prompt cache covers it. The prefix
-changes once per board summary.
+otherwise changes once per board summary.
 
 The instructions give the decision in order. A message that continues an
 exchange on the board goes to the agent that answered it: if the analyst has
@@ -112,10 +114,11 @@ plan`, the board shows the churn entry with `analyst` as its author, and the
 follow-up goes there. A job one of the agents does goes to that agent, judged
 by what it can do and the data it works from. Anything about workflows goes to
 the workflow manager. Everything else the companion answers: `what can you
-do?`, a greeting, a question the board already answers. When two agents fit
+do?`, a greeting, a question the board or the app's profile already answers.
+When two agents fit
 equally well, its answer asks which one.
 
-The companion knows only its prompt and the board. It answers only from
+The companion knows only its prompt, profile included, and the board. It answers only from
 them, and when they don't have the answer and no agent fits, it says so and
 says what the agents can help with.
 
@@ -291,8 +294,8 @@ host = HostBuilder().agent(AnalystAgent()).agent(ResearchAgent()).companion(Fron
 ```
 
 `instructions()` replaces the first part of the system prompt. The output
-paragraph and the agent list after it are the runtime's: the list comes from
-each agent's metadata, and the output paragraph matches the `{route, answer}`
+paragraph, the agent list and the app's profile after it are the runtime's:
+the list comes from each agent's metadata, and the output paragraph matches the `{route, answer}`
 schema. `decide` gets the message, the board as messages, the system prompt,
 the routes and the companion's model, and returns a `Route` to one of
 `ctx.routes` or an `Answer`. The runtime records each call `decide` makes
@@ -316,7 +319,8 @@ class FastDesk(CompanionSpec):
 ```
 
 The default `decide` then asks one question, which route the message takes,
-over the board's last 10 entries and the new message. Each agent's option is
+over the board's last 10 entries and the new message, without the app's
+profile. Each agent's option is
 described by its entry from the system prompt, and `companion` is one of the
 options. An agent route hands off with no LLM call. When `companion` wins,
 the reply is a fixed one that lists the agents and how to name one. The
