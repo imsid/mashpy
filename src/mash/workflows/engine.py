@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from mash.runtime.structured_output import serialize_structured_output
+from mash.storage.tasks import cancel_and_wait
 
 from .agents import collect_terminal_payload, post_inline_agent_request
 from .definition import (
@@ -701,14 +702,10 @@ class WorkflowRunner:
 
     async def close(self) -> None:
         if self._scheduler is not None:
-            self._scheduler.cancel()
-            await asyncio.gather(self._scheduler, return_exceptions=True)
+            await cancel_and_wait([self._scheduler])
             self._scheduler = None
-        tasks = list(self._tasks.values())
-        for task in tasks:
-            task.cancel()
         # A cancelled run stays running in the store; the next start continues it.
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await cancel_and_wait(list(self._tasks.values()))
         self._tasks.clear()
         self._cancels.clear()
 

@@ -35,6 +35,7 @@ from mash.runtime.client import (
 )
 from mash.runtime.events import RuntimeEventType
 from mash.runtime.requests import pending_interactions
+from mash.storage.tasks import cancel_and_wait
 
 from .models import (
     CANCELLED,
@@ -158,11 +159,10 @@ class EventService:
 
     async def close(self) -> None:
         self._started = False
-        tasks = list(self._watchers.values())
-        self._watchers.clear()
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # Again if one started the next event's before it stopped.
+        while self._watchers:
+            watchers, self._watchers = self._watchers, {}
+            await cancel_and_wait(watchers.values())
 
     # --- events --------------------------------------------------------------
 
