@@ -24,6 +24,7 @@ import time
 from typing import Any
 
 from .pool import acquire_pool, release_pool
+from .tasks import cancel_and_wait
 
 MASH_RETENTION_DAYS_ENV = "MASH_RETENTION_DAYS"
 PURGE_INTERVAL_SECONDS = 3600.0
@@ -191,8 +192,7 @@ class Retention:
     async def stop(self) -> None:
         task, self._task = self._task, None
         if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            await cancel_and_wait([task])
         if self._pool is not None:
             self._pool = None
             await release_pool(self._database_url)

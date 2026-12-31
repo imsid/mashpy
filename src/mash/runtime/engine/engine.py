@@ -27,6 +27,7 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any
 
+from ...storage.tasks import cancel_and_wait
 from ..events import RequestStatus, RuntimeEventType
 from ..factory import is_companion
 from ..requests import pending_interactions, saves_unanswered_turn
@@ -102,12 +103,9 @@ class RequestEngine:
                 logger.exception("could not recover request %s", request_id)
 
     async def close(self) -> None:
-        tasks = list(self._tasks.values())
-        for task in tasks:
-            task.cancel()
         # A cancelled task leaves its request running, so the next open
         # continues it.
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await cancel_and_wait(list(self._tasks.values()))
         self._tasks.clear()
         self._runs.clear()
 
