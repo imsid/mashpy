@@ -75,7 +75,10 @@ CREATE TABLE runtime_request (
     cache_read_tokens  BIGINT NOT NULL DEFAULT 0,
     cache_write_tokens BIGINT NOT NULL DEFAULT 0,
     app_id             TEXT,
-    policy_id          TEXT
+    policy_id          TEXT,
+    -- Input tokens of decision model calls (mash.model.kind = 'decision'), so
+    -- the admin can show them apart. They are counted in input_tokens as well.
+    decision_tokens    BIGINT NOT NULL DEFAULT 0
 );
 
 CREATE INDEX idx_runtime_request_activity
@@ -208,10 +211,12 @@ CREATE INDEX idx_memory_turns_workflow
 CREATE INDEX idx_memory_turns_workflow_run
     ON memory_turns (agent_id, workflow_run_id)
     WHERE workflow_run_id IS NOT NULL;
+-- Agents' searches match any word of the query by its English stem
+-- (mash/storage/text_search.py), so these indexes hold English stems.
 CREATE INDEX idx_memory_turns_user_message_tsv
-    ON memory_turns USING gin (to_tsvector('simple', COALESCE(user_message, '')));
+    ON memory_turns USING gin (to_tsvector('english', COALESCE(user_message, '')));
 CREATE INDEX idx_memory_turns_agent_response_tsv
-    ON memory_turns USING gin (to_tsvector('simple', COALESCE(agent_response, '')));
+    ON memory_turns USING gin (to_tsvector('english', COALESCE(agent_response, '')));
 
 CREATE TABLE memory_signals (
     trace_id     TEXT NOT NULL REFERENCES memory_turns (trace_id) ON DELETE CASCADE,
@@ -281,8 +286,9 @@ CREATE TABLE cortex_entry (
 
 CREATE INDEX idx_cortex_entry_app
     ON cortex_entry (app_id, updated_at DESC);
+-- English stems, as in the memory_turns search indexes.
 CREATE INDEX idx_cortex_entry_tsv
-    ON cortex_entry USING gin (to_tsvector('simple', topic || ' ' || content));
+    ON cortex_entry USING gin (to_tsvector('english', topic || ' ' || content));
 
 -- Workflows ------------------------------------------------------------------
 
@@ -306,16 +312,14 @@ CREATE TABLE workflow_runs (
     policy_id         TEXT,
     policy            JSONB,
     definition        JSONB NOT NULL,
-    schedule          JSONB,
-    tick              INTEGER NOT NULL DEFAULT 0,
-    next_tick_at      DOUBLE PRECISION,
-    exit_reason       TEXT,
-    max_attempts      INTEGER NOT NULL DEFAULT 1
+    max_attempts      INTEGER NOT NULL DEFAULT 1,
+    schedule_id       TEXT,
+    carry             JSONB
 );
 
 CREATE UNIQUE INDEX idx_workflow_runs_active_dedup
     ON workflow_runs (workflow_id, dedup_key)
-    WHERE dedup_key IS NOT NULL AND status IN ('queued', 'running', 'waiting');
+    WHERE dedup_key IS NOT NULL AND status IN ('queued', 'running');
 CREATE INDEX idx_workflow_runs_finished_at
     ON workflow_runs (finished_at)
     WHERE status IN ('completed', 'failed', 'cancelled');
@@ -329,10 +333,10 @@ CREATE INDEX idx_workflow_runs_status
     ON workflow_runs (status);
 CREATE INDEX idx_workflow_runs_unfinished
     ON workflow_runs (run_id)
-    WHERE status IN ('queued', 'running', 'waiting');
-CREATE INDEX idx_workflow_runs_waiting
-    ON workflow_runs (next_tick_at)
-    WHERE status = 'waiting';
+    WHERE status IN ('queued', 'running');
+CREATE INDEX idx_workflow_runs_schedule
+    ON workflow_runs (schedule_id, created_at DESC)
+    WHERE schedule_id IS NOT NULL;
 CREATE INDEX idx_workflow_runs_wf_created
     ON workflow_runs (workflow_id, created_at);
 
@@ -350,12 +354,11 @@ CREATE TABLE workflow_steps (
     agent_request_id TEXT,
     started_at       DOUBLE PRECISION,
     finished_at      DOUBLE PRECISION,
-    tick             INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (run_id, tick, step_id)
+    PRIMARY KEY (run_id, step_id)
 );
 
 CREATE INDEX idx_workflow_steps_run_ordinal
-    ON workflow_steps (run_id, tick, ordinal);
+    ON workflow_steps (run_id, ordinal);
 CREATE INDEX idx_workflow_steps_wf
     ON workflow_steps (workflow_id);
 
@@ -368,14 +371,49 @@ CREATE TABLE workflow_step_events (
     seq         INTEGER NOT NULL,
     at          DOUBLE PRECISION NOT NULL,
     payload     JSONB NOT NULL DEFAULT '{}'::jsonb,
-    tick        INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (run_id, tick, step_id, attempt, event_type)
+    PRIMARY KEY (run_id, step_id, attempt, event_type)
 );
 
 CREATE INDEX idx_workflow_step_events_run
     ON workflow_step_events (run_id, at, seq);
 CREATE INDEX idx_workflow_step_events_wf
     ON workflow_step_events (workflow_id, at);
+
+CREATE TABLE workflow_schedules (
+    schedule_id       TEXT PRIMARY KEY,
+    workflow_id       TEXT NOT NULL,
+    definition        JSONB NOT NULL,
+    workflow_input    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    max_attempts      INTEGER NOT NULL DEFAULT 1,
+    cron              TEXT NOT NULL,
+    until             DOUBLE PRECISION,
+    status            TEXT NOT NULL,
+    end_reason        TEXT,
+    next_fire_at      DOUBLE PRECISION,
+    fires             INTEGER NOT NULL DEFAULT 0,
+    failures          INTEGER NOT NULL DEFAULT 0,
+    last_run_id       TEXT,
+    settled_run_id    TEXT,
+    last_output       JSONB,
+    origin_session_id TEXT,
+    app_id            TEXT,
+    policy_id         TEXT,
+    dedup_key         TEXT,
+    created_at        DOUBLE PRECISION NOT NULL,
+    ended_at          DOUBLE PRECISION
+);
+
+CREATE UNIQUE INDEX idx_workflow_schedules_open_dedup
+    ON workflow_schedules (workflow_id, dedup_key)
+    WHERE dedup_key IS NOT NULL AND status IN ('active', 'paused');
+CREATE INDEX idx_workflow_schedules_due
+    ON workflow_schedules (next_fire_at)
+    WHERE status = 'active' AND next_fire_at IS NOT NULL;
+CREATE INDEX idx_workflow_schedules_origin_session
+    ON workflow_schedules (origin_session_id, created_at DESC)
+    WHERE origin_session_id IS NOT NULL;
+CREATE INDEX idx_workflow_schedules_wf_created
+    ON workflow_schedules (workflow_id, created_at DESC);
 
 -- Evals ----------------------------------------------------------------------
 
