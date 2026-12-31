@@ -678,6 +678,66 @@ def _sessions(host: FakeHost) -> None:
               completed("Lower."))
 
 
+def _traced(agent_id: str, ms: int, tools: int, cached: int, status: str = "completed") -> dict:
+    return {
+        "agent_id": agent_id,
+        "trace_id": f"t-{agent_id}",
+        "status": status,
+        "duration_ms": ms,
+        "step_count": 1,
+        "tool_call_count": tools,
+        "tokens": {"input_tokens": 2000, "output_tokens": 30, "cache_read_tokens": cached},
+    }
+
+
+def _trace_output(*requests: dict, status: str = "completed") -> tuple[str, list[str]]:
+    host = FakeHost()
+    analyzed: list[str] = []
+    tokens = {"input_tokens": 122_000, "output_tokens": 3100, "cache_read_tokens": 84_000}
+    host.list_messages = lambda session_id, limit: [
+        {
+            "message": "check my [email] and update my journal",
+            "status": status,
+            "duration_ms": 41_200,
+            "tokens": tokens,
+            "requests": list(requests),
+        }
+    ][:limit]
+
+    def analysis(agent_id: str, session_id: str, trace_id: str) -> dict:
+        analyzed.append(trace_id)
+        return {"analysis": {"timing": {"total_think_ms": 900, "pct_think": 90.0}}}
+
+    host.get_trace_analysis = analysis
+
+    async def script(d: ReplDriver) -> None:
+        await d.command("/trace")
+
+    return run(script, host).output, analyzed
+
+
+def test_trace_shows_every_agent_of_the_last_message() -> None:
+    output, analyzed = _trace_output(
+        _traced("companion", 700, 0, 0),
+        _traced("inbox", 12_000, 6, 1000, status="error"),
+        _traced("companion", 900, 0, 1500),
+        _traced("journal", 27_600, 24, 1000),
+    )
+    # The agents that did the work are broken down, not the companion.
+    assert analyzed == ["t-inbox", "t-journal"]
+    assert "check my [email] and update my journal  ✓ 41.20s" in output
+    rows = [line.split() for line in output.splitlines()]
+    assert ["Agent", "Time", "Steps", "Tools", "In", "Cached", "Out"] in rows
+    assert ["inbox", "✗", "12.00s", "1", "6", "2.0k", "1.0k", "30"] in rows
+    assert ["Total", "41.20s", "4", "30", "122k", "84k", "3.1k"] in rows
+
+
+def test_trace_breaks_down_the_companion_when_it_answered_alone() -> None:
+    output, analyzed = _trace_output(_traced("companion", 700, 0, 0), status="cancelled")
+    assert analyzed == ["t-companion"]
+    assert "cancelled" in output and "Total" not in output
+
+
 def test_every_agents_reply_prints_when_several_work_on_a_message() -> None:
     def accepted(agent_id: str) -> dict:
         return {"event": "request.accepted", "data": {"agent_id": agent_id}}

@@ -524,6 +524,40 @@ class _TestRuntimeStore:
         )
         return summaries[: max(1, int(limit))]
 
+    async def list_recent_messages(
+        self, session_id: str, *, limit: int = 5
+    ) -> list[dict[str, Any]]:
+        from mash.runtime.events.store.postgres.loaders import group_messages
+
+        requests = [r for r in reversed(await self.list_session_requests(session_id))]
+        roots = [r for r in requests if not r["parent_request_id"]][::-1][:limit]
+        rows = []
+        for root in roots:
+            for r in requests:
+                if root["request_id"] not in (r["request_id"], r["parent_request_id"]):
+                    continue
+                events = self._events_by_request[r["request_id"]]
+                ends = [e for e in events if e.event_type == "invoke_agent.end"]
+                row = {
+                    **r,
+                    "root_request_id": root["request_id"],
+                    "event_status": None,
+                    "trace_id": events[0].trace_id,
+                    "status": {"failed": "error", "running": "in_progress"}.get(
+                        r["status"], r["status"]
+                    ),
+                    "ended_at": ends[0].created_at if ends else None,
+                    "latest_event_at": events[-1].created_at,
+                    "step_count": sum(e.event_type == "mash.step.end" for e in events),
+                    "tool_call_count": sum(e.event_type == "execute_tool.end" for e in events),
+                    "tool_error_count": 0,
+                    **dict.fromkeys(
+                        ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"), 0
+                    ),
+                }
+                rows.append(row)
+        return group_messages(rows)
+
     async def session_usage(self, session_id: str) -> dict[str, Any]:
         async with self._lock:
             states = dict(self._request_state)

@@ -91,10 +91,10 @@ streams the steps.
 
 ## Watching it run
 
-After any answer, `/trace` shows where the time went: the timing breakdown,
-per-tool stats, and slowest operations from [the trace
-post](reading-a-trace.md). For a routed question the companion's request and
-the routed request are separate traces, so you can see how much latency
+After any answer, `/trace` shows where the time went: a row for the companion
+and one for each agent that worked on the question, then each agent's timing
+breakdown, per-tool stats, and slowest operations from [the trace
+post](reading-a-trace.md). So you can see how much latency
 belonged to the builder. The host
 also serves the admin dashboard, with the trace drawer and span tree, at
 `http://127.0.0.1:8000/admin`.
@@ -109,7 +109,7 @@ also serves the admin dashboard, with the trace drawer and span tree, at
 | REPL command | What it does |
 |---|---|
 | `/agents`, `/tools` | the host's agents, and their tools and skills |
-| `/trace [N]` | latency analysis of recent requests |
+| `/trace [N]` | time and tokens of recent messages, by agent |
 | `/workflow list\|run\|runs\|status\|cancel` | run the host's workflows, and see this conversation's runs |
 | `/new`, `/resume` | a new session, or an earlier one |
 | `/help`, `/clear`, `/exit` | shell basics |

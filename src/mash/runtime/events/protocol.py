@@ -152,6 +152,14 @@ class RuntimeStore(Protocol):
         limit: int = 5,
     ) -> list[dict[str, Any]]: ...
 
+    async def list_recent_messages(
+        self, session_id: str, *, limit: int = 5
+    ) -> list[dict[str, Any]]:
+        """The session's latest messages, newest first: each with its status,
+        duration and tokens, and ``requests``, every request it took, in order,
+        with its agent, trace id, duration, step and tool counts and tokens."""
+        ...
+
     async def list_thought_traces(
         self, agent_id: str | None = None, *, limit: int = 50, trace_id: str | None = None,
     ) -> list[dict[str, Any]]: ...

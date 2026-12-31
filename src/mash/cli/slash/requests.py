@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from rich.markup import escape
+
+from mash.agents.companion import COMPANION_AGENT_ID
+
 from ..commands import Command
+from ..render import clip, fmt_tokens
 from .groups import GROUP_REQUESTS
 
 
@@ -20,38 +25,60 @@ def _fmt_status(status: str) -> str:
     return status
 
 
+def _render_message(renderer, message: dict) -> None:
+    """The message, how it ended, and one row per request it took."""
+    status = str(message.get("status") or "unknown")
+    renderer.section(
+        f"{escape(clip(str(message.get('message') or ''), 72))}  "
+        f"{_fmt_status(status)} {_fmt_ms(message.get('duration_ms') or 0)}"
+    )
+
+    def cells(name: str, row: dict) -> list[str]:
+        tokens = row.get("tokens") or {}
+        return [
+            name,
+            _fmt_ms(row.get("duration_ms") or 0),
+            str(row.get("step_count") or 0),
+            str(row.get("tool_call_count") or 0),
+            fmt_tokens(int(tokens.get("input_tokens") or 0)),
+            fmt_tokens(int(tokens.get("cache_read_tokens") or 0)),
+            fmt_tokens(int(tokens.get("output_tokens") or 0)),
+        ]
+
+    requests = message.get("requests") or []
+    rows = []
+    for request in requests:
+        name = str(request.get("agent_id") or "")
+        request_status = str(request.get("status") or "")
+        if request_status != "completed":
+            name += f" {_fmt_status(request_status)}"
+        rows.append(cells(name, request))
+    total = {
+        **message,
+        "step_count": sum(int(r.get("step_count") or 0) for r in requests),
+        "tool_call_count": sum(int(r.get("tool_call_count") or 0) for r in requests),
+    }
+    renderer.table(
+        ["Agent", "Time", "Steps", "Tools", "In", "Cached", "Out"],
+        rows,
+        numeric=6,
+        footer=cells("Total", total) if len(rows) > 1 else None,
+    )
+
+
+def _broken_down(message: dict) -> list[dict]:
+    """The requests whose analysis ``/trace`` shows: the agents' that worked on
+    the message, or the companion's when it answered alone."""
+    requests = message.get("requests") or []
+    return [r for r in requests if r.get("agent_id") != COMPANION_AGENT_ID] or requests
+
+
 def _render_trace(renderer, data: dict) -> None:
-    prefix = ""
     analysis = data.get("analysis") or {}
     timing = analysis.get("timing") or {}
-    tokens = data.get("tokens") or {}
-    counts = data.get("counts") or {}
-
-    if not counts:
-        counts = {
-            "step_count": analysis.get("step_count", 0),
-            "tool_call_count": analysis.get("tool_call_count", 0),
-        }
-    if not tokens:
-        tokens = {
-            "input_tokens": analysis.get("input_tokens", 0),
-            "output_tokens": analysis.get("output_tokens", 0),
-        }
-
-    total_ms = timing.get("total_duration_ms", 0)
-    status = data.get("status", "unknown")
-    total_tokens = tokens.get("input_tokens", 0) + tokens.get("output_tokens", 0)
 
     def _p(text: str) -> None:
-        renderer.print(f"{prefix}{text}")
-
-    _p(
-        f"  {_fmt_status(status)}  {_fmt_ms(total_ms)}"
-        f"  |  {counts.get('step_count', 0)} steps"
-        f"  {counts.get('tool_call_count', 0)} tool calls"
-        f"  {total_tokens} tokens"
-    )
-    _p("")
+        renderer.print(text)
 
     segments = [
         ("chat", timing.get("total_think_ms", 0), timing.get("pct_think", 0)),
@@ -130,43 +157,35 @@ def register(shell) -> None:
                 count = int(args[0])
             except ValueError:
                 ctx.renderer.error(
-                    "Usage: /trace [N]  (N = number of recent traces, default 1)"
+                    "Usage: /trace [N]  (N = number of recent messages, default 1)"
                 )
                 return
         if count < 1:
             ctx.renderer.error("N must be at least 1")
             return
 
-        traces = ctx.client.list_traces(ctx.agent_id, ctx.session_id, limit=count)
-        if not traces:
-            ctx.renderer.warn("No traces found for this session.")
+        messages = ctx.client.list_messages(ctx.session_id, limit=count)
+        if not messages:
+            ctx.renderer.warn("No messages found for this session.")
             return
 
-        for i, trace_summary in enumerate(traces):
-            trace_id = str(trace_summary.get("trace_id") or "")
-            if not trace_id:
-                continue
-
-            if i > 0:
-                ctx.renderer.print("")
-
-            try:
-                data = ctx.client.get_trace_analysis(
-                    ctx.agent_id, ctx.session_id, trace_id
-                )
-            except Exception as exc:
-                ctx.renderer.error(
-                    f"Failed to load analysis for trace {trace_id}: {exc}"
-                )
-                continue
-
-            ctx.renderer.info(f"Trace {trace_id}")
-            _render_trace(ctx.renderer, data)
+        for message in messages:
+            _render_message(ctx.renderer, message)
+            for request in _broken_down(message):
+                agent_id = str(request.get("agent_id") or "")
+                trace_id = str(request.get("trace_id") or "")
+                ctx.renderer.section(f"{agent_id}  trace {trace_id}")
+                try:
+                    data = ctx.client.get_trace_analysis(agent_id, ctx.session_id, trace_id)
+                except Exception as exc:
+                    ctx.renderer.error(f"Failed to load analysis for trace {trace_id}: {exc}")
+                    continue
+                _render_trace(ctx.renderer, data)
 
     add("retry", "Run the last request again", retry_command, GROUP_REQUESTS)
     add(
         "trace",
-        "Timing and tool statistics of recent requests (/trace [n])",
+        "Where the time and tokens of recent messages went (/trace [n])",
         trace_command,
         GROUP_REQUESTS,
     )

@@ -87,6 +87,24 @@ def _cancel(client: TestClient, agent_id: str, request_id: str) -> dict:
     return client.portal.call(host.cancel_with_children, agent_id, request_id)
 
 
+def test_a_sessions_messages_hold_their_requests() -> None:
+    with _client() as client:
+        _seed_family(client)
+
+        body = client.get("/api/v1/telemetry/messages", params={"session_id": "s-1"}).json()["data"]
+
+        family = next(m for m in body["messages"] if m["request_id"] == "parent")
+        assert [(r["request_id"], r["agent_id"], r["trace_id"]) for r in family["requests"]] == [
+            ("parent", "primary", "trace-parent"),
+            ("child-a", "research", "trace-child-a"),
+            ("child-b", "primary", "trace-child-b"),
+            ("child-done", "research", "trace-child-done"),
+        ]
+        assert family["message"] == "parent"
+        blank = client.get("/api/v1/telemetry/messages", params={"session_id": " "})
+        assert blank.status_code == 400
+
+
 def test_cancelling_a_parent_cancels_its_running_children() -> None:
     with _client() as client:
         _seed_family(client)

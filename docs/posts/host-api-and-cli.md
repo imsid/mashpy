@@ -60,6 +60,7 @@ Events in a session run one at a time, in arrival order, each as one request on 
 | Path (under `/api/v1/telemetry`) | Purpose |
 |---|---|
 | `GET /events` | recent runtime events, paginated by cursor |
+| `GET /messages` | a session's recent messages, each with every request it took |
 | `GET /traces` | recent trace summaries |
 | `GET /trace/analysis` | span tree and timing breakdown for one trace |
 | `GET /usage` | token and request usage aggregated by time bucket |
@@ -91,7 +92,7 @@ The `mash` CLI is built entirely on this client. Nothing in it has a private pat
 | `/new`, `/resume` | start a new session, or pick an earlier one to go on in |
 | `/agents`, `/tools` | the host's agents, and their tools and skills |
 | `/retry` | send the last message again as a new event |
-| `/trace [N]` | trace analysis for recent traces |
+| `/trace [N]` | time and tokens of recent messages, by agent |
 | `/feedback <message>` | record a note or bug report for the session |
 | `/workflow list|run|runs|status|resume|cancel` | workflow operations |
 | `/help`, `/clear`, `/exit` | shell basics |

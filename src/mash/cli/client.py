@@ -755,6 +755,16 @@ class MashHostClient:
             return []
         return traces
 
+    def list_messages(self, session_id: str, limit: int = 5) -> list[dict[str, Any]]:
+        """The session's latest messages, newest first, each with its requests."""
+        response = self._request(
+            "GET",
+            "/api/v1/telemetry/messages",
+            query={"session_id": session_id, "limit": limit},
+        )
+        messages = response.json()["data"].get("messages")
+        return messages if isinstance(messages, list) else []
+
     def get_trace_analysis(
         self,
         agent_id: str,

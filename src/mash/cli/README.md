@@ -232,7 +232,7 @@ Session
 Requests
 
 - `/retry`: send the last message again as a new event and follow it.
-- `/trace [N]`: show trace analysis for the N most recent traces (default 1). Renders timing breakdown, tool stats, and slowest operations for each trace.
+- `/trace [N]`: where the time and tokens of the N most recent messages went (default 1). For each message, a table of every request it took, the companion's and each agent's, with time, steps, tool calls, and input, cached and output tokens; input counts cached tokens. Then the timing breakdown, tool stats and slowest operations of each agent that worked on it, or of the companion when it answered alone.
 
 Deployment
 
