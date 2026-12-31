@@ -194,11 +194,12 @@ chunks; the authoritative text arrives on `request.completed`.
 
 ## Cancel
 
-`POST /sessions/{sid}/events/{eid}/cancel` cancels the event's requests on
-the companion and on the agent it routed to. A request stops at its next step
+`POST /sessions/{sid}/events/{eid}/cancel` cancels the companion's
+request, or the request it routed to once there is one. A request stops at its next step
 boundary: the step in flight finishes and appends its events first, so a tool
 call that already started completes and its result is recorded. A request
-waiting on an interaction has it closed as cancelled.
+waiting on an interaction has it closed as cancelled. The user's message stays
+on the board in a `<cancelled_request>` entry, so a follow-up can refer to it.
 
 One request's log, cancelled while the model call after the seventh tool call
 was in flight:

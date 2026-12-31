@@ -22,6 +22,7 @@
 - An event that names an agent (`route_to`) and a workflow run's exit event (`source` `workflow`, to the workflow manager) are routed with no board read and no model call.
 - Only the workflow manager has workflow tools and calls the `/h2a` workflow routes.
 - A routed request reads the board at context load and records the position read; recovery rebuilds from that position.
+- A cancelled conversation request leaves one board entry, saved before the cancel is announced; a cancel never leaves the request it routed to running.
 - A routed request never compacts on its own; the companion writes the board's one summary.
 - Interactions (approval/info/choice/browser) wait in the request loop; the answer is the `mash.interaction.end` event, so a recovered loop finds it.
 - Every event a step appends has a dedupe key, so a step that runs twice after a crash appends nothing twice.

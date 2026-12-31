@@ -124,6 +124,15 @@ message as a failed board entry with `persist_failed_turn`: no reply, and the
 error in its metadata. The board shows it to the model in a
 `<failed_request>` block before the next user message, so "try again" refers
 to it. A workflow task's failure saves no turn.
+
+`cancel_request` does the same for a cancelled request, with
+`persist_cancelled_turn` and a `<cancelled_request>` block. It saves the entry
+before it records the cancel, since the user may post the session's next
+message at once. One message leaves one entry: a companion request that has
+handed its message off isn't cancelled itself, and the routed request, which
+the host cancels next, writes the entry. A cancel waits for a handoff that is
+being posted, so it never misses the request that handoff starts.
+
 Planning and tool steps first retry transient errors in process with
 `retry_transient(...)` from [`../errors.py`](../errors.py).
 

@@ -870,7 +870,8 @@ class _TestMemoryStore:
             for t in self._turns
             if t.get("app_id") == app_id
             and t.get("workflow_id") is None
-            and (t.get("metadata") or {}).get("type") != "failed_request"
+            and (t.get("metadata") or {}).get("type")
+            not in ("failed_request", "cancelled_request")
             and (t.get("metadata") or {}).get("source") != "workflow"
             and float(t.get("created_at") or 0.0) > after
         ]

@@ -408,7 +408,7 @@ lifecycle.
   - agent registrations (each a member or not), member workflows, one `AgentClient` per agent (from the configured `AgentProvider` at `start()`), and the `SandboxManager` when the host has sandboxes. The host runs no agent runtimes
   - `members()`, `member_agent_ids()`, `member_workflow_ids()`, `describe()`: what the companion routes among
   - the `EventService` (`mash.sessions.service`), started by `start_events()` once workflow recovery has run. It takes new events, dequeues each session's oldest queued event onto the companion with `submit_request(..., request_id=, policy=)`, and keeps one watcher per started event that follows the companion's request, then the request it routed to, and copies the outcome onto the event. On start it watches every started event and dequeues every session with queued events
-  - `cancel_with_children(agent_id, request_id)`: cancels a request and its running children: the request the companion routed to
+  - `cancel_with_children(agent_id, request_id)`: cancels a request and its running children: the request the companion routed to. A companion request that has handed its message off ends with `routed` instead
 
 - `host/builder.py`
   - `HostBuilder`
@@ -744,7 +744,7 @@ There are three layers of failure handling, each covering a different scenario:
 |---|---|---|
 | Transient error (rate limit, timeout, network) | `retry_transient()` — in-process, immediate, with backoff | None — automatic |
 | Retries exhausted or terminal error | `REQUEST_FAILED` emitted; the event closes `failed`. The companion's request, or the one it routed, saves its message as a failed board entry, which the next request reads with the error | Post the message again as a new event |
-| Cancelled | `REQUEST_CANCELLED` emitted; the event closes `cancelled` | Post the message again as a new event |
+| Cancelled | `REQUEST_CANCELLED` emitted, after a board entry marks the message cancelled; the event closes `cancelled` | Post the message again as a new event |
 | Final step with no answer (no text and no tool call, at any stop reason) | Retried once from the step's context; a second empty reply raises `EmptyResponseError`, `REQUEST_FAILED` with `error_code=empty_response` and the stop reason and provider `finish_status` in the message | Read `finish_status` on the step's `chat.end` or in the error; raise `max_tokens` if it was the token limit |
 | Step budget exhausted (`max_steps`) | `REQUEST_FAILED` with `error_code=max_steps_exhausted`, `stop_reason=max_steps` | Raise `max_steps` or narrow the task |
 | Process crash (OOM, kill, hardware) | The restarted process continues it from its events | None; after 10 recoveries it fails with `error_type=recovery_limit` |
@@ -763,7 +763,7 @@ There are three layers of failure handling, each covering a different scenario:
 
 - `get_request_status(request_id)` reads the request's status from `runtime_request`: `running`, `completed`, `failed` or `cancelled`. A `running` request whose stream has gone quiet after a crash continues when its agent's process restarts.
 
-- `cancel_request(request_id)` acks a pending interaction as cancelled, emits `REQUEST_CANCELLED`, and stops the loop at the next step boundary; the step in flight finishes and appends its events. A new request on the same session starts only once that step is done, so the two never run in one session at once. Idempotent on a request that is already terminal.
+- `cancel_request(request_id)` acks a pending interaction as cancelled, stops the loop at the next step boundary, saves a conversation request's message as a cancelled board entry and emits `REQUEST_CANCELLED`; the step in flight finishes and appends its events. A new request on the same session starts only once that step is done, so the two never run in one session at once. Idempotent on a request that is already terminal.
 
 On the host, `GET /api/v1/agent/{agent_id}/request/{request_id}/status` and `GET /api/v1/agent/{agent_id}/trace/{trace_id}/status` read a request's status. Cancelling goes through the event (`POST /api/v1/sessions/{session_id}/events/{event_id}/cancel`): `Host.cancel_with_children` cancels the companion's request and its running children, the routed request among them, each through its own agent, skipping a child that fails to cancel. `GET /api/v1/agent/{agent_id}/sessions/{session_id}/requests` lists a session's requests newest first, filtered by `status` and `started_by`.
 

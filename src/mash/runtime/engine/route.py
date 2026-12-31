@@ -302,7 +302,10 @@ class Router:
             answer = str(output.get("answer") or "").strip()
             if not answer:
                 raise RuntimeError("the companion chose to answer but wrote no answer")
+            # A cancel saves the message as cancelled; no answer follows it.
+            self.run._check_cancelled()
             await self._write_answer(answer)
+            self.run._check_cancelled()
             await self._complete(answer)
             return
         await self._hand_off(choice, "companion")
@@ -466,21 +469,24 @@ class Router:
             parent["event_session_id"] = metadata["event_session_id"]
         if metadata.get("source"):
             parent["source"] = metadata["source"]
-        # A cancel that came while the companion decided stops it here,
-        # before it starts a request no one would cancel.
-        run._check_cancelled()
         client = self.access.get_client(agent_id)
-        await retry_transient(
-            lambda: client.post_request(
-                run.message,
-                session_id=run.session_id,
-                structured_output=metadata.get("structured_output_request"),
-                metadata=metadata.get("metadata") or None,
-                request_id=request_id,
-                context=metadata.get("context"),
-                parent=parent,
-            )
-        )
+
+        async def post() -> None:
+            async with run.handoff:
+                # A cancel that came while the companion decided stops it here,
+                # before it starts a request no one would cancel.
+                run._check_cancelled()
+                await client.post_request(
+                    run.message,
+                    session_id=run.session_id,
+                    structured_output=metadata.get("structured_output_request"),
+                    metadata=metadata.get("metadata") or None,
+                    request_id=request_id,
+                    context=metadata.get("context"),
+                    parent=parent,
+                )
+
+        await retry_transient(post)
         await self._complete(
             "", {"routed": {"agent_id": agent_id, "request_id": request_id, "picked_by": picked_by}}
         )

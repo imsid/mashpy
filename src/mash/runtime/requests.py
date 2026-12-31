@@ -157,6 +157,13 @@ def is_conversation_request(request_metadata: dict[str, Any] | None) -> bool:
     return isinstance(parent, dict) and parent.get("kind") == "conversation"
 
 
+def saves_unanswered_turn(request_metadata: dict[str, Any] | None) -> bool:
+    """Whether the request's message is saved as a turn when it fails or is
+    cancelled: one the user's message started, which is the companion's or the
+    one it routed. A workflow task's end reaches its run instead."""
+    return not (request_metadata or {}).get("parent") or is_conversation_request(request_metadata)
+
+
 async def get_accepted_request(
     self: "AgentRuntime",
     request_id: str,

@@ -15,7 +15,7 @@ from ..core.context import (
     ToolCall,
 )
 from ..core.context import ToolResult as ContextToolResult
-from ..memory.failed_turns import format_failed_request, is_failed_turn
+from ..memory.failed_turns import format_unanswered_request, is_unanswered_turn
 from ..memory.board import board_label, compact_board
 from ..memory.store import BOARD_SUMMARY
 from ..otel import semconv
@@ -173,7 +173,7 @@ def last_entries(entries: list[dict[str, Any]], count: int | None) -> list[dict[
 
 def decision_board(entries: list[dict[str, Any]], count: int | None) -> list[Message]:
     """The board a decision request reads, as messages: the latest summary and
-    the last ``count`` entries. A failed entry's note that would go before the
+    the last ``count`` entries. A failed or cancelled entry's note that would go before the
     next user message ends the list as a user message of its own."""
     messages, pending = board_messages(last_entries(entries, count))
     if pending:
@@ -185,8 +185,8 @@ def board_messages(entries: list[dict[str, Any]]) -> tuple[list[Message], str]:
     """The board as messages, and the text that goes before the next user message.
 
     Each entry is a user message headed by its label, then its reply. A
-    failed entry has no reply; its label and error go before the next user
-    message. Labels sit only in user messages, so the model does not copy them
+    failed or cancelled entry has no reply; its label and what happened go
+    before the next user message. Labels sit only in user messages, so the model does not copy them
     into its replies.
     """
     messages: list[Message] = []
@@ -197,8 +197,8 @@ def board_messages(entries: list[dict[str, Any]]) -> tuple[list[Message], str]:
         user_text = str(entry.get("user_message") or "")
         reply = str(entry.get("agent_response") or "")
         source = {"source": "board", "seq": entry.get("seq"), "trace_id": entry.get("trace_id")}
-        if is_failed_turn(entry):
-            pending = _blocks(pending, label, format_failed_request(user_text, meta))
+        if is_unanswered_turn(entry):
+            pending = _blocks(pending, label, format_unanswered_request(entry))
             continue
         if meta.get("type") == BOARD_SUMMARY:
             user_text = ""

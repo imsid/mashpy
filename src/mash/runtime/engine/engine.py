@@ -9,8 +9,10 @@ the engine holds nothing that a restart would lose:
 - At most ``MASH_AGENT_MAX_RUNNING`` requests (default 32) work at once; the
   others wait for a slot, recovered requests included. A request gives its
   slot back while it waits on the user.
-- ``cancel_request`` records the request cancelled and stops its loop at the
-  next step boundary.
+- ``cancel_request`` stops the request's loop at the next step boundary, saves
+  its message as a cancelled turn and records it cancelled. A companion
+  request that has handed its message off is left to end; the cancel is for
+  the request it started.
 - ``continue_request`` runs a request on from its events; recovery
   calls it for each running request when the engine opens.
 - ``answer_interaction`` checks the answer against the interaction's schema,
@@ -20,18 +22,21 @@ the engine holds nothing that a restart would lose:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from typing import TYPE_CHECKING, Any
 
 from ..events import RequestStatus, RuntimeEventType
-from ..requests import pending_interactions
+from ..factory import is_companion
+from ..requests import pending_interactions, saves_unanswered_turn
 from .loop import RequestRun
 from .steps import (
     emit_interaction_ack,
     emit_request_cancelled,
     fail_request,
     interaction_response_error,
+    persist_cancelled_turn,
 )
 
 if TYPE_CHECKING:
@@ -173,6 +178,20 @@ class RequestEngine:
                 "message": "request is already in a terminal state",
             }
         run = self._runs.get(request_id)
+        if is_companion(self._runtime):
+            # A handoff being posted finishes first; none starts after this.
+            async with run.handoff if run is not None else contextlib.nullcontext():
+                if await self._store.list_child_requests(request_id):
+                    # The routed request answers the message now, and writes its
+                    # one board entry. The companion's request only has to end
+                    # with ``routed``, which is how the event finds that request.
+                    return {
+                        "request_id": request_id,
+                        "status": status.value,
+                        "message": "request has handed its message off",
+                    }
+                if run is not None:
+                    run.cancel()
         events = await self._store.list_request_events(request_id)
         trace_id = next((e.trace_id for e in events if e.trace_id), None)
         session_id = next((e.session_id for e in events if e.session_id), None)
@@ -187,10 +206,13 @@ class RequestEngine:
                 response=None,
                 cancelled=True,
             )
-        await emit_request_cancelled(self._runtime, request_id, session_id, trace_id)
         if run is not None:
-            # The step running now finishes; the loop stops before the next.
+            # The step running now finishes; the loop stops before the next. It
+            # stops before the turn is saved, so it can't complete the request
+            # with a reply the board doesn't have.
             run.cancel()
+        await self._save_cancelled_turn(request_id, session_id, trace_id)
+        await emit_request_cancelled(self._runtime, request_id, session_id, trace_id)
         return {
             "request_id": request_id,
             "status": RequestStatus.CANCELLED.value,
@@ -244,6 +266,26 @@ class RequestEngine:
             run.wake_interaction(interaction_id)
 
     # --- internals -----------------------------------------------------------
+
+    async def _save_cancelled_turn(
+        self, request_id: str, session_id: str | None, trace_id: str | None
+    ) -> None:
+        """Save the request's message as a cancelled turn, before the cancel is
+        announced: the user may post the session's next message at once."""
+        try:
+            accepted = await self._accepted(request_id)
+            if not session_id or not saves_unanswered_turn(accepted["request_metadata"]):
+                return
+            await persist_cancelled_turn(
+                self._runtime,
+                session_id,
+                trace_id,
+                accepted["message"],
+                accepted["request_metadata"],
+            )
+        except Exception:
+            # The cancel still happens; only the replayed turn is lost.
+            logger.exception("could not save the cancelled turn of request %s", request_id)
 
     async def _accepted(self, request_id: str) -> dict[str, Any]:
         events = await self._store.list_request_events(request_id)

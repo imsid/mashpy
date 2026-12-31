@@ -324,6 +324,9 @@ class Host:
     async def cancel_with_children(self, agent_id: str, request_id: str) -> dict[str, Any]:
         """Cancel a request through its agent, then cancel its running children.
 
+        A companion request that has handed its message off isn't cancelled
+        itself: it ends with ``routed``, and the event ends as its child does.
+
         A child is the request the companion's request routed the message to,
         cancelled through the client for its own agent. A routed request starts
         no requests of its own, so there is no further level to walk. A child that

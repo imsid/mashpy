@@ -16,7 +16,7 @@ from ...core.context import Context, MessageRole, Response, ToolCall
 from ...core.context import ToolResult as ContextToolResult
 from ...core.llm.types import LLMContentBlock, LLMMessage, LLMRequest
 from ...memory.board import entry_tokens
-from ...memory.failed_turns import failed_turn_metadata
+from ...memory.failed_turns import cancelled_turn_metadata, failed_turn_metadata
 from ...logging.trace_context import (
     bound_loop_index,
     get_workflow_id,
@@ -1242,9 +1242,47 @@ async def persist_failed_turn(
     """Save a failed request's user message as a turn with no reply.
 
     Replay shows the message and the error before the next user message, so
-    "try again" refers to this request. It carries over the latest turn's
-    context size, since the failed request leaves the session's context as it
-    was.
+    "try again" refers to this request.
+    """
+    await _persist_unanswered_turn(
+        runtime,
+        session_id,
+        trace_id,
+        message,
+        failed_turn_metadata(error_payload),
+        request_metadata,
+    )
+
+
+async def persist_cancelled_turn(
+    runtime: "AgentRuntime",
+    session_id: str,
+    trace_id: str | None,
+    message: str,
+    request_metadata: dict[str, Any],
+) -> None:
+    """Save a cancelled request's user message as a turn with no reply.
+
+    Replay shows it before the next user message, as stopped by the user.
+    """
+    await _persist_unanswered_turn(
+        runtime, session_id, trace_id, message, cancelled_turn_metadata(), request_metadata
+    )
+
+
+async def _persist_unanswered_turn(
+    runtime: "AgentRuntime",
+    session_id: str,
+    trace_id: str | None,
+    message: str,
+    marker: dict[str, Any],
+    request_metadata: dict[str, Any],
+) -> None:
+    """Save the message with no reply, marked by ``marker``, unless the
+    request's turn is saved already.
+
+    It carries over the latest turn's context size, since the request leaves
+    the session's context as it was.
     """
     resolved_trace_id = str(trace_id or uuid.uuid4())
     latest_turns = await runtime.store.get_turns(
@@ -1252,10 +1290,10 @@ async def persist_failed_turn(
     )
     latest_turn = latest_turns[-1] if latest_turns else None
     if latest_turn is not None and str(latest_turn.get("trace_id")) == resolved_trace_id:
-        # The request failed after its turn was saved.
+        # The request ended after its turn was saved.
         return
     metadata = dict(request_metadata or {})
-    metadata.update(failed_turn_metadata(error_payload))
+    metadata.update(marker)
     metadata["trace_id"] = resolved_trace_id
     metadata["token_usage"] = {}
     await runtime.store.append_entry(

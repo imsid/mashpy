@@ -1184,6 +1184,17 @@
               },
               {
                 "flags": [
+                  "--reuse-port"
+                ],
+                "name": "reuse_port",
+                "help": "Bind with SO_REUSEPORT, beside the socket the host holds the port with",
+                "positional": false,
+                "required": false,
+                "default": false,
+                "choices": null
+              },
+              {
+                "flags": [
                   "--database-url"
                 ],
                 "name": "runtime_database_url",

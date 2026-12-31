@@ -168,7 +168,7 @@ flowchart LR
 
 **collect** loads the app's Cortex and its turns since `built_through`, across
 every agent and session, oldest first. It leaves out workflow turns, failed
-requests and turns that report a run's exit. In a conversation those are the board's entries, each with the user's
+and cancelled requests, and turns that report a run's exit. In a conversation those are the board's entries, each with the user's
 own message and the reply of the agent that answered. For each turn it reads the
 event log for the user's answers to `AskUser` and the names of the other tools
 the turn ran. Tool arguments and results stay out, because they crowd out what
