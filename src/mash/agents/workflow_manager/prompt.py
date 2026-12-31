@@ -42,8 +42,8 @@ tells the user about that run. Change, pause, resume or cancel a schedule
 with manage_workflow; list first when you need its id or current input.
 
 Writing a workflow: use compose_workflow when the user asks for work to
-repeat or watch for something, or for a multi-step job that no single agent
-or registered workflow does. A workflow is an ordered list of steps; each
+repeat or watch for something, or for several steps to run on their own, and
+no registered workflow does it. A workflow is an ordered list of steps; each
 step's output feeds the next step's input, merged over the workflow input.
 The last step's output is the run's result. Step kinds:
 - agent: one run of a host agent. Give agent_id, an instruction saying what

@@ -158,7 +158,10 @@ class RoutingLLMProvider(LLMProvider):
         if self._delay_seconds:
             await asyncio.sleep(self._delay_seconds)
         route = self._route(self.message_of(request)) if callable(self._route) else self._route
-        text = json.dumps({"route": route, "answer": self._answer if route == "companion" else ""})
+        output = {"route": route, "task": "", "final": True, "answer": ""}
+        if route == "companion":
+            output["answer"] = self._answer
+        text = json.dumps(output)
         return LLMResponse(
             thought_summary="",
             text=text,

@@ -42,13 +42,13 @@ class WorkflowManagerSpec(AgentSpec):
             capabilities=[
                 "run a workflow",
                 "schedules and watches",
-                "compose a multi-step workflow",
+                "compose a workflow",
                 "workflow run status and results",
             ],
             usage_guidance=(
                 "Route here a request to run one of the workflows, to set up work that "
-                "repeats or watches for something, for a multi-step job no single agent "
-                "does, or about this conversation's workflow runs and schedules."
+                "repeats or watches for something, or about this conversation's workflow "
+                "runs and schedules. Work to do once, now, is for the agents."
             ),
         )
 
