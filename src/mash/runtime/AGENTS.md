@@ -17,6 +17,7 @@
 - `AgentRuntime` receives stores via constructor injection — it never creates or closes them.
 - `Host` owns shared store instances and their lifecycle; `AgentServer` owns its own.
 - Runtime servers and clients preserve the current host/session contracts.
+- A message's requests form one chain: a decision ends before its agent's request does its work, and the next decision starts after it. Every one carries `root_request_id`, the first companion request's id; ids derive from it, and board entries are stamped with it.
 - A routed request's id is derived from the companion's request id (`routed_request_id`), and it runs in the companion's session.
 - The companion's call records its output as an event with a dedupe key, so a recovered companion request makes no model call twice and starts no routed request twice.
 - An event that names an agent (`route_to`) and a workflow run's exit event (`source` `workflow`, to the workflow manager) are routed with no board read and no model call.

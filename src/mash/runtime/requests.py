@@ -101,8 +101,13 @@ def parent_request_metadata(parent: Any, *, agent_id: str) -> dict[str, Any]:
         }
         if normalized["started_by"] != normalized["agent_id"]:
             raise ValueError("parent.started_by must be parent.agent_id")
-        if normalized["parent_request_id"] != normalized["request_id"]:
-            raise ValueError("parent.parent_request_id must be parent.request_id")
+        # The loop's first companion request is the parent of every request in
+        # it; ``request_id`` is the decision that started this one.
+        root = parent.get("root_request_id") or normalized["request_id"]
+        if normalized["parent_request_id"] != root:
+            raise ValueError("parent.parent_request_id must be the loop's first request")
+        loop = loop_metadata({"root_request_id": root, "step": parent.get("step", 1)})
+        normalized.update(loop)
         _copy_event_session(parent, normalized)
         route = parent.get("route")
         if route is not None and not isinstance(route, dict):
@@ -113,6 +118,7 @@ def parent_request_metadata(parent: Any, *, agent_id: str) -> dict[str, Any]:
         routed: dict[str, Any] = {
             "parent": normalized,
             "event_session_id": normalized.get("event_session_id"),
+            **loop,
         }
         if source is not None:
             # Who posted the event, kept on the request's board entry.
@@ -140,6 +146,17 @@ def parent_request_metadata(parent: Any, *, agent_id: str) -> dict[str, Any]:
             "task_id": normalized["task_id"],
         }
     raise ValueError("parent.kind must be 'conversation' or 'workflow'")
+
+
+def loop_metadata(loop: Any) -> dict[str, Any]:
+    """A request's place in its loop, checked: ``root_request_id``, the first
+    companion request's id, and ``step``, the decision it is or came from."""
+    if not isinstance(loop, dict):
+        raise ValueError("loop must be an object")
+    step = loop.get("step")
+    if not isinstance(step, int) or isinstance(step, bool) or step < 1:
+        raise ValueError("loop.step must be a positive integer")
+    return {"root_request_id": validate_request_id(loop.get("root_request_id")), "step": step}
 
 
 def _copy_event_session(parent: dict[str, Any], normalized: dict[str, Any]) -> None:
@@ -207,6 +224,7 @@ async def submit_request(
     tracestate: str | None = None,
     source: str | None = None,
     route_to: str | None = None,
+    loop: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Submit one request. A known ``request_id`` returns the existing request.
 
@@ -214,7 +232,8 @@ async def submit_request(
     request's spans export under that trace. ``source`` is who posted the
     event an event's request runs for (``user`` or ``workflow``); a routed
     request takes it from its parent. ``route_to`` is the member agent an
-    event's request routes to without classifying the message.
+    event's request routes to without classifying the message. ``loop`` is a
+    later companion decision's place in its loop (``loop_metadata``).
     """
     if request_id is not None:
         validate_request_id(request_id)
@@ -230,8 +249,8 @@ async def submit_request(
         "policy": snapshot,
     }
     if parent is not None:
-        if route_to is not None:
-            raise ValueError("only an event's request names an agent to route to")
+        if route_to is not None or loop is not None:
+            raise ValueError("only the companion's request takes route_to or loop")
         request_metadata.update(parent_request_metadata(parent, agent_id=self.agent_id))
     else:
         # Only an event's request has no parent: its session is the event's.
@@ -240,6 +259,8 @@ async def submit_request(
             request_metadata["source"] = source
         if route_to is not None:
             request_metadata["route_to"] = route_to
+        if loop is not None:
+            request_metadata.update(loop_metadata(loop))
     if normalized_structured_output is not None:
         request_metadata["structured_output_request"] = normalized_structured_output
     if context is not None and str(context).strip():
@@ -377,12 +398,20 @@ async def _submit_request_inner(
 ) -> dict[str, Any]:
     target_session_id = session_id
     request_id = request_id or str(uuid.uuid4())
+    from .factory import is_companion
+
+    if is_companion(self) and "root_request_id" not in (request_metadata or {}):
+        # The first decision starts the loop, under its own id.
+        request_metadata = {**(request_metadata or {}), "root_request_id": request_id, "step": 1}
     started_by = STARTED_BY_USER
     parent_request_id = None
+    root_request_id = (request_metadata or {}).get("root_request_id")
+    if root_request_id != request_id:
+        parent_request_id = root_request_id
     parent = (request_metadata or {}).get("parent")
     if isinstance(parent, dict) and parent.get("kind") == "conversation":
         started_by = str(parent.get("started_by") or parent.get("agent_id"))
-        parent_request_id = parent.get("parent_request_id") or parent.get("request_id")
+        parent_request_id = parent.get("parent_request_id")
     host_id = get_host_id()
     attributes: dict[str, Any] = {
         semconv.GEN_AI_OPERATION_NAME: semconv.OP_INVOKE_AGENT,

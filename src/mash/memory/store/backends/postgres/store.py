@@ -605,7 +605,8 @@ class PostgresStore(MemoryStore):
     ) -> List[Dict[str, Any]]:
         await self.open()
         sql = f"""
-            SELECT trace_id, session_id, agent_id, user_message, agent_response, created_at
+            SELECT trace_id, session_id, agent_id, user_message, agent_response, created_at,
+                   metadata ->> 'root_request_id' AS root_request_id
             FROM memory_turns
             WHERE {self._APP_TURNS_FILTER} AND created_at > %s
             ORDER BY created_at ASC, trace_id ASC
@@ -621,6 +622,7 @@ class PostgresStore(MemoryStore):
                 "user_message": str(row["user_message"] or ""),
                 "agent_response": str(row["agent_response"] or ""),
                 "created_at": float(row["created_at"]),
+                "root_request_id": row["root_request_id"],
             }
             for row in rows
         ]
@@ -630,7 +632,8 @@ class PostgresStore(MemoryStore):
     ) -> List[Dict[str, Any]]:
         await self.open()
         sql = f"""
-            SELECT trace_id, session_id, agent_id, user_message, created_at
+            SELECT trace_id, session_id, agent_id, user_message, created_at,
+                   metadata ->> 'root_request_id' AS root_request_id
             FROM memory_turns
             WHERE {self._APP_TURNS_FILTER} AND created_at <= %s
             ORDER BY created_at DESC, trace_id DESC
@@ -645,6 +648,7 @@ class PostgresStore(MemoryStore):
                 "agent_id": str(row["agent_id"]),
                 "user_message": str(row["user_message"] or ""),
                 "created_at": float(row["created_at"]),
+                "root_request_id": row["root_request_id"],
             }
             for row in reversed(rows)
         ]

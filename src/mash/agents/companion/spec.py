@@ -34,6 +34,8 @@ from .routing import COMPANION, INSTRUCTIONS, ROUTE_QUESTION, output_schema
 
 COMPANION_AGENT_ID = "companion"
 BOARD_COMPACTION_TOKENS = 100_000
+# Agent requests one message may take before the companion has to answer.
+MAX_AGENT_RUNS = 8
 
 
 class CompanionModelNotConfiguredError(RuntimeError):
@@ -84,20 +86,40 @@ def _routing_provider_options() -> dict:
 
 
 @dataclass(frozen=True)
+class LoopStep:
+    """An agent's part in the open request, once its request ended.
+
+    ``entry`` is its board entry's number, ``task`` the part the companion
+    gave it, ``text`` its reply, or the error when it ``failed``.
+    """
+
+    agent_id: str
+    entry: int
+    text: str
+    task: str = ""
+    failed: bool = False
+
+
+@dataclass(frozen=True)
 class DecideContext:
     """What ``CompanionSpec.decide`` decides from.
 
     ``board`` is the conversation's board as messages, ending with the new
     message as a user message; ``message`` is the new message's text.
+    ``steps`` is what agents did for this message so far, oldest first: empty
+    on the first decision. The board's last message shows them after the
+    message's text.
     ``system_prompt`` is ``instructions()``, the output paragraph, the host's
     visible agents with the workflows under the manager, and the app's Cortex
     profile when it has one. ``route_request`` leaves the profile out. ``routes`` is
-    the visible member agent ids, then ``companion``.
+    the visible member agent ids, then ``companion``; only ``companion`` once
+    ``max_agent_runs()`` agents have run for the message.
 
     With a decider, ``route_request`` is its request: the board's latest
     summary and last ``decision_board_messages()`` entries, then the new
     message, and the ``route`` question over ``routes``. ``companion_reply``
-    is the reply when the decider picks ``companion``.
+    is the reply when the decider picks ``companion``: the last agent's reply
+    when one has run, else a fixed text that lists the agents.
 
     Each call through ``llm.send`` or ``decider.decide`` is recorded as its
     own step, with the kind, provider and model of the call and its usage.
@@ -112,11 +134,19 @@ class DecideContext:
     decider: DecisionProvider | None = None
     route_request: DecisionRequest | None = None
     companion_reply: str = ""
+    steps: tuple[LoopStep, ...] = ()
 
 
 @dataclass(frozen=True)
 class Route:
     """Hand the message to ``agent_id``, one of ``DecideContext.routes``.
+
+    When ``final``, the agent's reply is the reply to the user. When not, its
+    result comes back: the companion decides again, with it in
+    ``DecideContext.steps``. ``task`` is the agent's part of the message, shown
+    to it after the user's message; it is dropped when the agent has the whole
+    message (a final first decision). A message that asks for structured output
+    goes to one agent, so its route is always final.
 
     ``probabilities`` is each route's, when a decision model chose; it is
     recorded with the decision. The runtime records each model call
@@ -125,6 +155,8 @@ class Route:
 
     agent_id: str
     probabilities: dict[str, float] | None = None
+    task: str = ""
+    final: bool = True
 
 
 @dataclass(frozen=True)
@@ -174,6 +206,10 @@ class CompanionSpec(AgentSpec):
     def compaction_prompt(self) -> str:
         """The system prompt of a conversation's board summary."""
         return BOARD_COMPACTION_PROMPT
+
+    def max_agent_runs(self) -> int:
+        """Agent requests one message may take; then the companion answers."""
+        return MAX_AGENT_RUNS
 
     async def decide(self, ctx: DecideContext) -> Route | Answer:
         """Route the message or answer it.
@@ -250,4 +286,11 @@ class CompanionSpec(AgentSpec):
         return False
 
 
-__all__ = ["COMPANION_AGENT_ID", "Answer", "CompanionSpec", "DecideContext", "Route"]
+__all__ = [
+    "COMPANION_AGENT_ID",
+    "Answer",
+    "CompanionSpec",
+    "DecideContext",
+    "LoopStep",
+    "Route",
+]

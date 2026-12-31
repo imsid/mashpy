@@ -193,6 +193,21 @@ async def _tools_and_answers(
     return list(names), answers
 
 
+def _message_once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows, with a message several agents worked on kept on its first only."""
+    seen: set[str] = set()
+    kept = []
+    for row in rows:
+        row = dict(row)
+        root = row.pop("root_request_id", None)
+        if root and root in seen:
+            row["user_message"] = ""
+        elif root:
+            seen.add(root)
+        kept.append(row)
+    return kept
+
+
 async def _earlier_messages(
     memory_store: Any, app_id: str, through: float
 ) -> list[BundleMessage]:
@@ -204,7 +219,8 @@ async def _earlier_messages(
     )
     kept: list[BundleMessage] = []
     used = 0
-    for row in reversed(rows):
+    messages = [row for row in _message_once(rows) if row["user_message"]]
+    for row in reversed(messages):
         message = BundleMessage(
             **{**row, "user_message": _clip(row["user_message"], _EARLIER_MESSAGE_MAX_CHARS)}
         )
@@ -235,7 +251,7 @@ def _build_collect(context: CortexRuntimeContext):
 
         bundle_turns: list[BundleTurn] = []
         used = 0
-        for turn in turns:
+        for turn in _message_once(turns):
             tools, answers = await _tools_and_answers(runtime_store, turn)
             bundle_turn = BundleTurn(
                 agent_id=turn["agent_id"],

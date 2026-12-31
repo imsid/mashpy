@@ -25,7 +25,10 @@
   has one, and the board follows as messages.
   A subclass can override `instructions()`, `decide()`,
   `compaction_prompt()`, `build_llm()`, `build_agent_config()`,
-  `build_decider()` and `decision_board_messages()`. The output is a member
+  `build_decider()`, `decision_board_messages()` and `max_agent_runs()`. A
+  `decide` that returns a `Route` with `final=False` gets the agent's result
+  back in `DecideContext.steps` and decides again; the default `decide` only
+  makes final routes. The output is a member
   agent id, and the companion starts that agent's request in the
   conversation's session with the message unchanged, or `companion`, and the
   companion answers from its prompt and the board and writes the answer on

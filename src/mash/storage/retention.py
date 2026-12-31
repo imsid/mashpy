@@ -54,14 +54,16 @@ def retention_days() -> float | None:
 # The requests are locked first and skipped when another transaction holds
 # them, such as a resume in progress. The outer DELETE repeats the filter, so
 # a row changed while this waited is checked again. A request whose event is
-# still started is kept: its watcher has not copied its outcome yet.
+# still started is kept, with every request of its loop: its watcher reads the
+# loop from them, and has not copied its outcome yet.
 _PURGE_REQUESTS = """
     WITH expired AS (
         SELECT request_id FROM runtime_request AS r
         WHERE status <> 'running' AND updated_at < %(cutoff)s
           AND NOT EXISTS (
               SELECT 1 FROM events AS e
-              WHERE e.request_id = r.request_id AND e.status = 'started'
+              WHERE e.request_id IN (r.request_id, r.parent_request_id)
+                AND e.status = 'started'
           )
         ORDER BY updated_at
         LIMIT %(batch)s

@@ -99,6 +99,7 @@ async def rebuild_request_state(
             message,
             system_prompt=loaded["system_prompt"],
             up_to=int(board.get("up_to") or 0),
+            request_metadata=request_metadata,
         )
     else:
         context = context_helpers.build_request_context(

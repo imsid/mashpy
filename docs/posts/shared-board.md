@@ -44,6 +44,11 @@ So does a request the user cancels. The next request sees the message in a
 its work may be done, and not to go on with it unless asked. An event
 cancelled while still queued leaves no entry, since no agent saw it.
 
+When several agents work on one message, each writes its own entry. Only the
+first shows the message to later readers. The others are labelled `same
+request, next step` and show the agent's part, so the message doesn't read as
+asked twice.
+
 Each entry records two sizes:
 
 - `tokens`: the request's context size, as its provider reported it for its

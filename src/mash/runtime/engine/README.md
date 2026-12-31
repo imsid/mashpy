@@ -117,6 +117,15 @@ events carry dedupe keys like the loop's (`context.loaded`,
 `routed_request_id(request_id)`, so a recovered companion request reads its
 choice back and gets back the request it started.
 
+A decision that isn't `final` gets the agent's result back: when the agent's
+request ends, the host starts the companion's next request
+(`mash.sessions.loop`). Every request of the loop carries `root_request_id`,
+the first companion request's id, and `step`, and has the root as its parent.
+`context.open_request_text` puts the loop's board entries after the user's
+message as `Steps so far`, for the companion and for the agent, whose `task`
+follows as `Your part`. All of it is built from the board position and the
+request's metadata, so a recovered request builds the same text.
+
 An exception from any step ends the request with `fail_request`, whose payload
 is `classify_error(...)`: `error`, `error_type`, `error_code`, `retryable`.
 Before that, the companion's request or the one it routed saves its user

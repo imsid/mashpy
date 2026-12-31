@@ -215,12 +215,13 @@ Inputs:
 ```json
 {"kind": "conversation", "request_id": "req_1", "agent_id": "companion",
  "session_id": "s-1", "started_by": "companion", "parent_request_id": "req_1",
- "route": {"choice": "research", "picked_by": "classifier"}}
+ "root_request_id": "req_1", "step": 1,
+ "route": {"choice": "research", "picked_by": "companion", "final": true}}
 {"kind": "workflow", "workflow_id": "changelog", "run_id": "run_9",
  "task_id": "summarize"}
 ```
 
-A `conversation` parent names the companion request that routed a user's message to this agent; the request runs in that request's session, reads the session's entries, and records `route` in its own entry. `started_by` MUST equal `agent_id` and `parent_request_id` MUST equal `request_id`; the runtime records them as the request's `started_by` and `parent_request_id`. A `workflow` parent names the workflow, run and step, and its ids are recorded on every event of the request. A request with neither reads no earlier turns: its context is its system prompt and message.
+A `conversation` parent names the companion request that routed a user's message to this agent; the request runs in that request's session, reads the session's entries, and records `route` in its own entry. A message may take several agents in turn (section 10.3): `root_request_id` is the first companion request of that loop, by default `request_id`, and `step` is the decision that started this request, by default 1. `started_by` MUST equal `agent_id` and `parent_request_id` MUST equal `root_request_id`; the runtime records them as the request's `started_by` and `parent_request_id`. A `workflow` parent names the workflow, run and step, and its ids are recorded on every event of the request. A request with neither reads no earlier turns: its context is its system prompt and message.
 
 Rules:
 
@@ -661,7 +662,7 @@ Every input to a host is an event in a session. The user application names the s
 
 - `POST /sessions/{session_id}/events`: body `{event_id, app_id, policy_id, message, context?, metadata?, structured_output?}`. Returns `202` with the event: `{"data": {"session_id", "event_id", "request_id", "seq", "status", ...}}`. `request_id` is derived from the session and event ids, so it is known while the event waits. An `event_id` the session already has returns `200` with that event and runs nothing. An unknown policy returns `404 POLICY_NOT_FOUND`, and a session bound to another policy returns `409 SESSION_POLICY_MISMATCH`.
 - `POST /sessions/{session_id}/events` with body `{event_id, interaction_id, response}` answers an interaction of the event's request (section 6.3). Returns `200`, `404 INTERACTION_NOT_FOUND` for an interaction the request has not opened, `400 INVALID_INTERACTION_RESPONSE` for a response its schema does not allow, and `409 INTERACTION_CLOSED` for one closed by another answer, a timeout or a cancel. Repeating the stored answer returns `200`.
-- `GET /sessions/{session_id}/events/{event_id}/stream?after=`: the SSE stream of the event's request (section 6.2). Each frame's `id:` is its sequence number, and `after` resumes after it. The companion's frames come first; when it routed the message, its terminal frame is left out and the routed request's frames follow, numbered on from the companion's, so one `after` covers both. While the event waits, the stream holds with an `event.queued` frame. An event cancelled before it started gets one `event.cancelled` frame. The host closes the stream after writing `request.completed`, `request.error`, `request.cancelled` or `event.cancelled`.
+- `GET /sessions/{session_id}/events/{event_id}/stream?after=`: the SSE stream of the event's request (section 6.2). Each frame's `id:` is its sequence number, and `after` resumes after it. The companion's frames come first; when it routed the message, its terminal frame is left out and the routed request's frames follow, numbered on from the companion's, so one `after` covers both. When the agent's result goes back to the companion, the agent's terminal frame is sent as `agent.completed` or `agent.error`, and the frames of the companion's next request follow, and so on to the request that ends the loop. While the event waits, the stream holds with an `event.queued` frame. An event cancelled before it started gets one `event.cancelled` frame. The host closes the stream after writing `request.completed`, `request.error`, `request.cancelled` or `event.cancelled`.
 - `GET /sessions/{session_id}/events/{event_id}`: the event's `status` (`queued`, `running`, `waiting`, `completed`, `failed` or `cancelled`), its request's open interactions, `response` and `error`.
 - `GET /sessions/{session_id}/events` and `GET /events`: the events of a session, or of every session, in arrival order.
 - `POST /sessions/{session_id}/events/{event_id}/interactions/{interaction_id}/handoff`: for an open `browser` interaction, mints a short-lived link to the browser and returns `{url, expires_at}`.
@@ -677,6 +678,7 @@ A host MAY record an id of its own on the sessions, events and requests it write
 The companion reads the conversation's board and classifies the message with one structured output call whose only field is an enum of the member agent ids, the member workflow ids, `about` and `unclear`. Then it:
 
 - for an agent: submits that agent's request in the event's session, with a `conversation` parent and a request id derived from its own, and ends. The routed request reads the board and writes its entry. The event's response is the routed request's.
+- for an agent whose result it needs back (a route that is not `final`): the same, and when that agent's request completes or fails, the host submits the companion's next request, with body field `loop: {root_request_id, step}` and an id derived from the root and the step. It decides again, with the loop's entries as steps so far. Every request of the loop carries the root's id, and the event ends with the request that ends the loop.
 - for a workflow: fills the workflow's input with a second structured output call, asks the user for each required field it could not fill (an `info` interaction), runs the workflow and waits for it, writes one board entry with the outcome, and ends with it as its reply.
 - for `about`: replies with the members' descriptions, with no model call.
 - for `unclear`: asks the user to pick an agent (a `choice` interaction), then routes to it.
@@ -692,7 +694,7 @@ The companion reads the conversation's board and classifies the message with one
 A host whose agents run in separate processes MAY expose a relay that the companion uses to start the request it routes a message to, and to start and read the workflow runs it routes to. The relay speaks the client-to-agent binding of section 8 under its own prefix (`/h2a` in the reference host), so an agent calls it with an ordinary H2A client.
 
 - Each agent authenticates with its own bearer token. The relay returns `401 UNAUTHORIZED` for a token that matches no agent.
-- `POST /agent/{agent_id}/request` MUST carry a `parent` of kind `conversation` whose `agent_id` is the caller, and the caller MUST be the companion. Its `session_id` MUST be the parent request's session. Otherwise the relay returns `403 FORBIDDEN`.
+- `POST /agent/{agent_id}/request` MUST carry a `parent` of kind `conversation` whose `agent_id` is the caller, and the caller MUST be the companion. Its `session_id` MUST be the parent request's session, and its `root_request_id` and `step` the parent request's own. Otherwise the relay returns `403 FORBIDDEN`.
 - The relay looks up the parent request. A parent request it does not know returns `400 INVALID_PARENT`, and one that belongs to another agent returns `403 FORBIDDEN`.
 - `agent_id` MUST be one of the host's member agents. Otherwise the relay returns `403 FORBIDDEN`. The relay reads the members from the host, never from the body, so an agent cannot reach past them.
 - The relay sets the forwarded request's `app_id`, `policy_id` and `policy` to the parent request's. A value in the body that differs from the parent's returns `403 FORBIDDEN`. The companion cannot act for another app or under another policy through the requests it routes.

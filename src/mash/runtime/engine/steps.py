@@ -511,6 +511,7 @@ async def load_request_context(
         message=message,
         system_prompt=system_prompt,
         conversation=is_conversation_request(metadata),
+        request_metadata=metadata,
     )
     loaded: dict[str, Any] = {"status": EndStatus.OK.value, "system_prompt": system_prompt}
     if "board" in context_payload:

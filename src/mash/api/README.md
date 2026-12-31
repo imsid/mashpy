@@ -377,8 +377,12 @@ after retention deletes the requests. `request_id` stays the companion's.
 - Server-Sent Events: the companion request's frames, then the routed
   request's, each with `id: <seq>`, `event: <name>` and `data: <json>`. The
   companion's `request.completed` is left out when it routed the message, and
-  the routed request's ids are numbered on from the companion's last, so one
-  `after` covers both.
+  each request's ids are numbered on from the last one's, so one `after`
+  covers them all.
+- When the companion has several agents work on the message, the frames of each
+  follow in turn. An agent's end whose result goes back to the companion is
+  `agent.completed` or `agent.error`, with the data `request.completed` or
+  `request.error` would carry. It doesn't end the stream.
 - Query params: `after` (default `0`), the `id` of the last frame the reader
   has. A reader that lost its connection passes it and misses or repeats
   nothing.

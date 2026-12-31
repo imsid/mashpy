@@ -3,17 +3,21 @@
 An event is inserted ``queued``. Dequeue starts a session's oldest queued
 event when the session has none started, and submits
 it to the host's companion as a request whose id is derived from the session
-and event ids. The companion routes the message: it answers itself, or starts
-one agent's request in the session and ends with ``routed`` naming it. A
-watcher per started event follows the companion's request, then the routed
-request, to its end, has the companion summarize the board when that turn
-filled it, copies the outcome onto the row, and dequeues the next event. Every step is idempotent, so the host can restart at any point: on
+and event ids. The companion answers the message itself, or starts one agent's
+request in the session and ends with ``routed`` naming it. When that agent's
+result goes back to the companion, the watcher starts the companion's next
+decision, and so on until a request ends with the reply (``loop.py``). A
+watcher per started event follows this chain to its end, has the companion
+summarize the board when the turn filled it, copies the outcome onto the row,
+and dequeues the next event; the session's other events wait for the whole
+loop. Every step is idempotent, so the host can restart at any point: on
 start it watches every started event again and dequeues every session with
 queued events.
 
-The event's stream, answers and handoffs reach the routed request directly,
-through the host, with no model call. Its frames follow the companion's,
-numbered on from the companion's last, so a reader resumes with one ``after``.
+The event's stream, answers and handoffs reach the running request directly,
+through the host, with no model call. Each request's frames follow the ones
+before it, numbered on, so a reader resumes with one ``after``. An agent's end
+in the middle of the loop is sent as ``agent.completed`` or ``agent.error``.
 """
 
 from __future__ import annotations
@@ -47,6 +51,7 @@ from .models import (
     SessionRecord,
     event_request_id,
 )
+from .loop import LoopRequest, read_loop, start_decision
 from .store import EventStore
 
 if TYPE_CHECKING:
@@ -59,12 +64,19 @@ END_FRAMES = {
     "request.error": FAILED,
     "request.cancelled": CANCELLED,
 }
+# An agent's end when its result goes back to the companion.
+STEP_FRAMES = {"request.completed": "agent.completed", "request.error": "agent.error"}
 _FRAME_FOR_STATUS = {status: frame for frame, status in END_FRAMES.items()}
 # A watcher retries a stream or a submit that failed this long after it,
 # doubling up to the cap.
 _RETRY_BASE_SECONDS = 0.5
 _RETRY_MAX_SECONDS = 30.0
 KEEPALIVE_SECONDS = 15.0
+
+
+class _CancelledBetweenRequests(Exception):
+    """The event was cancelled after one request of its loop ended and before
+    the next started, so no request is there to cancel."""
 
 
 @dataclass(frozen=True)
@@ -102,6 +114,12 @@ class NewEvent:
         return stored
 
 
+def _companion_id() -> str:
+    from mash.agents.companion import COMPANION_AGENT_ID
+
+    return COMPANION_AGENT_ID
+
+
 class EventService:
     def __init__(self, host: "Host", store: EventStore) -> None:
         self._host = host
@@ -112,7 +130,8 @@ class EventService:
         self._changes: dict[str, asyncio.Event] = {}
         # Set and replaced when any session gets a new event.
         self._new_event = asyncio.Event()
-        # Events cancelled before their request was submitted.
+        # Events cancelled while they run. The watcher reads it where no request
+        # is there to cancel: before the first one, and between two of a loop.
         self._cancelling: set[tuple[str, str]] = set()
         self._dequeue_locks: dict[str, asyncio.Lock] = {}
         self._started = False
@@ -199,19 +218,18 @@ class EventService:
             raise EventTerminalError(f"event '{event_id}' is {record.status}")
         request_id = str(record.request_id)
         runtime_store = self._host.get_runtime_store()
-        if runtime_store is not None and not await runtime_store.has_request(request_id):
-            # Started, but its request not submitted yet: the watcher closes it
-            # instead of submitting.
-            self._cancelling.add((session_id, event_id))
-        else:
+        # Marked first: the watcher checks it before each request it starts, and
+        # after, so a request started meanwhile is cancelled too.
+        self._cancelling.add((session_id, event_id))
+        if runtime_store is None or await runtime_store.has_request(request_id):
             await self._cancel_tree(request_id)
         return record
 
     async def answer(
         self, session_id: str, event_id: str, interaction_id: str, response: Any
     ) -> EventRecord:
-        """Forward an answer to the request that asked: the companion's or the
-        routed one. The request's errors propagate.
+        """Forward an answer to the request that asked, any of the event's
+        loop. The request's errors propagate.
 
         Raises ``EventNotFoundError``, and ``KeyError`` when the event has no
         request yet or none of its requests has such an interaction.
@@ -238,7 +256,7 @@ class EventService:
     ) -> tuple[str, str]:
         """``(policy_id, request_id)`` whose browser an open handoff shows.
 
-        The request is the routed one that asked. Raises
+        The request is the agent's that asked. Raises
         ``EventNotFoundError``, and ``KeyError`` unless one of the event's
         requests has that ``browser`` interaction open.
         """
@@ -431,85 +449,105 @@ class EventService:
             return
         if record.status in CLOSED and not await self._has_request(record):
             # Retention deleted the request; the row keeps its outcome.
-            yield _FRAME_FOR_STATUS[record.status], {
-                "request_id": record.request_id,
-                "session_id": record.session_id,
-                "event_id": record.event_id,
-                "response": record.response,
-                **(record.error or {}),
-            }, None
+            yield self._closed_frame(record)
             return
         async for frame in self._frames(record, after=after):
             name = str(frame.get("event") or "message")
             yield name, frame.get("data"), frame.get("seq")
             if name in END_FRAMES:
                 return
+        record = await self._require(session_id, event_id)
+        if record.status in CLOSED:
+            # Cancelled between two requests of its loop: no request ended it.
+            yield self._closed_frame(record)
 
-    async def _routed(self, record: EventRecord) -> tuple[str, str, int] | None:
-        """``(agent_id, request_id, offset)`` of the request the companion routed
-        the event to, once the companion's request has ended with ``routed``.
-
-        ``offset`` is the seq of the companion's end event: the routed
-        request's frames are numbered on from it.
-        """
-        runtime_store = self._host.get_runtime_store()
-        if runtime_store is None or not record.request_id:
-            return None
-        events = await runtime_store.list_request_events(record.request_id)
-        end = next(
-            (e for e in events if e.event_type == RuntimeEventType.INVOKE_AGENT_END.value),
+    @staticmethod
+    def _closed_frame(record: EventRecord) -> tuple[str, dict[str, Any], None]:
+        """A closed event's end frame, built from its row."""
+        return (
+            _FRAME_FOR_STATUS[record.status],
+            {
+                "request_id": record.request_id,
+                "session_id": record.session_id,
+                "event_id": record.event_id,
+                "response": record.response,
+                **(record.error or {}),
+            },
             None,
         )
-        if end is None:
-            return None
-        payload = end.payload or {}
-        routed = ((payload.get("response") or {}).get("metadata") or {}).get("routed")
-        if payload.get("status") != "ok" or not isinstance(routed, dict):
-            return None
-        return str(routed["agent_id"]), str(routed["request_id"]), int(end.request_seq or 0)
+
+    async def _loop(self, record: EventRecord) -> list[LoopRequest]:
+        """The event's requests so far, in order (``read_loop``)."""
+        return await read_loop(self._host.get_runtime_store(), str(record.request_id))
 
     async def _requests(self, record: EventRecord) -> list[tuple[str, str]]:
-        """``(agent_id, request_id)`` of the event's requests: the companion's,
-        and the routed one once there is one."""
-        from mash.agents.companion import COMPANION_AGENT_ID
+        """``(agent_id, request_id)`` of the event's requests."""
+        return [(r.agent_id, r.request_id) for r in await self._loop(record) if r.started]
 
-        requests = [(COMPANION_AGENT_ID, str(record.request_id))]
-        routed = await self._routed(record)
-        if routed is not None:
-            requests.append((routed[0], routed[1]))
-        return requests
+    async def _frames(
+        self, record: EventRecord, *, after: int = 0, drive: bool = False
+    ) -> AsyncIterator[dict[str, Any]]:
+        """The frames of the event's loop after seq ``after``, to the end frame.
 
-    async def _frames(self, record: EventRecord, *, after: int = 0) -> AsyncIterator[dict[str, Any]]:
-        """The event's request frames after seq ``after``, to the end frame.
-
-        The companion's frames come first. When its request ends with
-        ``routed``, its end frame is left out and the routed request's frames
-        follow, each seq raised by the companion's end seq.
+        Each request's frames follow the last one's, their seqs raised by its
+        ``offset``. A companion's end that handed off is left out, and an
+        agent's end whose result goes back is a ``STEP_FRAMES`` frame. The
+        watcher (``drive``) starts each next decision; a reader waits for it.
         """
-        routed = await self._routed(record)
-        if routed is None or after < routed[2]:
-            async for frame in self._companion().stream_response(
-                str(record.request_id), after=after
+        position = 0
+        while True:
+            chain = await self._loop(record)
+            # Requests whose every frame the reader has are skipped.
+            while position + 1 < len(chain) and after >= chain[position + 1].offset:
+                position += 1
+            request = chain[position]
+            if not request.started:
+                if drive:
+                    await self._start_decision(record, request)
+                elif not await self._await_decision(record, request):
+                    return
+            handed_on = False
+            async for frame in self._host.get_client(request.agent_id).stream_response(
+                request.request_id, after=max(0, after - request.offset)
             ):
                 name = str(frame.get("event") or "")
-                if name == "request.completed":
-                    routed = routed or await self._routed(record)
-                    if routed is not None:
-                        break
+                if frame.get("seq") is not None and request.offset:
+                    frame = {**frame, "seq": int(frame["seq"]) + request.offset}
+                if name in STEP_FRAMES and len(await self._loop(record)) > position + 1:
+                    handed_on = True
+                    if request.agent_id != _companion_id():
+                        yield {**frame, "event": STEP_FRAMES[name]}
+                    break
                 yield frame
                 if name in END_FRAMES:
                     return
-            if routed is None:
+            if not handed_on:
                 return
-        agent_id, request_id, offset = routed
-        async for frame in self._host.get_client(agent_id).stream_response(
-            request_id, after=max(0, after - offset)
-        ):
-            if frame.get("seq") is not None:
-                frame = {**frame, "seq": int(frame["seq"]) + offset}
-            yield frame
-            if str(frame.get("event") or "") in END_FRAMES:
-                return
+            position += 1
+
+    async def _start_decision(self, record: EventRecord, decision: LoopRequest) -> None:
+        """Start the loop's next companion request, unless the event was cancelled."""
+        key = (record.session_id, record.event_id)
+        if key in self._cancelling:
+            raise _CancelledBetweenRequests
+        await start_decision(self._host, str(record.request_id), decision)
+        self._changed(record.session_id)
+        if key in self._cancelling:
+            # Cancelled while it was being submitted.
+            await self._cancel_tree(str(record.request_id))
+
+    async def _await_decision(self, record: EventRecord, decision: LoopRequest) -> bool:
+        """Wait until the watcher starts ``decision``; False if the event closed."""
+        runtime_store = self._host.get_runtime_store()
+        while True:
+            # Taken before the reads, so a change after them still wakes it.
+            changed = self._changes.setdefault(record.session_id, asyncio.Event())
+            if await runtime_store.has_request(decision.request_id):
+                return True
+            if (await self._require(record.session_id, record.event_id)).status in CLOSED:
+                return False
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(changed.wait(), 0.5)
 
     async def _has_request(self, record: EventRecord) -> bool:
         runtime_store = self._host.get_runtime_store()
@@ -522,15 +560,11 @@ class EventService:
     # --- the watcher ---------------------------------------------------------
 
     async def _cancel_tree(self, request_id: str) -> None:
-        """Cancel the event's request and its running children."""
-        from mash.agents.companion import COMPANION_AGENT_ID
-
-        await self._host.cancel_with_children(COMPANION_AGENT_ID, request_id)
+        """Cancel whichever request of the event's loop is running."""
+        await self._host.cancel_with_children(_companion_id(), request_id)
 
     def _companion(self) -> Any:
-        from mash.agents.companion import COMPANION_AGENT_ID
-
-        return self._host.get_client(COMPANION_AGENT_ID)
+        return self._host.get_client(_companion_id())
 
     def _changed(self, session_id: str) -> None:
         signal = self._changes.pop(session_id, None)
@@ -563,8 +597,7 @@ class EventService:
     ) -> None:
         """Follow a started event's requests to the end, then close it and dequeue.
 
-        The companion's request, then the request it routed to: the event's
-        outcome is the routed request's.
+        The event's outcome is that of the request that ended its loop.
         """
         key = (record.session_id, record.event_id)
         request_id = str(record.request_id)
@@ -574,15 +607,13 @@ class EventService:
                 runtime_store = self._host.get_runtime_store()
                 if not await runtime_store.has_request(request_id):
                     if key in self._cancelling:
-                        self._cancelling.discard(key)
                         await self._close(record, CANCELLED, None, None)
                         return
                     await self._submit(record, session, policy)
                     if key in self._cancelling:
                         # Cancelled while it was being submitted.
-                        self._cancelling.discard(key)
                         await self._cancel_tree(request_id)
-                async for frame in self._frames(record):
+                async for frame in self._frames(record, drive=True):
                     name = str(frame.get("event") or "")
                     if name in END_FRAMES:
                         data = frame.get("data") or {}
@@ -597,6 +628,10 @@ class EventService:
                     delay = _RETRY_BASE_SECONDS
             except asyncio.CancelledError:
                 raise
+            except _CancelledBetweenRequests:
+                await self._compact_board(record)
+                await self._close(record, CANCELLED, None, None)
+                return
             except AgentRequestRefusedError as exc:
                 logger.error(
                     "event %s/%s: the companion refused its request: %s",
@@ -675,5 +710,6 @@ class EventService:
         await self._store.close_event(
             record.session_id, record.event_id, status=status, response=response, error=error
         )
+        self._cancelling.discard((record.session_id, record.event_id))
         self._changed(record.session_id)
         await self.dequeue(record.session_id)

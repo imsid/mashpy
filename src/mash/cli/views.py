@@ -106,6 +106,19 @@ class Routed:
 
 
 @dataclass(frozen=True)
+class AgentEnd:
+    """An agent's request ended and its result went back to the companion.
+
+    ``markdown`` is its reply when it did not stream; ``error`` why it failed.
+    """
+
+    view: RequestView
+    agent_id: str
+    markdown: str = ""
+    error: str = ""
+
+
+@dataclass(frozen=True)
 class Step:
     """One model turn ended."""
 
@@ -153,7 +166,7 @@ class End:
     view: RequestView
 
 
-Output = Text | Routed | Step | Tool | Interaction | Ack | End
+Output = Text | Routed | AgentEnd | Step | Tool | Interaction | Ack | End
 
 
 def split_complete_markdown(buffer: str) -> tuple[str, str]:
@@ -355,7 +368,7 @@ def reduce(view: RequestView, event: Mapping[str, Any], now: float) -> list[Outp
             view.status = RUNNING
             view.ended_at = None
         # An event's stream carries the companion's frames, then the frames
-        # of the agent it routed the message to.
+        # of the agent it routed the message to, and so on down its loop.
         agent_id = str(data.get("agent_id") or "").strip()
         if agent_id and agent_id not in (view.agent_id, view.routed_agent):
             view.routed_agent = agent_id
@@ -373,6 +386,25 @@ def reduce(view: RequestView, event: Mapping[str, Any], now: float) -> list[Outp
         view.status = RUNNING
         view.phase = "tool" if view.running_tools else "thinking"
         return [Ack(view, dict(data))]
+
+    if name in ("agent.completed", "agent.error"):
+        # The event goes on: the companion decides the next step.
+        outputs = _flush_tail(view)
+        response = data.get("response")
+        text = str(response.get("text") or "") if isinstance(response, Mapping) else ""
+        outputs.append(
+            AgentEnd(
+                view,
+                view.routed_agent or "",
+                markdown="" if view.response_streamed.strip() else text,
+                error=str(data.get("error") or "failed") if name == "agent.error" else "",
+            )
+        )
+        view.routed_agent = None
+        view.phase = "thinking"
+        view.running_tools.clear()
+        view.step_streamed = view.response_streamed = ""
+        return outputs
 
     if name in ("request.completed", "request.error", "request.cancelled", "event.cancelled"):
         outputs = _flush_tail(view)

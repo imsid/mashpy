@@ -283,6 +283,7 @@ class Host:
         policy: dict[str, Any] | None = None,
         source: str | None = None,
         route_to: str | None = None,
+        loop: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Submit a request to the host's companion.
 
@@ -290,8 +291,9 @@ class Host:
         now. A known ``request_id`` returns the existing request. ``source``
         is who posted the event (``user`` or ``workflow``). ``route_to`` is a
         member agent the poster named: the companion routes to it without
-        classifying the message. Raises ``PolicyNotFoundError`` for an unknown
-        policy.
+        classifying the message. ``loop`` is a later decision's place in its
+        message's loop (``mash.sessions.loop``). Raises
+        ``PolicyNotFoundError`` for an unknown policy.
         """
         from mash.agents.companion import COMPANION_AGENT_ID
 
@@ -311,6 +313,7 @@ class Host:
             tracestate=tracestate,
             source=source,
             route_to=route_to,
+            loop=loop,
         )
         return {
             "request_id": request_id,
@@ -322,36 +325,44 @@ class Host:
         }
 
     async def cancel_with_children(self, agent_id: str, request_id: str) -> dict[str, Any]:
-        """Cancel a request through its agent, then cancel its running children.
+        """Cancel a request through its agent, then its running children: for a
+        message's first companion request, whichever request of its loop runs.
 
         A companion request that has handed its message off isn't cancelled
         itself: it ends with ``routed``, and the event ends as its child does.
 
-        A child is the request the companion's request routed the message to,
-        cancelled through the client for its own agent. A routed request starts
-        no requests of its own, so there is no further level to walk. A child that
-        fails to cancel is skipped: the parent is already cancelled. The parent's errors propagate.
+        Each child is cancelled through the client for its own agent. Every
+        request of a loop is a child of its first, so there is no further level
+        to walk; the children are read again after each round, since a decision
+        may have handed off meanwhile. A child that fails to cancel is skipped:
+        the parent is already cancelled. The parent's errors propagate.
         """
         result = await self.get_client(agent_id).cancel_request(request_id)
         store = self.get_runtime_store()
         if store is None:
             return result
-        for child in await store.list_child_requests(request_id, status="running"):
-            child_agent_id = child.get("agent_id")
-            if not child_agent_id:
-                continue
-            try:
-                await self.get_client(child_agent_id).cancel_request(child["request_id"])
-            except ValueError:
-                continue
-            except AgentClientError as exc:
-                logger.warning(
-                    "could not cancel child request %s of %s: %s",
-                    child["request_id"],
-                    request_id,
-                    exc,
-                )
-        return result
+        tried: set[str] = set()
+        while True:
+            running = await store.list_child_requests(request_id, status="running")
+            children = [c for c in running if c["request_id"] not in tried]
+            if not children:
+                return result
+            for child in children:
+                tried.add(child["request_id"])
+                child_agent_id = child.get("agent_id")
+                if not child_agent_id:
+                    continue
+                try:
+                    await self.get_client(child_agent_id).cancel_request(child["request_id"])
+                except ValueError:
+                    continue
+                except AgentClientError as exc:
+                    logger.warning(
+                        "could not cancel child request %s of %s: %s",
+                        child["request_id"],
+                        request_id,
+                        exc,
+                    )
 
     async def read_policy(self, policy_id: str) -> dict[str, Any]:
         """The policy's document, the snapshot a request or run takes.

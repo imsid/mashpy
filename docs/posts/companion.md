@@ -151,6 +151,9 @@ parent = {
 }
 ```
 
+`route` also holds whether the choice is `final`, covered under
+[Several agents on one message](#several-agents-on-one-message).
+
 Each agent runs in its own process, so starting the request is an HTTP call.
 The companion's process posts it to the host's `/h2a` relay with its agent
 token. The relay accepts a `conversation` parent only from the companion, only
@@ -191,6 +194,61 @@ agents and the companion routes it there with no board read and no model
 call, with `picked_by` set to `caller`. It covers that one message; the next
 one goes through the call again. In the CLI, start a message with `@pilot` to
 do the same.
+
+## Several agents on one message
+
+Some messages need more than one agent: `check my email and update my journal`
+needs one that reads email, then one that writes the journal. A companion's
+`decide` can hand the message to an agent and ask for the result back:
+
+```python
+async def decide(self, ctx: DecideContext) -> Route | Answer:
+    if not ctx.steps:
+        return Route("inbox", task="Find the emails that matter", final=False)
+    return Route("journal", task=f"Add the emails in entry {ctx.steps[-1].entry}")
+```
+
+`final=False` sends the agent's result to the companion, which decides again:
+another agent, or an `Answer`. The loop ends with a final route, whose reply is
+the event's response, or with an answer. The default companion makes one
+decision and every route it picks is final.
+
+No request waits for another. Each decision is a request that ends once it has
+handed off, and the host starts the next one when the agent's request ends:
+
+    companion → inbox → companion → journal → reply
+
+Every request's id is derived from the first companion request's, so a
+restarted host reads the chain back and goes on without starting a step twice.
+Each request and each board entry carries that first id as `root_request_id`,
+which is how the companion tells the steps of the open message from finished
+conversation. The runtime puts those steps after the user's message:
+
+```
+check my email and update my journal
+
+Steps so far:
+1. inbox (entry 4), task: Find the emails that matter
+Result: Three emails: Dana moved the review to Friday, ...
+
+Decide the next step.
+```
+
+An agent gets the message and the steps too, then `Your part:` and its task. The
+user's words stay unchanged, and an agent that has the whole message gets no
+task.
+
+- **A step that fails** goes back to the companion with its error. A final
+  route that fails fails the event.
+- **A cancel** stops whichever request is running, and no decision follows.
+- **Other messages** in the session wait for the whole loop.
+- **The limit** is `max_agent_runs()`, 8 by default. After that many agents the
+  only route is `companion`.
+- **Structured output** comes from one agent, so its route is always final.
+
+On the event's stream, an agent's end in the middle of the loop is
+`agent.completed` or `agent.error`. One `request.completed` still ends the
+stream.
 
 ## The workflow manager
 
@@ -304,7 +362,8 @@ through `ctx.llm` or `ctx.decider` as its own step, with that call's model
 and usage. The default is the one structured output call.
 `build_llm()` and `build_agent_config()` pick the model and the board's
 compaction threshold, as on any spec. `compaction_prompt()` is the board
-summary's system prompt.
+summary's system prompt. `max_agent_runs()` limits the agents one message may
+take.
 
 A companion can route with a decision model instead of its LLM. A decision
 model, such as Gemini Decision, takes typed questions and returns a

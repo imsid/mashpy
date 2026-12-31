@@ -678,6 +678,39 @@ def _sessions(host: FakeHost) -> None:
               completed("Lower."))
 
 
+def test_every_agents_reply_prints_when_several_work_on_a_message() -> None:
+    def accepted(agent_id: str) -> dict:
+        return {"event": "request.accepted", "data": {"agent_id": agent_id}}
+
+    host = FakeHost()
+    host.script(
+        "r-1",
+        accepted("companion"),
+        accepted("inbox"),
+        delta("Three emails."),
+        chat_end("response", text="Three emails."),
+        {"event": "agent.completed", "data": {"response": {"text": "Three emails."}}},
+        accepted("companion"),
+        accepted("journal"),
+        delta("Journal updated."),
+        chat_end("response", text="Journal updated."),
+        completed("Journal updated."),
+    )
+
+    async def script(d: ReplDriver) -> None:
+        await d.say("check my email and update my journal")
+        await d.idle()
+
+    d = run(script, host)
+    shown = [
+        line.strip()
+        for line in d.output.splitlines()
+        if any(word in line for word in ("→", "emails.", "updated."))
+    ]
+    assert shown == ["→ inbox", "Three emails.", "→ journal", "Journal updated."]
+    assert d.repl.last_answer == "Journal updated."
+
+
 def test_a_resumed_session_replays_every_message_as_it_ran() -> None:
     host = FakeHost()
     _sessions(host)

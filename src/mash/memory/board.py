@@ -3,7 +3,9 @@
 A conversation's board is the ``memory_turns`` rows of the companion session
 in ``seq`` order. Every agent the companion routes to in the conversation
 reads the latest summary and every entry after it, each labelled with its
-number and author. An entry's ``tokens`` is its size as those agents read
+number and author. The entries of one message's loop share its
+``root_request_id``; only the first shows the message (``entry_request``). An
+entry's ``tokens`` is its size as those agents read
 it (``entry_tokens``). When a turn ends with the last entry's
 ``board_tokens`` at the companion's threshold, the companion writes a summary
 entry at the next ``seq``, before the session's next message starts. Entries
@@ -72,6 +74,51 @@ def entry_tokens(
     return -(-len(text) // CHARS_PER_TOKEN)
 
 
+def entry_root(entry: Dict[str, Any]) -> Optional[str]:
+    """The loop the entry belongs to: its message's first companion request's id."""
+    root = (entry.get("metadata") or {}).get("root_request_id")
+    return str(root) if root else None
+
+
+def continues_request(entry: Dict[str, Any]) -> bool:
+    """Whether an earlier entry holds the same message: a later step of its loop."""
+    return int((entry.get("metadata") or {}).get("step") or 1) > 1
+
+
+def entry_task(entry: Dict[str, Any]) -> str:
+    """The part of the message the companion gave the entry's agent, or ''."""
+    route = (entry.get("metadata") or {}).get("route") or {}
+    return str(route.get("task") or "") if isinstance(route, dict) else ""
+
+
+def entry_request(entry: Dict[str, Any]) -> str:
+    """What the entry answers, as agents read it: the user's message on a
+    loop's first entry, then the agent's part when the companion set one.
+
+    A later entry of the loop leaves the message out, so it doesn't read as
+    asked again, and the part is named as the agent's, not the user's words.
+    """
+    task = entry_task(entry)
+    lines = [] if continues_request(entry) else [str(entry.get("user_message") or "")]
+    if task:
+        lines.append(f"({entry.get('agent_id')}'s part: {task})")
+    return "\n".join(line for line in lines if line)
+
+
+def split_open_request(
+    entries: List[Dict[str, Any]], root_request_id: Optional[str]
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The board as ``(finished, steps)``: the entries of the loop
+    ``root_request_id``, which is still open, apart from all others."""
+    if not root_request_id:
+        return list(entries), []
+    finished: List[Dict[str, Any]] = []
+    steps: List[Dict[str, Any]] = []
+    for entry in entries:
+        (steps if entry_root(entry) == root_request_id else finished).append(entry)
+    return finished, steps
+
+
 def board_label(entry: Dict[str, Any]) -> str:
     """An entry's label: its number, its author, and what it is."""
     meta = entry.get("metadata") or {}
@@ -81,6 +128,8 @@ def board_label(entry: Dict[str, Any]) -> str:
     tags = []
     if is_workflow_exit(entry):
         tags.append("workflow exit")
+    if continues_request(entry):
+        tags.append("same request, next step")
     if is_failed_turn(entry):
         tags.append("failed")
     if is_cancelled_turn(entry):
@@ -99,9 +148,9 @@ def render_board(entries: List[Dict[str, Any]]) -> str:
     for entry in entries:
         meta = entry.get("metadata") or {}
         lines = [board_label(entry)]
-        user_text = str(entry.get("user_message") or "")
+        user_text = entry_request(entry)
         if is_unanswered_turn(entry):
-            lines.append(format_unanswered_request(entry))
+            lines.append(format_unanswered_request({**entry, "user_message": user_text}))
         elif user_text and meta.get("type") != BOARD_SUMMARY:
             speaker = "Workflow" if is_workflow_exit(entry) else "User"
             lines.append(f"{speaker}: {user_text}")
@@ -272,7 +321,12 @@ __all__ = [
     "board_stats",
     "compact_board",
     "entry_author",
+    "continues_request",
     "entry_kind",
+    "entry_request",
+    "entry_root",
+    "entry_task",
     "entry_tokens",
     "render_board",
+    "split_open_request",
 ]
