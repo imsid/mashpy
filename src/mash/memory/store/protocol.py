@@ -113,7 +113,7 @@ class MemoryStore(Protocol):
         *,
         limit: int = 10,
     ) -> List[Dict[str, Any]]:
-        """The session's entries matching ``query``, best first.
+        """The session's entries with any word of ``query``, those with the most first.
 
         Uses the full-text indexes on ``user_message`` and ``agent_response``.
         Each result has ``trace_id``, ``session_id``, ``seq``, ``agent_id``,
@@ -302,7 +302,7 @@ class MemoryStore(Protocol):
         agent_id: Optional[str] = None,
         app_id: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Search turns by keyword in a single column."""
+        """Turns with any word of ``query_term`` in one column, those with the most first."""
         ...
 
     async def semantic_search(

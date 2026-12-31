@@ -99,9 +99,9 @@ class SearchBoardTool(_BoardTool):
     name = "search_board"
     description = (
         "Search this conversation's board for entries whose message or reply "
-        "has the query's words. Returns each match's number (seq), the agent "
-        "that wrote it and a snippet, best first. Read a match in full with "
-        "read_board."
+        "has any of the query's words. Returns each match's number (seq), the "
+        "agent that wrote it and a snippet, those with the most words first. "
+        "Read a match in full with read_board."
     )
     parameters = {
         "type": "object",

@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from dataclasses import replace
 from typing import Any
 
 from mash.storage.pool import acquire_pool, release_pool
+from mash.storage.text_search import MATCH_CTE, MATCH_ORDER, match_join, tsv
 
 from .models import (
     CortexConflictError,
@@ -27,6 +29,16 @@ from .models import (
 # Recognized in-memory sentinel URL, mirroring PostgresEvalStore. Tests that
 # use this URL get an in-process store and never open a real connection.
 _TEST_DATABASE_URL = "postgresql://test/runtime"
+
+# The stop words the in-memory search drops; Postgres has its own list.
+_STOP_WORDS = frozenset(
+    "a about an and are as at be by do does for from have how i in is it my of on or "
+    "that the this to was what when where which who will with you your".split()
+)
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.lower())) - _STOP_WORDS
 
 
 class _InMemoryCortexStore:
@@ -45,15 +57,16 @@ class _InMemoryCortexStore:
     async def search_entries(
         self, app_id: str, query: str, *, limit: int
     ) -> list[CortexEntry]:
-        terms = [term.lower() for term in query.split() if term]
+        # As the Postgres search, without its stemming.
+        words = _words(query)
         matches = [
-            entry
+            (len(words & _words(f"{entry.topic} {entry.content}")), entry)
             for entry in self.entries.values()
             if entry.app_id == app_id
-            and all(term in f"{entry.topic} {entry.content}".lower() for term in terms)
         ]
-        matches.sort(key=lambda entry: entry.updated_at, reverse=True)
-        return matches[:limit]
+        matches = [match for match in matches if match[0]]
+        matches.sort(key=lambda match: (match[0], match[1].updated_at), reverse=True)
+        return [entry for _, entry in matches[:limit]]
 
     async def load(self, app_id: str) -> CortexSnapshot:
         if app_id not in self.profiles:
@@ -254,7 +267,7 @@ class CortexStore:
     async def search_entries(
         self, app_id: str, query: str, *, limit: int = 10
     ) -> list[CortexEntry]:
-        """The app's entries matching every term of ``query``, best first."""
+        """The app's entries with any word of ``query``, those with the most first."""
         normalized = " ".join(term for term in str(query).split() if term)
         if not normalized or limit <= 0:
             return []
@@ -264,21 +277,15 @@ class CortexStore:
         async with self._pool.connection() as conn:
             async with conn.cursor() as cursor:
                 await cursor.execute(
-                    """
-                    SELECT entry_id, app_id, topic, content, origin, sources,
-                           created_at, updated_at
-                    FROM cortex_entry
-                    WHERE app_id = %s
-                      AND to_tsvector('simple', topic || ' ' || content)
-                          @@ plainto_tsquery('simple', %s)
-                    ORDER BY ts_rank_cd(
-                                 to_tsvector('simple', topic || ' ' || content),
-                                 plainto_tsquery('simple', %s)
-                             ) DESC,
-                             updated_at DESC
+                    f"""
+                    WITH {MATCH_CTE}
+                    SELECT {_ENTRY_COLUMNS}
+                    FROM cortex_entry {match_join(_ENTRY_TSV)}
+                    WHERE app_id = %s AND {_ENTRY_TSV} @@ q.query
+                    ORDER BY {MATCH_ORDER}, updated_at DESC
                     LIMIT %s
                     """,
-                    (app_id, normalized, normalized, int(limit)),
+                    (normalized, app_id, int(limit)),
                 )
                 rows = await cursor.fetchall()
         return [_entry_from_row(row) for row in rows]
@@ -626,6 +633,7 @@ class CortexStore:
 _ENTRY_COLUMNS = (
     "entry_id, app_id, topic, content, origin, sources, created_at, updated_at"
 )
+_ENTRY_TSV = tsv("topic || ' ' || content")
 
 
 def _entry_from_row(row: dict[str, Any]) -> CortexEntry:

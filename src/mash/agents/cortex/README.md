@@ -40,7 +40,8 @@ On every request, for the request's app:
   at `profile_max_chars` with a `[profile truncated]` marker. It reads inside
   the checkpointed step, so a replay sees the profile the request saw.
 - The turn agent gets `search_cortex(query, limit)`, which returns the app's
-  entries matching every term, ranked. The app comes from the request; an
+  entries with any word of the query, those with the most of its words first.
+  Words match by their English stem, and stop words are ignored. The app comes from the request; an
   `app_id` in the arguments is ignored, and the output does not include it.
 
 The `/h2a` relay copies the companion request's `app_id` onto the request it

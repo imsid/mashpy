@@ -242,6 +242,40 @@ class PostgresCortexStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hits[0].origin, "build")
         self.assertEqual(await self.store.search_entries(self.app_id, "   "), [])
 
+    async def _search(self, query: str, **kwargs) -> list[str]:
+        return [e.content for e in await self.store.search_entries(self.app_id, query, **kwargs)]
+
+    async def test_search_matches_any_word_by_stem_most_words_first(self) -> None:
+        for content in ("coffee coffee coffee coffee", "Coffee order: oat milk latte"):
+            await self.store.create_entry(self.app_id, topic="drinks", content=content)
+        both, repeated = "Coffee order: oat milk latte", "coffee coffee coffee coffee"
+
+        self.assertEqual(await self._search("coffee preference"), [repeated, both, "Prefers metric units"])
+        self.assertEqual(await self._search("what are the coffee orders"), [both, repeated])
+        self.assertEqual(await self._search("coffee orders", limit=1), [both])
+        self.assertEqual(await self._search("the and of"), [])
+        self.assertEqual(await self._search("tea"), [])
+
+    async def test_search_reads_punctuation_and_operators_as_text(self) -> None:
+        self.assertEqual(await self._search("units & !tea | (x"), ["Prefers metric units"])
+        for query in ("&", "!", "'", "\\", ":*", "<->", "a\\'b", "http://x.io/a?b=1&c='2'", "%s"):
+            self.assertEqual(await self._search(query), [], query)
+
+
+class InMemoryCortexSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_matches_any_word_most_words_first(self) -> None:
+        store = CortexStore("postgresql://test/runtime")
+        for content in ("Coffee order: oat milk", "coffee coffee", "the metric units"):
+            await store.create_entry("app", topic="t", content=content)
+
+        async def search(query: str) -> list[str]:
+            return [e.content for e in await store.search_entries("app", query)]
+
+        self.assertEqual(
+            await search("the coffee & order!"), ["Coffee order: oat milk", "coffee coffee"]
+        )
+        self.assertEqual(await search("the"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

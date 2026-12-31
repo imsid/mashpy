@@ -764,7 +764,7 @@ Feedback is stored in the `runtime_feedback` table next to the runtime event log
   - `before` optional unix timestamp upper bound
   - `session_id` optional
   - `feedback_type` optional
-  - `q` optional full-text query over the message, ranked the same way as memory keyword search
+  - `q` optional full-text query over the message: every word must match, best first
   - `limit` optional, server default, clamped to `1..1000`
 - Returns:
   - `feedback`: list of stored records

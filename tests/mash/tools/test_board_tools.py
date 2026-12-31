@@ -62,6 +62,12 @@ class BoardToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({h["agent_id"] for h in hits}, {"inbox", "fudge"})
         self.assertTrue((await SearchBoardTool(self.store, "conv").execute({})).is_error)
 
+    async def test_search_board_matches_any_word_and_puts_most_words_first(self) -> None:
+        result = await SearchBoardTool(self.store, "conv").execute(
+            {"query": "lisbon itinerary refund"}
+        )
+        self.assertEqual([h["seq"] for h in json.loads(result.content)], [1, 4])
+
     def test_neither_tool_takes_a_session(self) -> None:
         for tool in board_tools(self.store, "conv"):
             properties = tool.to_llm_format()["input_schema"]["properties"]

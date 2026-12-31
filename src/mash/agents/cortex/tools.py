@@ -80,7 +80,8 @@ class CortexReader:
             description=(
                 "Search what you know from earlier conversations in this app: "
                 "preferences, accounts, ongoing work and standing instructions. "
-                "Returns matching entries with their topic and content."
+                "Returns the entries with any word of the query, those with the "
+                "most first, with their topic and content."
             ),
             parameters={
                 "type": "object",

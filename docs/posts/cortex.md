@@ -63,7 +63,8 @@ Every hosted agent gets two runtime tools over its stored turns. Both read the
 app from the request, never from the model's arguments:
 
 - `search_conversations(query, scope=)` runs a keyword search over this
-  agent's turns with Postgres full-text search. Scope `session`, the default,
+  agent's turns with Postgres full-text search. A turn matches when it has any
+  word of the query. Scope `session`, the default,
   covers the current session. Scope `app` covers every session of the app.
   It returns ranked previews with each turn's session and trace ids.
 - `get_full_turn_message(pairs)` expands hits, given as session and trace id
@@ -127,7 +128,8 @@ The block opens with `APP MEMORY` and is capped at `profile_max_chars`, with a
 `[profile truncated]` marker past it. An empty profile adds nothing.
 
 Each request also gets `search_cortex`, a read-only tool over the app's
-entries. An `app_id` the model puts in the arguments is ignored, and the
+entries. It returns the entries with any word of the query, those with the
+most first. An `app_id` the model puts in the arguments is ignored, and the
 output does not include the app id. These reads run in the agent's process,
 which holds the database credentials. The agent's code runs in the policy's
 sandbox, which has no database access.
