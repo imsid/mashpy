@@ -21,7 +21,7 @@ from mash.agents.masher.spec import _build_eval_llm, _select_eval_agent_provider
 from mash.core.config import AgentConfig
 from mash.core.context import Message
 from mash.core.llm import LLMProvider
-from mash.core.llm.decisions import ChoiceAnswer, DecisionProvider, DecisionRequest
+from mash.core.llm.decisions import ChoiceAnswer, DecisionProvider, DecisionRequest, YesNoAnswer
 from mash.core.llm.types import LLMRequest
 from mash.memory.board import BOARD_COMPACTION_PROMPT
 from mash.runtime.errors import retry_transient
@@ -30,7 +30,7 @@ from mash.runtime.spec import AgentSpec
 from mash.skills.registry import SkillRegistry
 from mash.tools.registry import ToolRegistry
 
-from .routing import COMPANION, INSTRUCTIONS, ROUTE_QUESTION, output_schema
+from .routing import COMPANION, FINAL_QUESTION, INSTRUCTIONS, ROUTE_QUESTION, output_schema
 
 COMPANION_AGENT_ID = "companion"
 BOARD_COMPACTION_TOKENS = 100_000
@@ -117,7 +117,8 @@ class DecideContext:
 
     With a decider, ``route_request`` is its request: the board's latest
     summary and last ``decision_board_messages()`` entries, then the new
-    message, and the ``route`` question over ``routes``. ``companion_reply``
+    message, the ``route`` question over ``routes`` and the ``final`` question.
+    ``companion_reply``
     is the reply when the decider picks ``companion``: the last agent's reply
     when one has run, else a fixed text that lists the agents.
 
@@ -214,6 +215,9 @@ class CompanionSpec(AgentSpec):
     async def decide(self, ctx: DecideContext) -> Route | Answer:
         """Route the message or answer it.
 
+        A message that needs several agents gets a route that isn't final, and
+        this decides again with that agent's result in ``ctx.steps``.
+
         With a decider, one decision call: the most probable route wins, and
         ``companion`` answers with ``ctx.companion_reply``. Otherwise one
         structured output call to the LLM.
@@ -225,7 +229,12 @@ class CompanionSpec(AgentSpec):
                 raise RuntimeError("the companion's decision has no route")
             if answer.choice == COMPANION:
                 return Answer(ctx.companion_reply, probabilities=answer.probabilities)
-            return Route(answer.choice, probabilities=answer.probabilities)
+            final = response.answers.get(FINAL_QUESTION)
+            return Route(
+                answer.choice,
+                probabilities=answer.probabilities,
+                final=not isinstance(final, YesNoAnswer) or final.probability >= 0.5,
+            )
         request = LLMRequest(
             model=ctx.llm.model,
             system=ctx.system_prompt,
@@ -250,7 +259,9 @@ class CompanionSpec(AgentSpec):
         route = str(output.get("route") or "")
         if route == COMPANION:
             return Answer(str(output.get("answer") or ""))
-        return Route(route)
+        return Route(
+            route, task=str(output.get("task") or ""), final=output.get("final") is not False
+        )
 
     def build_tools(self) -> ToolRegistry:
         return ToolRegistry()

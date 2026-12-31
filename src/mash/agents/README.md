@@ -27,13 +27,14 @@
   `compaction_prompt()`, `build_llm()`, `build_agent_config()`,
   `build_decider()`, `decision_board_messages()` and `max_agent_runs()`. A
   `decide` that returns a `Route` with `final=False` gets the agent's result
-  back in `DecideContext.steps` and decides again; the default `decide` only
-  makes final routes. The output is a member
+  back in `DecideContext.steps` and decides again; the default `decide` does so
+  for a message that needs several agents. The output is a member
   agent id, and the companion starts that agent's request in the
   conversation's session with the message unchanged, or `companion`, and the
   companion answers from its prompt and the board and writes the answer on
   the board. With `build_decider()`, `decide` makes one decision call instead
-  of the LLM call: a `Choice` over the same routes (`routing.route_question`),
+  of the LLM call: a `Choice` over the same routes (`routing.route_question`) and
+  whether the route is final (`routing.final_question`),
   and when `companion` wins the answer is a fixed reply listing the agents
   (`routing.companion_reply`). The decision call doesn't get the profile. The flow itself is
   `mash.runtime.engine.route`.

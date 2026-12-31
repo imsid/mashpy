@@ -6,12 +6,13 @@ Every test posts real events to a host. The companion's decisions are scripted.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import tempfile
 import unittest
 from collections.abc import Callable
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from mash.agents.companion import (
     COMPANION_AGENT_ID,
@@ -22,8 +23,8 @@ from mash.agents.companion import (
     Route,
 )
 from mash.agents.cortex.workflows import _message_once
-from mash.core.llm.decisions import DecisionProvider
-from mash.core.llm.types import LLMRequest, LLMResponse
+from mash.core.llm.decisions import DecisionProvider, YesNoAnswer
+from mash.core.llm.types import LLMRequest, LLMResponse, LLMTokenUsage
 from mash.memory.board import render_board
 from mash.policies import Policy
 from mash.runtime import HostBuilder
@@ -83,9 +84,10 @@ class LoopTestCase(unittest.IsolatedAsyncioTestCase):
     async def _host(self, companion: CompanionSpec) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.router = RoutingLLMProvider("inbox")
         for target in (
             patch.dict(os.environ, {"MASH_DATA_DIR": tmp.name, "MASH_DATABASE_URL": ""}),
-            patch_companion_llm(RoutingLLMProvider("inbox")),
+            patch_companion_llm(self.router),
         ):
             target.start()
             self.addCleanup(target.stop)
@@ -377,6 +379,54 @@ class CompanionLoopTests(LoopTestCase):
 
         self.assertEqual(len(await read_loop(self.requests, root)), 2)
         self.assertEqual(self.seen["inbox"][0], MESSAGE)
+
+    async def test_the_default_companion_loops_when_its_model_says_so(self) -> None:
+        await self._host(CompanionSpec())
+        outputs = [
+            {"route": "inbox", "task": "Find the emails", "final": False, "answer": ""},
+            {"route": "journal", "task": "Add them", "final": True, "answer": ""},
+        ]
+        self.router.send = AsyncMock(
+            side_effect=[
+                LLMResponse(
+                    text=json.dumps(output),
+                    tool_calls=[],
+                    content_blocks=[],
+                    thought_summary="",
+                    stop_reason="end_turn",
+                    usage=LLMTokenUsage(input_tokens=1, output_tokens=1, total_tokens=2),
+                )
+                for output in outputs
+            ]
+        )
+        await self._post("e-1")
+        record = await self._closed("e-1")
+
+        self.assertEqual(record.response["text"], "Journal updated.")
+        self.assertEqual(self.seen["inbox"], [f"{MESSAGE}\n\nYour part: Find the emails"])
+        self.assertTrue(self.seen["journal"][0].endswith("Your part: Add them"))
+
+    async def test_the_default_companion_loops_on_its_decision_models_answer(self) -> None:
+        class _Decider(_DecidingCompanion):
+            decide = CompanionSpec.decide
+
+        decider = ScriptedDecisionProvider({})
+        script = iter([("inbox", 0.1), ("journal", 0.8)])
+        decide = decider.decide
+
+        async def answer(request: Any) -> Any:
+            self.assertEqual(list(request.questions), ["route", "final"])
+            self.assertIn("- journal: ", request.questions["final"].instructions)
+            route, final = next(script)
+            decider._answers = {**route_answer(route), "final": YesNoAnswer(final, 0.9)}
+            return await decide(request)
+
+        decider.decide = answer
+        await self._host(_Decider(decider))
+        await self._post("e-1")
+        await self._closed("e-1")
+
+        self.assertEqual((len(self.seen["inbox"]), len(self.seen["journal"])), (1, 1))
 
     async def test_a_decision_model_ends_with_the_last_agents_reply(self) -> None:
         decider = ScriptedDecisionProvider(route_answer("inbox", 0.9))

@@ -25,8 +25,8 @@ so far. A decision does one of:
 
 A companion with a decider (``build_decider()``) makes a decision call
 instead of an LLM call: its request is the board's latest summary and last
-``decision_board_messages()`` entries, the new message, and the route
-question.
+``decision_board_messages()`` entries, the new message, the route question and
+whether the route is final.
 
 Each model call ``decide`` makes through ``ctx.llm`` or ``ctx.decider`` is
 its own step: call ``n`` is ``chat.start``/``chat.end`` at loop index ``n``,
@@ -397,8 +397,10 @@ class Router:
         from mash.agents.companion import Answer, DecideContext, LoopStep, Route
         from mash.agents.companion.routing import (
             COMPANION,
+            FINAL_QUESTION,
             ROUTE_QUESTION,
             companion_reply,
+            final_question,
             route_choices,
             route_question,
             visible,
@@ -436,7 +438,8 @@ class Router:
                         offered,
                         self._workflows(),
                         manager_id=self.manager_id,
-                    )
+                    ),
+                    FINAL_QUESTION: final_question(offered),
                 },
             )
         decision = await spec.decide(

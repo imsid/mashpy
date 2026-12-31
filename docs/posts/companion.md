@@ -76,9 +76,11 @@ def output_schema(choices: list[str]) -> dict[str, Any]:
         "type": "object",
         "properties": {
             "route": {"type": "string", "enum": list(choices)},
+            "task": {"type": "string"},
+            "final": {"type": "boolean"},
             "answer": {"type": "string"},
         },
-        "required": ["route", "answer"],
+        "required": ["route", "task", "final", "answer"],
         "additionalProperties": False,
     }
 ```
@@ -86,7 +88,10 @@ def output_schema(choices: list[str]) -> dict[str, Any]:
 For this host the choices are `analyst`, `researcher`, `workflow-manager` and
 `companion`. The model can only name one of them, so a route always names an
 agent the host has. `companion` means the companion answers the message itself,
-and `answer` holds the reply.
+and `answer` holds the reply. `final` is false when another agent has to work
+on this one's result, and `task` is then this agent's part of the message
+([below](#several-agents-on-one-message)). Most messages need one agent, so
+their route is final.
 
 The call has three parts, in this order:
 
@@ -112,8 +117,9 @@ exchange on the board goes to the agent that answered it: if the analyst has
 just answered a question about churn and the next message is `break it down by
 plan`, the board shows the churn entry with `analyst` as its author, and the
 follow-up goes there. A job one of the agents does goes to that agent, judged
-by what it can do and the data it works from. Anything about workflows goes to
-the workflow manager. Everything else the companion answers: `what can you
+by what it can do and the data it works from. A job to do now that no one agent
+can do alone goes to the agents that can, in turn. Work that repeats or watches
+for something, and anything else about workflows, goes to the workflow manager. Everything else the companion answers: `what can you
 do?`, a greeting, a question the board or the app's profile already answers.
 When two agents fit
 equally well, its answer asks which one.
@@ -198,8 +204,18 @@ do the same.
 ## Several agents on one message
 
 Some messages need more than one agent: `check my email and update my journal`
-needs one that reads email, then one that writes the journal. A companion's
-`decide` can hand the message to an agent and ask for the result back:
+needs one that reads email, then one that writes the journal. The companion
+sends it to the first with `final` false, and that agent's result comes back:
+
+```json
+{"route": "inbox", "task": "Find the emails that matter", "final": false, "answer": ""}
+{"route": "journal", "task": "Add the emails in entry 4", "final": true, "answer": ""}
+```
+
+It decides again after each result: another agent, or its own answer when
+nothing is left to do, a step failed, or a step found nothing to go on with.
+The loop ends with a final route, whose reply is the event's response, or with
+an answer. An app's own `decide` returns the same with `Route`:
 
 ```python
 async def decide(self, ctx: DecideContext) -> Route | Answer:
@@ -207,11 +223,6 @@ async def decide(self, ctx: DecideContext) -> Route | Answer:
         return Route("inbox", task="Find the emails that matter", final=False)
     return Route("journal", task=f"Add the emails in entry {ctx.steps[-1].entry}")
 ```
-
-`final=False` sends the agent's result to the companion, which decides again:
-another agent, or an `Answer`. The loop ends with a final route, whose reply is
-the event's response, or with an answer. The default companion makes one
-decision and every route it picks is final.
 
 No request waits for another. Each decision is a request that ends once it has
 handed off, and the host starts the next one when the agent's request ends:
@@ -354,7 +365,8 @@ host = HostBuilder().agent(AnalystAgent()).agent(ResearchAgent()).companion(Fron
 
 `instructions()` replaces the first part of the system prompt. The output
 paragraph, the agent list and the app's profile after it are the runtime's:
-the list comes from each agent's metadata, and the output paragraph matches the `{route, answer}`
+the list comes from each agent's metadata, and the output paragraph matches the
+`{route, task, final, answer}`
 schema. `decide` gets the message, the board as messages, the system prompt,
 the routes and the companion's model, and returns a `Route` to one of
 `ctx.routes` or an `Answer`. The runtime records each call `decide` makes
@@ -378,12 +390,13 @@ class FastDesk(CompanionSpec):
         return 10
 ```
 
-The default `decide` then asks one question, which route the message takes,
-over the board's last 10 entries and the new message, without the app's
+The default `decide` then asks two questions, which route the message takes and
+whether that route is final, over the board's last 10 entries and the new message, without the app's
 profile. Each agent's option is
 described by its entry from the system prompt, and `companion` is one of the
 options. An agent route hands off with no LLM call. When `companion` wins,
-the reply is a fixed one that lists the agents and how to name one. The
+the reply is the last agent's, or when none has worked on the message a fixed
+one that lists the agents and how to name one. The
 decision records each route's probability. The companion's LLM still writes
 the board's summaries.
 

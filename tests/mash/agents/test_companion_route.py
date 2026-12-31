@@ -304,7 +304,7 @@ class AgentRouteTests(RouteTestCase):
             schema["properties"]["route"]["enum"],
             ["builder", "pilot", WORKFLOW_MANAGER_AGENT_ID, "companion"],
         )
-        self.assertEqual(schema["required"], ["route", "answer"])
+        self.assertEqual(schema["required"], ["route", "task", "final", "answer"])
         # The board as messages, then the new message.
         self.assertEqual(
             [(m.role, m.content[0].data["text"]) for m in second.messages],

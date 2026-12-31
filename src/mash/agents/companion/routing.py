@@ -9,14 +9,17 @@ don't change while the host runs and the profile changes only with a Cortex
 build, so an app's requests share the system prompt as a cached prefix; the
 board only grows between summaries.
 
-The output is ``{"route", "answer"}``: ``route`` is one of the host's visible
-member agent ids or ``companion``, and ``answer`` is the companion's reply when
-it answers the message itself. The output paragraph belongs to the runtime,
+The output is ``{"route", "task", "final", "answer"}``: ``route`` is one of the
+host's visible member agent ids or ``companion``; ``final`` is false when the
+agent's result comes back for another decision, and ``task`` is its part of the
+message then; ``answer`` is the companion's reply when it answers the message
+itself. The output paragraph belongs to the runtime,
 so instructions an app writes can't contradict the schema.
 
-A companion with a decider asks its decision model one question instead
-(``route_question``): a choice over the same routes, each described by the
-agent's block from the system prompt. When ``companion`` wins, the reply is
+A companion with a decider asks its decision model two questions instead: a
+choice over the same routes (``route_question``), each described by the
+agent's block from the system prompt, and whether the route is final
+(``final_question``). It writes no task. When ``companion`` wins, the reply is
 ``companion_reply``, written from the agents' metadata with no model call.
 """
 
@@ -24,15 +27,15 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Optional
 
-from mash.core.llm.decisions import Choice
+from mash.core.llm.decisions import Choice, YesNo
 from mash.runtime.host.directory import AgentMetadata
 
 # The route of a message the companion answers itself: its own agent id.
 COMPANION = "companion"
 
 INSTRUCTIONS = """You are the companion. You read each message the user sends in a conversation
-with this host's agents first, and either hand it to the one agent that
-handles it or answer it yourself.
+with this host's agents first, and either hand it to the agent that handles
+it, or to several in turn, or answer it yourself.
 
 Your history is the conversation so far. Each earlier message is labelled
 with its entry number and the agent that answered it, such as
@@ -45,15 +48,27 @@ Decide in this order:
    "that one", "the artifact").
 2. A message that is a job for one of the agents below goes to that agent.
    Judge by what the agent can do and the data it works from; its guidance
-   says what it works from and what it leaves to others.
-3. A message to run one of the workflows, to set up work that repeats or
-   watches for something, for a multi-step job no single agent does, or about
-   this conversation's workflow runs and schedules goes to workflow-manager.
-4. Otherwise it goes to companion, which is you: answer it yourself.
+   says what it works from and what it leaves to others. When one agent can do
+   all of it, that agent gets all of it.
+3. A message to do something now that no one agent can do alone goes to the
+   agents that can, one at a time. Start with the one whose result the others
+   need.
+4. A message to run one of the workflows, to set up work that repeats or
+   watches for something, or about this conversation's workflow runs and
+   schedules goes to workflow-manager. Work to do once, now, is not a workflow,
+   however many agents it takes.
+5. Otherwise it goes to companion, which is you: answer it yourself.
    Greetings, questions about what the agents and workflows can do, questions
    the conversation or APP MEMORY already answers. When two
    agents fit equally well and the conversation doesn't settle it, ask the
    user which one, naming the two.
+
+When the last message has "Steps so far", agents have already worked on it.
+Decide what is left of what the user asked for:
+- Something is left: hand it to the agent that does it.
+- Nothing is left, or a step failed or found nothing for the next agent to
+  work with: answer the user yourself, from the steps.
+Don't add work the user didn't ask for, and don't repeat a step that is done.
 
 You have no tools: you know only this prompt and the conversation. When the
 prompt has an APP MEMORY section, it is what you remember from the user's
@@ -64,9 +79,19 @@ Don't make an answer up, and don't send a message to an agent that doesn't
 fit it.
 """
 
-OUTPUT_INSTRUCTIONS = """Output: route is the agent's id, or "companion" to answer yourself. answer is
-your reply to the user when route is "companion", and "" otherwise. Write the
-reply as you would say it to the user; don't mention routes or entries.
+OUTPUT_INSTRUCTIONS = """Output:
+- route: the agent's id, or "companion" to answer yourself.
+- final: whether this finishes the message. true when no other agent has to
+  work after this one: its reply goes to the user as the answer. Most messages
+  need one agent, so their route is final. false when another agent has to
+  work on its result: the result comes back to you, and you decide again.
+  Always true for "companion".
+- task: when several agents work on the message, this agent's part of it, in
+  one sentence that keeps to what the user asked. "" when it has the whole
+  message, and for "companion".
+- answer: your reply to the user when route is "companion", and "" otherwise.
+  Write it as you would say it to the user; don't mention routes, steps or
+  entries.
 """
 
 
@@ -133,6 +158,7 @@ def route_choices(agent_ids: Iterable[str]) -> list[str]:
 
 
 ROUTE_QUESTION = "route"
+FINAL_QUESTION = "final"
 
 COMPANION_OPTION = (
     "The companion answers the message itself: greetings, questions about what "
@@ -161,6 +187,30 @@ def route_question(
     return Choice(instructions.rstrip(), options)
 
 
+def final_question(agents: list[tuple[str, Optional[AgentMetadata]]]) -> YesNo:
+    """The decision model's second question: whether one agent finishes the message.
+
+    It lists the visible agents, since the answer depends on what each can do.
+    """
+    lines = [
+        "One of these agents, on its own, can do everything that is left to do for the "
+        "user's last message, with only the data it works from.",
+        "",
+        "AGENTS",
+    ]
+    for agent_id, meta in visible(agents):
+        if meta is None:
+            lines.append(f"- {agent_id}")
+            continue
+        lines.append(f"- {agent_id}: {meta.description} {meta.usage_guidance or ''}".rstrip())
+    return YesNo(
+        "\n".join(lines),
+        yes="One agent covers all of it. Setting up work that repeats or watches for "
+        "something is one agent's job, whatever that work involves.",
+        no="It takes two agents: one has to find something that another one then uses.",
+    )
+
+
 def companion_reply(agents: list[tuple[str, Optional[AgentMetadata]]]) -> str:
     """The companion's reply when its decision model picks ``companion``: the
     visible agents and how to name one."""
@@ -178,9 +228,11 @@ def output_schema(choices: list[str]) -> dict[str, Any]:
         "type": "object",
         "properties": {
             "route": {"type": "string", "enum": list(choices)},
+            "task": {"type": "string"},
+            "final": {"type": "boolean"},
             "answer": {"type": "string"},
         },
-        "required": ["route", "answer"],
+        "required": ["route", "task", "final", "answer"],
         "additionalProperties": False,
     }
 
@@ -188,11 +240,13 @@ def output_schema(choices: list[str]) -> dict[str, Any]:
 __all__ = [
     "COMPANION",
     "COMPANION_OPTION",
+    "FINAL_QUESTION",
     "INSTRUCTIONS",
     "OUTPUT_INSTRUCTIONS",
     "ROUTE_QUESTION",
     "agent_block",
     "companion_reply",
+    "final_question",
     "output_schema",
     "route_choices",
     "route_question",
