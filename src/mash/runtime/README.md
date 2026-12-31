@@ -846,5 +846,5 @@ are unchanged. No interpreter lifecycle is involved.
 thought-bearing traces and all their nonempty summaries from one SQL snapshot.
 Agent/trace filtering and nonempty-string qualification precede the trace limit.
 Admin displays these words in full. The host uses its existing shared event
-store; there is no separate Mushy service/store. Migration 003 adds only the query index;
+store; there is no separate Mushy service/store. The schema baseline has only its query index;
 Thoughts needs no new tables. See [Mushy](../mushy/README.md).

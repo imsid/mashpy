@@ -1102,4 +1102,4 @@ The normal API authentication protects this endpoint and the bundled expression
 assets at `GET /api/v1/telemetry/thoughts/expressions/{asset}` (catalog GIF/PNG
 names only). Admin's Thoughts tab uses the same cookie as Logs and links back
 to each exact trace; the Logs trace sidebar links back to its thoughts. The former generation POST and public `/mushy/{id}` routes
-are removed. Thoughts reuses runtime events; migration 003 adds only its query index.
+are removed. Thoughts reuses runtime events; the schema baseline has only its query index.

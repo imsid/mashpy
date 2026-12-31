@@ -312,8 +312,8 @@ cancelled at the deadline.
 
 ## Storage
 
-Four tables, owned by the workflow layer (the shared schema baseline
-`001_baseline.sql` and `002_workflow_schedules.sql`):
+Four tables, owned by the workflow layer (in the shared schema baseline
+`001_baseline.sql`):
 
 - `workflow_runs`: one row per run (status, `workflow_input`, `definition`,
   `schedule_id`, `carry` (the previous run's output it started from),
